@@ -549,4 +549,81 @@ void contract_3c_ri_exchange_batch(
     Workspace& ws,
     double cutoff = -1.0);
 
+// ---------------------------------------------------------------------------
+// 1st nuclear derivative skeleton AO matrices (CPHF / CPKS & vibrational Hessian)
+// ---------------------------------------------------------------------------
+
+/// Evaluates all 1st nuclear derivative AO matrices of a 1-electron operator
+/// (`ev.braket() == BraKet::x_x`, `ev.deriv_order() == 1`, matching bra and ket
+/// basis, `natoms = ev.bra_basis().natoms()`, `nbf = ev.bra_basis().nbf()`,
+/// `ncomp` in `{1, 4, 10, 20, 25}`) directly on the GPU into
+/// zero-initialized row-major host `deriv_matrices_out` of shape
+/// `[3 * natoms, ncomp, nbf, nbf]`:
+///   `deriv_matrices_out[((x * ncomp + m) * nbf + mu) * nbf + nu] = d <mu | o_{1,m} | nu> / d R_x`,
+/// including both orbital-centre (Pulay) and nuclear-charge (Hellmann--Feynman)
+/// contributions across all 11 one-body operators (`l <= 5`, `opVop` `l <= 4`).
+///
+/// For charge-dependent operators (`nuclear`-family and `opVop`):
+///   - If `charge_atoms != nullptr`, charge `c` (`0 <= c < ncharges`) maps to
+///     nuclear atom `charge_atoms[c]` (`0 <= charge_atoms[c] < natoms`, or `< 0`
+///     for external QM/MM charges whose nuclear-charge derivative is omitted).
+///   - If `charge_atoms == nullptr`: requires `ncharges == 0` or
+///     `ncharges == natoms` (identity mapping `charge_atoms[c] = c`).
+void compute_1body_deriv1_matrices(
+    const Evaluator& ev,
+    double* deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `compute_1body_deriv1_matrices` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `deriv_matrices_out` of shape
+/// `[coord_end - coord_begin, ncomp, nbf, nbf]`:
+///   `deriv_matrices_out[(((x - coord_begin) * ncomp + m) * nbf + mu) * nbf + nu] = d <mu | o_{1,m} | nu> / d R_x`.
+void compute_1body_deriv1_matrices_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    double* deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Evaluates 4-centre 2-electron 1st nuclear derivative skeleton Coulomb and/or
+/// Exchange AO matrices (`ev.braket() == BraKet::xx_xx`, `ev.deriv_order() == 1`,
+/// matching bra and ket basis, `natoms = ev.bra_basis().natoms()`,
+/// `nbf = ev.bra_basis().nbf()`) directly on the GPU with an `nbf x nbf`
+/// row-major host density matrix `D` (symmetric or general) into
+/// zero-initialized row-major host `J_deriv_out` and/or `K_deriv_out`, each of
+/// shape `[3 * natoms, nbf, nbf]`:
+///   `J_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D[kap * nbf + lam]`,
+///   `K_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{kap, lam} (d(mu kap | nu lam)/dR_x) * D[kap * nbf + lam]`.
+///
+/// Either `J_deriv_out` or `K_deriv_out` may be `nullptr` (requiring at least
+/// one non-null when `3 * natoms > 0 && nbf > 0`).
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 5`);
+/// non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_fock_deriv1(
+    const Evaluator& ev,
+    const double* D,
+    double* J_deriv_out,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `contract_fock_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `J_deriv_out` and/or `K_deriv_out`
+/// of shape `[coord_end - coord_begin, nbf, nbf]`.
+void contract_fock_deriv1_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* D,
+    double* J_deriv_out,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
 }  // namespace libaoint::gpu

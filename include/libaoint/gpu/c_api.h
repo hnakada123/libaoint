@@ -895,6 +895,81 @@ int libaoint_gpu_contract_3c_ri_exchange_batch(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* -------------------------------------------------------------------------
+ * 1st nuclear derivative skeleton AO matrices (CPHF / CPKS & Hessian)
+ * ------------------------------------------------------------------------- */
+
+/* Evaluate all 1st nuclear derivative AO matrices of a 1-electron operator
+ * (`braket == LIBAOINT_BRAKET_X_X`, `deriv_order == 1`, matching bra and ket
+ * basis, `natoms = n_atoms(bra_basis)`, `nbf = n_bf(bra_basis)`,
+ * `ncomp` in `{1, 4, 10, 20, 25}`) on the GPU into zero-initialized
+ * row-major host `deriv_matrices_out` of shape `[3 * natoms, ncomp, nbf, nbf]`:
+ *   `deriv_matrices_out[((x * ncomp + m) * nbf + mu) * nbf + nu] = d <mu | o_{1,m} | nu> / d R_x`,
+ * including both orbital-center (Pulay) and nuclear-charge (Hellmann-Feynman)
+ * contributions.
+ * For charge-dependent operators (`nuclear`-family and `opVop`):
+ *   - Pass `charge_atoms == NULL` and `ncharge_atoms == 0` when `ncharges == 0`
+ *     or `ncharges == natoms` (maps charge `c` to atom `c`).
+ *   - Otherwise pass `charge_atoms[0..ncharge_atoms-1]` (`ncharge_atoms == ncharges`),
+ *     with `0 <= charge_atoms[c] < natoms` for QM nuclei and `< 0` for external
+ *     (e.g. QM/MM) charges whose nuclear-charge derivative is omitted.
+ */
+int libaoint_gpu_compute_1body_deriv1_matrices(
+    const libaoint_evaluator_t* ev,
+    double* deriv_matrices_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_compute_1body_deriv1_matrices`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `deriv_matrices_out` of shape
+ * `[coord_end - coord_begin, ncomp, nbf, nbf]`.
+ */
+int libaoint_gpu_compute_1body_deriv1_matrices_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    double* deriv_matrices_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Evaluate 4-center 2-electron 1st nuclear derivative skeleton Coulomb and/or
+ * Exchange AO matrices (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`,
+ * matching bra and ket basis) on the GPU with an `nbf x nbf` row-major host
+ * density matrix `D` (symmetric or general) into zero-initialized row-major
+ * host `J_deriv_out` and/or `K_deriv_out`, each of shape `[3 * natoms, nbf, nbf]`:
+ *   `J_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D[kap * nbf + lam]`,
+ *   `K_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{kap, lam} (d(mu kap | nu lam)/dR_x) * D[kap * nbf + lam]`.
+ * Either `J_deriv_out` or `K_deriv_out` may be NULL (at least one must be
+ * non-NULL when `3 * natoms > 0 && nbf > 0`). Optional `dnorms` may be NULL.
+ */
+int libaoint_gpu_contract_fock_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* J_deriv_out,
+    double* K_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_fock_deriv1`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `J_deriv_out` and/or `K_deriv_out`
+ * of shape `[coord_end - coord_begin, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_fock_deriv1_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* D,
+    double* J_deriv_out,
+    double* K_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
 #ifdef __cplusplus
 }
 #endif

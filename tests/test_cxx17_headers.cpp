@@ -835,6 +835,60 @@ void test_per_call_enforce_unit_norm()
                     const double* const*, const std::size_t*, double*,
                     libaoint_gpu_workspace_t*, double)>::value,
         "libaoint_gpu_contract_3c_ri_exchange_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_1body_deriv1_matrices),
+            void (*)(const libaoint::Evaluator&, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::compute_1body_deriv1_matrices signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_1body_deriv1_matrices_coord_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::compute_1body_deriv1_matrices_coord_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1),
+            void (*)(const libaoint::Evaluator&, const double*, double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1_coord_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1_coord_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_compute_1body_deriv1_matrices),
+            int (*)(const libaoint_evaluator_t*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_compute_1body_deriv1_matrices C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_compute_1body_deriv1_matrices_coord_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_compute_1body_deriv1_matrices_coord_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1),
+            int (*)(const libaoint_evaluator_t*, const double*, double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1_coord_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1_coord_range C ABI signature");
 }
 
 }  // namespace

@@ -2977,6 +2977,321 @@ void test_phase13_3c_mo_transform_and_ri_exchange_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void cpu_ref_1body_deriv1_matrices(
+    const libaoint::Evaluator& ev,
+    const int* charge_atoms,
+    double* out_buf)
+{
+    using namespace libaoint;
+    const BasisContext& basis = ev.bra_basis();
+    const int natoms = basis.natoms();
+    const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
+    const Operator op = ev.oper();
+    const std::size_t ncomp =
+        (op == Operator::emultipole1 || op == Operator::opVop) ? 4u
+      : (op == Operator::emultipole2) ? 10u
+      : (op == Operator::emultipole3) ? 20u
+      : (op == Operator::sphemultipole) ? 25u : 1u;
+    const std::size_t nbf = basis.nbf();
+    const std::size_t plane_elems = nbf * nbf;
+    std::fill_n(out_buf, ncoords * ncomp * plane_elems, 0.0);
+
+    double f = 0.0, e = 0.0, w = 0.0;
+    const GaussianCharge* qc = nullptr;
+    std::size_t nqc = 0;
+    const bool has_qc = ev.try_get_nuclear_params(f, e, w, qc, nqc);
+
+    const auto& sh2bf = basis.shell2bf();
+    Workspace cws(16384);
+    std::vector<double> tile(ev.ncompact_shellsets() * ev.max_shellset_size(), 0.0);
+
+    for (int i = 0; i < basis.nshells(); ++i) {
+        const std::size_t ni = basis.shell_size(i);
+        const std::size_t bfi = sh2bf[static_cast<std::size_t>(i)];
+        const int ai = basis.shell_atom(i);
+        for (int j = 0; j < basis.nshells(); ++j) {
+            const std::size_t nj = basis.shell_size(j);
+            const std::size_t bfj = sh2bf[static_cast<std::size_t>(j)];
+            const int aj = basis.shell_atom(j);
+            const std::size_t blk_sz = ni * nj;
+            ev.compute1_compact(i, j, tile.data(), cws);
+
+            auto add_deriv = [&](int atom, int ax, std::size_t d_idx) {
+                if (atom < 0 || atom >= natoms) return;
+                const auto x = static_cast<std::size_t>(3 * atom + ax);
+                for (std::size_t m = 0; m < ncomp; ++m) {
+                    double* dst = out_buf + (x * ncomp + m) * plane_elems;
+                    const double* src = tile.data() + (d_idx * ncomp + m) * blk_sz;
+                    for (std::size_t a = 0; a < ni; ++a) {
+                        for (std::size_t b = 0; b < nj; ++b) {
+                            dst[(bfi + a) * nbf + (bfj + b)] += src[a * nj + b];
+                        }
+                    }
+                }
+            };
+
+            for (int ax = 0; ax < 3; ++ax) {
+                add_deriv(ai, ax, static_cast<std::size_t>(ax));
+                add_deriv(aj, ax, static_cast<std::size_t>(3 + ax));
+            }
+            if (has_qc) {
+                for (std::size_t c = 0; c < nqc; ++c) {
+                    const int ac = charge_atoms ? charge_atoms[c] : static_cast<int>(c);
+                    for (int ax = 0; ax < 3; ++ax) {
+                        add_deriv(ac, ax, 6u + 3u * c + static_cast<std::size_t>(ax));
+                    }
+                }
+            }
+        }
+    }
+}
+
+void test_phase14_cphf_deriv1_matrices_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    // Shared-atom shells (atom 0 has s + p), floating center (-1), up to l = 4 / l = 5
+    const std::vector<Shell> shells_l4{
+        Shell({1.7, 0.45}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),    // s on atom 0
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),    // p on atom 0 (shared!)
+        Shell({0.88},      {{2, true,  {1.0}}},        {{0.75, -0.35, 0.40}}), // d(pure) on atom 1
+        Shell({0.74},      {{3, true,  {1.0}}},        {{-0.55, 0.65, -0.25}}),// f(pure) on floating -1
+        Shell({0.62},      {{4, false, {1.0}}},        {{0.45, 0.80, -0.55}}), // g(cart) on atom 2
+    };
+    const std::vector<int> atoms_l4{0, 0, 1, -1, 2};
+    const BasisContext ctx_l4(shells_l4, atoms_l4);
+
+    std::vector<Shell> shells_l5 = shells_l4;
+    shells_l5.emplace_back(
+        Shell({0.58}, {{5, true, {1.0}}}, {{-0.35, -0.70, 0.60}}));  // h(pure) on atom 1
+    std::vector<int> atoms_l5 = atoms_l4;
+    atoms_l5.push_back(1);
+    const BasisContext ctx_l5(shells_l5, atoms_l5);
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(32768);
+
+    // 1. 1-body d1 skeleton matrices across operator families + slice concatenation + gradient identity
+    {
+        const GaussianCharges q_charges{
+            GaussianCharge{4.0,  {{0.0, 0.0, 0.0}},       0.0},
+            GaussianCharge{2.5,  {{0.75, -0.35, 0.40}},   3.2},   // finite Gaussian nucleus on atom 1
+            GaussianCharge{1.8,  {{0.45, 0.80, -0.55}},   0.0},
+            GaussianCharge{-0.7, {{1.30, -0.95, 0.85}},   0.0},   // external MM point charge (-1)
+        };
+        const std::array<int, 4> charge_atoms{{0, 1, 2, -1}};
+
+        auto verify_1body = [&](const Evaluator& ev, const int* ca, std::size_t ncomp, const char* tag) {
+            const BasisContext& b = ev.bra_basis();
+            const std::size_t ncoords = static_cast<std::size_t>(3 * b.natoms());
+            const std::size_t nbf = b.nbf();
+            const std::size_t per_c = ncomp * nbf * nbf;
+            const std::size_t tot = ncoords * per_c;
+
+            std::vector<double> got(tot, -7.0);
+            std::vector<double> ref(tot, 0.0);
+            gpu::compute_1body_deriv1_matrices(ev, got.data(), gpu_ws, ca);
+            cpu_ref_1body_deriv1_matrices(ev, ca, ref.data());
+            for (std::size_t idx = 0; idx < tot; ++idx) {
+                st.check(got[idx], ref[idx], 1e-12, 1e-11, tag);
+            }
+
+            // Non-trivial 3-way coordinate-slice partitioning `[0, 2)`, `[2, 5)`, `[5, ncoords)`
+            const std::size_t s1 = std::min<std::size_t>(2u, ncoords);
+            const std::size_t s2 = std::min<std::size_t>(5u, ncoords);
+            std::vector<double> cat(tot, -3.0);
+            gpu::compute_1body_deriv1_matrices_coord_range(ev, 0u, s1, cat.data(), gpu_ws, ca);
+            gpu::compute_1body_deriv1_matrices_coord_range(
+                ev, s1, s2, cat.data() + s1 * per_c, gpu_ws, ca);
+            gpu::compute_1body_deriv1_matrices_coord_range(
+                ev, s2, ncoords, cat.data() + s2 * per_c, gpu_ws, ca);
+            for (std::size_t idx = 0; idx < tot; ++idx) {
+                st.check(cat[idx], ref[idx], 1e-12, 1e-11, "1body d1 coord_range concatenation");
+            }
+
+            // Bilinear consistency with `gpu::contract_1body_deriv1` on non-symmetric D
+            std::vector<double> D_gen(per_c, 0.0);
+            for (std::size_t idx = 0; idx < per_c; ++idx) {
+                D_gen[idx] = 0.13 * std::sin(0.41 * static_cast<double>(idx + 1));
+            }
+            std::vector<double> g_direct(ncoords, 0.0);
+            gpu::contract_1body_deriv1(ev, D_gen.data(), g_direct.data(), gpu_ws, ca);
+            for (std::size_t x = 0; x < ncoords; ++x) {
+                double dot = 0.0;
+                const double* ox = got.data() + x * per_c;
+                for (std::size_t idx = 0; idx < per_c; ++idx) {
+                    dot += D_gen[idx] * ox[idx];
+                }
+                st.check(dot, g_direct[x], 1e-12, 1e-11, "1body d1 <D, O^(x)> == contract_1body_deriv1");
+            }
+        };
+
+        {
+            Evaluator ev(ctx_l5, Operator::overlap, 1);
+            ev.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(1.15);
+            verify_1body(ev, nullptr, 1u, "compute_1body_deriv1_matrices overlap (l<=5)");
+        }
+        {
+            Evaluator ev(ctx_l5, Operator::kinetic, 1);
+            ev.set(SHGShellOrdering_Gaussian).prescale_by(0.90);
+            verify_1body(ev, nullptr, 1u, "compute_1body_deriv1_matrices kinetic (l<=5)");
+        }
+        {
+            Evaluator ev(ctx_l5, Operator::nuclear, 1, 0.0, q_charges);
+            ev.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(1.08);
+            verify_1body(ev, charge_atoms.data(), 1u, "compute_1body_deriv1_matrices nuclear QM/MM (l<=5)");
+        }
+        {
+            Evaluator ev_erfx(ctx_l5, Operator::erfx_nuclear, 1);
+            ev_erfx.set_params(std::make_tuple(std::array<double, 3>{{0.55, 0.85, 0.30}}, q_charges));
+            ev_erfx.prescale_by(1.12);
+            verify_1body(ev_erfx, charge_atoms.data(), 1u,
+                         "compute_1body_deriv1_matrices erfx_nuclear QM/MM (l<=5)");
+        }
+        {
+            const std::array<double, 3> orig{{0.25, -0.15, 0.35}};
+            Evaluator ev_mp2(ctx_l5, Operator::emultipole2, 1, 0.0, orig);
+            ev_mp2.set(CartesianShellNormalization::uniform);
+            verify_1body(ev_mp2, nullptr, 10u, "compute_1body_deriv1_matrices emultipole2 (l<=5)");
+
+            Evaluator ev_sph(ctx_l5, Operator::sphemultipole, 1, 0.0, orig);
+            ev_sph.set(SHGShellOrdering_Gaussian).prescale_by(0.85);
+            verify_1body(ev_sph, nullptr, 25u, "compute_1body_deriv1_matrices sphemultipole (l<=5)");
+        }
+        {
+            Evaluator ev_opv(ctx_l4, Operator::opVop, 1, 0.0, q_charges);
+            ev_opv.set(CartesianShellNormalization::uniform).set(SHGShellOrdering_Gaussian).prescale_by(0.95);
+            verify_1body(ev_opv, charge_atoms.data(), 4u,
+                         "compute_1body_deriv1_matrices opVop QM/MM (l<=4)");
+        }
+    }
+
+    // 2. 4-center 2-body d1 skeleton Fock (`contract_fock_deriv1*`)
+    {
+        // Pure nuclear-atom basis (no floating centers) for exact translational invariance,
+        // plus `ctx_l5` (with floating center -1 and shared atom 0) for general verification!
+        const std::vector<int> atoms_all_nuc{0, 0, 1, 2, 2, 1};
+        const BasisContext ctx_nuc(shells_l5, atoms_all_nuc);
+
+        auto verify_4c_fock_d1 = [&](const BasisContext& b, bool check_trans_inv, const char* tag) {
+            const std::size_t nbf = b.nbf();
+            const std::size_t mat_elems = nbf * nbf;
+            const std::size_t ncoords = static_cast<std::size_t>(3 * b.natoms());
+            const std::size_t out_elems = ncoords * mat_elems;
+
+            std::vector<double> D_sym(mat_elems, 0.0);
+            std::vector<double> D_gen(mat_elems, 0.0);
+            for (std::size_t p = 0; p < nbf; ++p) {
+                for (std::size_t q = 0; q < nbf; ++q) {
+                    D_sym[p * nbf + q] = 0.12 * std::cos(0.45 * static_cast<double>(p + q + 1));
+                    D_gen[p * nbf + q] =
+                        0.11 * std::sin(0.65 * static_cast<double>(p + 1) -
+                                        0.30 * static_cast<double>(q + 2));
+                }
+            }
+
+            const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+            Evaluator ev1(b, Operator::erfx_coulomb, 1, 0.0, erfx_p);
+            ev1.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .prescale_by(1.10);
+
+            for (int mode = 0; mode < 2; ++mode) {
+                const double* D = (mode == 0) ? D_sym.data() : D_gen.data();
+                const ShellBlockNorms dn = compute_shell_block_norms(b, D);
+
+                std::vector<double> J_d(out_elems, -5.0);
+                std::vector<double> K_d(out_elems, -5.0);
+                gpu::contract_fock_deriv1(ev1, D, J_d.data(), K_d.data(), gpu_ws, 0.0, &dn);
+
+                // J-only and K-only + coord_range `[2, 7)`
+                const std::size_t c0 = std::min<std::size_t>(2u, ncoords);
+                const std::size_t c1 = std::min<std::size_t>(7u, ncoords);
+                std::vector<double> J_sub((c1 - c0) * mat_elems, -1.0);
+                std::vector<double> K_sub((c1 - c0) * mat_elems, -1.0);
+                gpu::contract_fock_deriv1_coord_range(
+                    ev1, c0, c1, D, J_sub.data(), nullptr, gpu_ws, 0.0, &dn);
+                gpu::contract_fock_deriv1_coord_range(
+                    ev1, c0, c1, D, nullptr, K_sub.data(), gpu_ws, 0.0, &dn);
+                for (std::size_t idx = 0; idx < (c1 - c0) * mat_elems; ++idx) {
+                    st.check(J_sub[idx], J_d[c0 * mat_elems + idx], 1e-12, 1e-11,
+                             "contract_fock_deriv1_coord_range J-only matches full");
+                    st.check(K_sub[idx], K_d[c0 * mat_elems + idx], 1e-12, 1e-11,
+                             "contract_fock_deriv1_coord_range K-only matches full");
+                }
+
+                // Exact gradient contraction identity against CPU `contract_2body_deriv1`
+                const double js = 1.25, ks = 0.75;
+                std::vector<double> g_cpu(ncoords, 0.0);
+                contract_2body_deriv1(ev1, D, g_cpu.data(), cpu_ws, js, ks, 0.0);
+                for (std::size_t x = 0; x < ncoords; ++x) {
+                    double tr = 0.0;
+                    const double* Jx = J_d.data() + x * mat_elems;
+                    const double* Kx = K_d.data() + x * mat_elems;
+                    for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                        tr += 0.5 * D[idx] * (js * Jx[idx] - ks * Kx[idx]);
+                    }
+                    st.check(tr, g_cpu[x], 1e-11, 1e-10, tag);
+                }
+
+                if (check_trans_inv) {
+                    for (int ax = 0; ax < 3; ++ax) {
+                        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                            double sj = 0.0, sk = 0.0;
+                            for (int a = 0; a < b.natoms(); ++a) {
+                                const auto x = static_cast<std::size_t>(3 * a + ax);
+                                sj += J_d[x * mat_elems + idx];
+                                sk += K_d[x * mat_elems + idx];
+                            }
+                            st.check(sj, 0.0, 1e-11, 1e-11, "J_deriv translational invariance");
+                            st.check(sk, 0.0, 1e-11, 1e-11, "K_deriv translational invariance");
+                        }
+                    }
+                }
+            }
+        };
+
+        verify_4c_fock_d1(ctx_l5, /*check_trans_inv=*/false,
+                          "contract_fock_deriv1 (l<=5, floating -1 & shared atom)");
+        verify_4c_fock_d1(ctx_nuc, /*check_trans_inv=*/true,
+                          "contract_fock_deriv1 (l<=5, all-nuclear translational invariance)");
+
+        // Non-Coulomb operator (`cgtg`) FallbackPolicy verification
+        const ContractedGaussianGeminal cgtg_p{{1.1, 0.4}, {0.7, -0.2}};
+        Evaluator ev_nc(ctx_l4, Operator::cgtg, 1, 0.0, cgtg_p);
+        const std::size_t nbf4 = ctx_l4.nbf();
+        const std::size_t nc4 = static_cast<std::size_t>(3 * ctx_l4.natoms());
+        std::vector<double> D4(nbf4 * nbf4, 0.0);
+        for (std::size_t idx = 0; idx < D4.size(); ++idx) {
+            D4[idx] = 0.10 * std::sin(0.5 * static_cast<double>(idx + 1));
+        }
+        std::vector<double> J_fb(nc4 * nbf4 * nbf4, 0.0);
+        std::vector<double> K_fb(nc4 * nbf4 * nbf4, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_fock_deriv1(ev_nc, D4.data(), J_fb.data(), K_fb.data(), gpu_ws); },
+            "contract_fock_deriv1 throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_fock_deriv1(ev_nc, D4.data(), J_fb.data(), K_fb.data(), fb_ws, 0.0);
+        std::vector<double> g_nc(nc4, 0.0);
+        contract_2body_deriv1(ev_nc, D4.data(), g_nc.data(), cpu_ws, 1.15, 0.85, 0.0);
+        for (std::size_t x = 0; x < nc4; ++x) {
+            double tr = 0.0;
+            for (std::size_t idx = 0; idx < nbf4 * nbf4; ++idx) {
+                tr += 0.5 * D4[idx] *
+                      (1.15 * J_fb[x * nbf4 * nbf4 + idx] - 0.85 * K_fb[x * nbf4 * nbf4 + idx]);
+            }
+            st.check(tr, g_nc[x], 1e-11, 1e-11,
+                     "contract_fock_deriv1 CPU fallback matches contract_2body_deriv1");
+        }
+    }
+
+    st.report("GPU Phase 14: CPHF/CPKS 1-body & 4c Fock 1st-derivative skeleton matrices");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -3004,6 +3319,7 @@ int main()
     test_phase11_overlap_3c_contractions_gpu();
     test_phase12_3c_batch_and_half_transform_gpu();
     test_phase13_3c_mo_transform_and_ri_exchange_gpu();
+    test_phase14_cphf_deriv1_matrices_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;
