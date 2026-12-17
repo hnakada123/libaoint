@@ -4185,6 +4185,358 @@ void test_phase16_3c_mo_deriv_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase17_rik_response_and_deriv1_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    // Orbital basis up to l_obs = 5 (`h` shell), shared atom 0 + floating center -1
+    const std::vector<Shell> obs_shells{
+        Shell({1.6, 0.45}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),     // s on atom 0
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),     // p on atom 0 (shared!)
+        Shell({0.88},      {{2, true,  {1.0}}},        {{0.75, -0.35, 0.40}}),  // d(pure) on atom 1
+        Shell({0.74},      {{3, true,  {1.0}}},        {{-0.55, 0.65, -0.25}}), // f(pure) on floating -1
+        Shell({0.62},      {{4, false, {1.0}}},        {{0.45, 0.80, -0.55}}),  // g(cart) on atom 2
+        Shell({0.56},      {{5, true,  {1.0}}},        {{-0.35, -0.70, 0.60}}), // h(pure) on atom 1
+    };
+    const BasisContext obs_mixed(obs_shells, std::vector<int>{0, 0, 1, -1, 2, 1});
+    const BasisContext obs_nuc(obs_shells, std::vector<int>{0, 0, 1, 2, 2, 1});
+
+    // Auxiliary basis up to l_aux = 6 (`i` shell), shared atom 1 & 2 + floating center -1
+    const std::vector<Shell> aux_shells{
+        Shell({1.5, 0.42}, {{0, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),     // s on atom 0
+        Shell({1.05},      {{1, false, {1.0}}},        {{0.75, -0.35, 0.40}}),  // p on atom 1
+        Shell({0.84},      {{2, true,  {1.0}}},        {{0.75, -0.35, 0.40}}),  // d(pure) on atom 1 (shared!)
+        Shell({0.72},      {{3, false, {1.0}}},        {{-0.40, 0.50, -0.30}}), // f(cart) on floating -1
+        Shell({0.64},      {{4, true,  {1.0}}},        {{0.45, 0.80, -0.55}}),  // g(pure) on atom 2
+        Shell({0.58},      {{5, true,  {1.0}}},        {{0.0, 0.0, 0.0}}),      // h(pure) on atom 0
+        Shell({0.52},      {{6, true,  {1.0}}},        {{0.45, 0.80, -0.55}}),  // i(pure, l=6) on atom 2
+    };
+    const BasisContext aux_mixed(aux_shells, std::vector<int>{0, 1, 1, -1, 2, 0, 2});
+    const BasisContext aux_nuc(aux_shells, std::vector<int>{0, 1, 1, 2, 2, 0, 2});
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+
+    // 1. Asymmetric / Transition-Density Batch RI-K (`d0`) & 3c `d1` Half-Transform
+    {
+        const std::size_t nbf = obs_mixed.nbf();
+        const std::size_t naux = aux_mixed.nbf();
+        const std::size_t nbf2 = nbf * nbf;
+        const std::size_t ncoords = 9u;
+        const std::size_t nmo = 4u;
+        const std::size_t nvecs = 3u;
+
+        std::vector<double> C_left(nbf * nmo, 0.0);
+        std::vector<double> C_right_batch(nvecs * nbf * nmo, 0.0);
+        std::vector<double> M_gen(naux * naux, 0.0);
+        std::vector<double> M_sym(naux * naux, 0.0);
+        for (std::size_t i = 0; i < C_left.size(); ++i) {
+            C_left[i] = 0.21 * std::cos(0.47 * static_cast<double>(i + 1));
+        }
+        for (std::size_t i = 0; i < C_right_batch.size(); ++i) {
+            C_right_batch[i] = 0.18 * std::sin(0.37 * static_cast<double>(i + 2));
+        }
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                M_sym[p * naux + q] = (p == q ? 1.15 : 0.0) +
+                    0.05 * std::cos(0.31 * static_cast<double>(p + q + 1));
+                M_gen[p * naux + q] = (p == q ? 1.10 : 0.0) +
+                    0.04 * std::sin(0.43 * static_cast<double>(p + 1) -
+                                    0.29 * static_cast<double>(q + 2));
+            }
+        }
+
+        for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+            const bool is_xs = (bk == BraKet::xs_xx);
+            Evaluator ev0(
+                is_xs ? aux_mixed : obs_mixed,
+                is_xs ? obs_mixed : aux_mixed,
+                Operator::erfx_coulomb, 0, 0.0, erfx_p, bk);
+            ev0.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .prescale_by(1.11);
+
+            Evaluator ev1(
+                is_xs ? aux_mixed : obs_mixed,
+                is_xs ? obs_mixed : aux_mixed,
+                Operator::erfx_coulomb, 1, 0.0, erfx_p, bk);
+            ev1.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .prescale_by(1.09);
+
+            // Aliased `C_left == C_right` must match `contract_3c_ri_exchange`
+            std::vector<double> K_ali(nbf2, -3.0);
+            std::vector<double> K_sym_ref(nbf2, -5.0);
+            gpu::contract_3c_ri_exchange_asymmetric(
+                ev0, M_sym.data(), C_left.data(), C_left.data(), nmo, K_ali.data(), gpu_ws, 0.0);
+            gpu::contract_3c_ri_exchange(
+                ev0, M_sym.data(), C_left.data(), nmo, K_sym_ref.data(), gpu_ws, 0.0);
+            for (std::size_t idx = 0; idx < nbf2; ++idx) {
+                st.check(K_ali[idx], K_sym_ref[idx], 1e-13, 1e-12,
+                         "contract_3c_ri_exchange_asymmetric aliased matches symmetric RI-K");
+            }
+
+            // General non-symmetric batch with general non-symmetric `M_gen`
+            std::vector<double> K_batch(nvecs * nbf2, -7.0);
+            gpu::contract_3c_ri_exchange_asymmetric_batch(
+                ev0, M_gen.data(), C_left.data(), nmo, nvecs,
+                C_right_batch.data(), K_batch.data(), gpu_ws, 0.0);
+
+            std::vector<double> B_left(naux * nbf * nmo, 0.0);
+            gpu::contract_3c_half_transform(ev0, C_left.data(), nmo, B_left.data(), gpu_ws, 0.0);
+            for (std::size_t b = 0; b < nvecs; ++b) {
+                std::vector<double> B_rb(naux * nbf * nmo, 0.0);
+                gpu::contract_3c_half_transform(
+                    ev0, C_right_batch.data() + b * nbf * nmo, nmo, B_rb.data(), gpu_ws, 0.0);
+                std::vector<double> K_ref_b(nbf2, 0.0);
+                for (std::size_t p = 0; p < naux; ++p) {
+                    for (std::size_t q = 0; q < naux; ++q) {
+                        const double mpq = M_gen[p * naux + q];
+                        for (std::size_t mu = 0; mu < nbf; ++mu) {
+                            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                                double dot = 0.0;
+                                for (std::size_t m = 0; m < nmo; ++m) {
+                                    dot += B_left[(p * nbf + mu) * nmo + m] *
+                                           B_rb[(q * nbf + nu) * nmo + m];
+                                }
+                                K_ref_b[mu * nbf + nu] += mpq * dot;
+                            }
+                        }
+                    }
+                }
+                for (std::size_t idx = 0; idx < nbf2; ++idx) {
+                    st.check(K_batch[b * nbf2 + idx], K_ref_b[idx], 1e-12, 1e-11,
+                             "contract_3c_ri_exchange_asymmetric_batch vs half_transform ref");
+                }
+            }
+
+            // 3c `d1` half-transform consistency with Phase 16 `contract_3c_mo_transform_deriv1`
+            // and 2-way `coord_range` concatenation
+            const std::size_t hd_plane = naux * nbf * nmo;
+            std::vector<double> B_hd(ncoords * hd_plane, -9.0);
+            std::vector<double> B_hd_sub(5u * hd_plane, -4.0);
+            gpu::contract_3c_half_transform_deriv1(
+                ev1, C_right_batch.data(), nmo, B_hd.data(), gpu_ws, 0.0);
+            gpu::contract_3c_half_transform_deriv1_coord_range(
+                ev1, 2u, 7u, C_right_batch.data(), nmo, B_hd_sub.data(), gpu_ws, 0.0);
+            for (std::size_t idx = 0; idx < 5u * hd_plane; ++idx) {
+                st.check(B_hd_sub[idx], B_hd[2u * hd_plane + idx], 1e-13, 1e-12,
+                         "contract_3c_half_transform_deriv1_coord_range [2,7)");
+            }
+
+            std::vector<double> B_mo_d1(ncoords * naux * nmo * nmo, 0.0);
+            gpu::contract_3c_mo_transform_deriv1(
+                ev1, C_left.data(), nmo, C_right_batch.data(), nmo, B_mo_d1.data(), gpu_ws, 0.0);
+            for (std::size_t x = 0; x < ncoords; ++x) {
+                for (std::size_t p = 0; p < naux; ++p) {
+                    for (std::size_t pm = 0; pm < nmo; ++pm) {
+                        for (std::size_t qm = 0; qm < nmo; ++qm) {
+                            double dot = 0.0;
+                            for (std::size_t mu = 0; mu < nbf; ++mu) {
+                                dot += C_left[mu * nmo + pm] *
+                                       B_hd[((x * naux + p) * nbf + mu) * nmo + qm];
+                            }
+                            st.check(dot,
+                                     B_mo_d1[((x * naux + p) * nmo + pm) * nmo + qm],
+                                     1e-12, 1e-11,
+                                     "C_left^T * B_half_deriv == contract_3c_mo_transform_deriv1");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Direct Bounded-VRAM RI-K 1st Nuclear Derivative Skeleton AO Matrices (`K^{RI,(x)}`):
+    //    3c-only (`ev_2c_d1 == nullptr`), full 3c+2c (`&ev2c_1`), analytical RI-K energy
+    //    gradient identity, and exact element-wise translational invariance!
+    {
+        const std::size_t nbf = obs_nuc.nbf();
+        const std::size_t naux = aux_nuc.nbf();
+        const std::size_t nbf2 = nbf * nbf;
+        const std::size_t ncoords = 9u;
+        const std::size_t nocc = 3u;
+
+        std::vector<double> C_occ(nbf * nocc, 0.0);
+        for (std::size_t i = 0; i < C_occ.size(); ++i) {
+            C_occ[i] = 0.22 * std::cos(0.43 * static_cast<double>(i + 1));
+        }
+        std::vector<double> D_occ(nbf2, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double s = 0.0;
+                for (std::size_t m = 0; m < nocc; ++m) {
+                    s += C_occ[mu * nocc + m] * C_occ[nu * nocc + m];
+                }
+                D_occ[mu * nbf + nu] = s;
+            }
+        }
+
+        Evaluator ev2c_0(aux_nuc, Operator::coulomb, 0, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev2c_1(aux_nuc, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev3c_0(aux_nuc, obs_nuc, Operator::coulomb, 0, 0.0, default_parameters{}, BraKet::xs_xx);
+        Evaluator ev3c_1(aux_nuc, obs_nuc, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xx);
+
+        // Invert 2c metric `V = (P | Q)` via Cholesky
+        std::vector<double> V(naux * naux, 0.0);
+        gpu::compute_matrix(ev2c_0, V.data(), gpu_ws);
+        std::vector<double> L(naux * naux, 0.0);
+        for (std::size_t i = 0; i < naux; ++i) {
+            for (std::size_t j = 0; j <= i; ++j) {
+                double sum = V[i * naux + j];
+                for (std::size_t k = 0; k < j; ++k) sum -= L[i * naux + k] * L[j * naux + k];
+                L[i * naux + j] = (i == j) ? std::sqrt(std::max(1e-14, sum)) : (sum / L[j * naux + j]);
+            }
+        }
+        std::vector<double> V_inv(naux * naux, 0.0);
+        for (std::size_t col = 0; col < naux; ++col) {
+            std::vector<double> y(naux, 0.0);
+            for (std::size_t i = 0; i < naux; ++i) {
+                double s = (i == col) ? 1.0 : 0.0;
+                for (std::size_t k = 0; k < i; ++k) s -= L[i * naux + k] * y[k];
+                y[i] = s / L[i * naux + i];
+            }
+            for (std::size_t ii = 0; ii < naux; ++ii) {
+                const std::size_t i = naux - 1u - ii;
+                double s = y[i];
+                for (std::size_t k = i + 1u; k < naux; ++k) {
+                    s -= L[k * naux + i] * V_inv[k * naux + col];
+                }
+                V_inv[i * naux + col] = s / L[i * naux + i];
+            }
+        }
+
+        std::vector<double> K_d1_full(ncoords * nbf2, -5.0);
+        std::vector<double> K_d1_sub(4u * nbf2, -3.0);
+        std::vector<double> K_d1_3c_only(ncoords * nbf2, -5.0);
+        gpu::contract_3c_ri_exchange_deriv1(
+            ev3c_0, ev3c_1, &ev2c_1, V_inv.data(), C_occ.data(), nocc, K_d1_full.data(), gpu_ws, 0.0);
+        gpu::contract_3c_ri_exchange_deriv1_coord_range(
+            ev3c_0, ev3c_1, &ev2c_1, 3u, 7u, V_inv.data(), C_occ.data(), nocc, K_d1_sub.data(), gpu_ws, 0.0);
+        gpu::contract_3c_ri_exchange_deriv1(
+            ev3c_0, ev3c_1, nullptr, V_inv.data(), C_occ.data(), nocc, K_d1_3c_only.data(), gpu_ws, 0.0);
+
+        for (std::size_t idx = 0; idx < 4u * nbf2; ++idx) {
+            st.check(K_d1_sub[idx], K_d1_full[3u * nbf2 + idx], 1e-13, 1e-12,
+                     "contract_3c_ri_exchange_deriv1_coord_range [3,7)");
+        }
+
+        // Analytical RI-K energy gradient identity: `-0.5 * Tr[D_occ * K^{RI,(x)}] == g_K^{RI}[x]`
+        std::vector<double> B_ij(naux * nocc * nocc, 0.0);
+        gpu::contract_3c_mo_transform(
+            ev3c_0, C_occ.data(), nocc, C_occ.data(), nocc, B_ij.data(), gpu_ws, 0.0);
+        std::vector<double> Gamma_rik(naux * nocc * nocc, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t ij = 0; ij < nocc * nocc; ++ij) {
+                double s = 0.0;
+                for (std::size_t q = 0; q < naux; ++q) {
+                    s -= V_inv[p * naux + q] * B_ij[q * nocc * nocc + ij];
+                }
+                Gamma_rik[p * nocc * nocc + ij] = s;
+            }
+        }
+        std::vector<double> M_2c(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                double s = 0.0;
+                for (std::size_t ij = 0; ij < nocc * nocc; ++ij) {
+                    s += Gamma_rik[p * nocc * nocc + ij] * Gamma_rik[q * nocc * nocc + ij];
+                }
+                M_2c[p * naux + q] = 0.5 * s;
+            }
+        }
+        std::vector<double> g_3c(ncoords, 0.0), g_2c(ncoords, 0.0);
+        gpu::contract_3c_mo_deriv1(
+            ev3c_1, C_occ.data(), nocc, C_occ.data(), nocc, Gamma_rik.data(), g_3c.data(), gpu_ws, 0.0);
+        gpu::contract_2c_deriv1(ev2c_1, M_2c.data(), g_2c.data(), gpu_ws, 0.0);
+
+        for (std::size_t x = 0; x < ncoords; ++x) {
+            double tr_3c = 0.0, tr_full = 0.0;
+            for (std::size_t idx = 0; idx < nbf2; ++idx) {
+                tr_3c -= 0.5 * D_occ[idx] * K_d1_3c_only[x * nbf2 + idx];
+                tr_full -= 0.5 * D_occ[idx] * K_d1_full[x * nbf2 + idx];
+            }
+            st.check(tr_3c, g_3c[x], 1e-11, 1e-10,
+                     "-0.5 * Tr[D * K^{RI,(x),3c}] == contract_3c_mo_deriv1");
+            st.check(tr_full, g_3c[x] + g_2c[x], 1e-11, 1e-10,
+                     "-0.5 * Tr[D * K^{RI,(x)}] == full analytical RI-K energy gradient");
+        }
+
+        // Exact element-wise translational invariance `sum_A K^{RI,(3A+ax)}_{mu,nu} == 0`
+        for (int ax = 0; ax < 3; ++ax) {
+            for (std::size_t idx = 0; idx < nbf2; ++idx) {
+                const double sum_a =
+                    K_d1_full[static_cast<std::size_t>(0 + ax) * nbf2 + idx] +
+                    K_d1_full[static_cast<std::size_t>(3 + ax) * nbf2 + idx] +
+                    K_d1_full[static_cast<std::size_t>(6 + ax) * nbf2 + idx];
+                st.check(sum_a, 0.0, 1e-11, 1e-11,
+                         "K^{RI,(x)} exact element-wise translational invariance");
+            }
+        }
+    }
+
+    // 3. Non-Coulomb (`Operator::cgtg`) FallbackPolicy::error vs cpu_fallback
+    {
+        const BasisContext b_obs(
+            std::vector<Shell>{obs_shells[0], obs_shells[2]}, std::vector<int>{0, 1});
+        const BasisContext b_aux(
+            std::vector<Shell>{aux_shells[0], aux_shells[2]}, std::vector<int>{0, 1});
+        const ContractedGaussianGeminal gem{{0.85, 1.0}};
+        Evaluator ev3_0(b_aux, b_obs, Operator::cgtg, 0, 0.0, gem, BraKet::xs_xx);
+        Evaluator ev3_1(b_aux, b_obs, Operator::cgtg, 1, 0.0, gem, BraKet::xs_xx);
+        Evaluator ev2_1(b_aux, Operator::cgtg, 1, 0.0, gem, BraKet::xs_xs);
+
+        const std::size_t nbf = b_obs.nbf();
+        const std::size_t naux = b_aux.nbf();
+        const std::size_t nc = 6u;
+        std::vector<double> M(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) M[p * naux + p] = 1.0;
+        std::vector<double> C_l(nbf * 2u, 0.25);
+        std::vector<double> C_r(nbf * 2u, 0.18);
+        std::vector<double> K_fb(nbf * nbf, 0.0);
+        std::vector<double> Bhd_fb(nc * naux * nbf * 2u, 0.0);
+        std::vector<double> Kd1_fb(nc * nbf * nbf, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] {
+                gpu::contract_3c_ri_exchange_asymmetric(
+                    ev3_0, M.data(), C_l.data(), C_r.data(), 2u, K_fb.data(), gpu_ws);
+            },
+            "contract_3c_ri_exchange_asymmetric throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] {
+                gpu::contract_3c_half_transform_deriv1(
+                    ev3_1, C_l.data(), 2u, Bhd_fb.data(), gpu_ws);
+            },
+            "contract_3c_half_transform_deriv1 throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] {
+                gpu::contract_3c_ri_exchange_deriv1(
+                    ev3_0, ev3_1, &ev2_1, M.data(), C_l.data(), 2u, Kd1_fb.data(), gpu_ws);
+            },
+            "contract_3c_ri_exchange_deriv1 throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_3c_ri_exchange_asymmetric(
+            ev3_0, M.data(), C_l.data(), C_r.data(), 2u, K_fb.data(), fb_ws, 0.0);
+        gpu::contract_3c_half_transform_deriv1(
+            ev3_1, C_l.data(), 2u, Bhd_fb.data(), fb_ws, 0.0);
+        gpu::contract_3c_ri_exchange_deriv1(
+            ev3_0, ev3_1, &ev2_1, M.data(), C_l.data(), 2u, Kd1_fb.data(), fb_ws, 0.0);
+
+        for (int ax = 0; ax < 3; ++ax) {
+            st.check(Kd1_fb[static_cast<std::size_t>(ax) * nbf * nbf] +
+                     Kd1_fb[static_cast<std::size_t>(3 + ax) * nbf * nbf],
+                     0.0, 1e-13, 1e-12,
+                     "contract_3c_ri_exchange_deriv1 CPU fallback translational invariance");
+        }
+    }
+
+    st.report("GPU Phase 17: asymmetric batch RI-K, 3c d1 half-transform & direct RI-K d1 matrices");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -4215,6 +4567,7 @@ int main()
     test_phase14_cphf_deriv1_matrices_gpu();
     test_phase15_df_cphf_deriv1_gpu();
     test_phase16_3c_mo_deriv_gpu();
+    test_phase17_rik_response_and_deriv1_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

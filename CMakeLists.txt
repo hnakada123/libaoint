@@ -410,6 +410,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/df_cphf_deriv1.cu
     src/gpu/df_mo_deriv.cu
     src/gpu/df_mo_rik.cu
+    src/gpu/df_rik_deriv1.cu
     src/gpu/fock.cu
     src/gpu/grid_potential.cu
     src/gpu/grid_potential_contraction.cu

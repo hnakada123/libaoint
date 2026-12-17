@@ -853,4 +853,143 @@ void contract_3c_mo_transform_deriv1_coord_range(
     Workspace& ws,
     double cutoff = -1.0);
 
+// ---------------------------------------------------------------------------
+// Direct bounded-VRAM RI-K response exchange (`d0`) & 1st nuclear derivative
+// half-transformation / skeleton RI-K exchange matrices (`d1`)
+// (RI-CPHF / RI-CPKS / RI-TDDFT & analytical RI-Hessian)
+// ---------------------------------------------------------------------------
+
+/// Assembles a general (potentially non-symmetric) `nbf x nbf` row-major
+/// bilinear RI-K exchange matrix `K_out` (zero-initialized by this call)
+/// directly on the GPU in bounded VRAM without materializing `[naux, nbf, nmo]`
+/// on the host, given 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`), an `naux x naux`
+/// row-major auxiliary metric coupling matrix `metric_inv_aux` (symmetric or
+/// general), and `nbf x nmo` row-major orbital factor matrices `C_left_mo` and
+/// `C_right_mo` (`C_right_mo` may alias `C_left_mo`):
+///   `K_out[mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_left[P, mu, m] * metric_inv_aux[P * naux + Q] * B_right[Q, nu, m]`,
+/// where `B_left[P, mu, m] = sum_{sigma} (P | mu sigma) * C_left_mo[sigma * nmo + m]`
+/// and `B_right[Q, nu, m] = sum_{lambda} (Q | nu lambda) * C_right_mo[lambda * nmo + m]`,
+/// corresponding to the RI-K action on the factorized transition / response
+/// density `D = C_left_mo * C_right_mo^T`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_asymmetric(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    const double* C_right_mo,
+    std::size_t nmo,
+    double* K_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Batched bilinear asymmetric / transition-density RI-K exchange matrix
+/// assembly (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or
+/// `BraKet::xx_xs`), evaluating `nvecs` general `nbf x nbf` row-major exchange
+/// matrices `K_batch_out` of shape `[nvecs, nbf, nbf]` (zero-initialized by this
+/// call) for `nvecs` packed right-hand orbital factor matrices `C_right_batch`
+/// of shape `[nvecs, nbf, nmo]` sharing a common `nbf x nmo` left-hand factor
+/// `C_left_mo` (e.g. `C_occ` in iterative RI-CPHF / RI-CPKS / RI-TDDFT):
+///   `K_batch_out[(b * nbf + mu) * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_left[P, mu, m] * metric_inv_aux[P * naux + Q] * B_right_b[Q, nu, m]`.
+///
+/// Precomputes metric-dressed `B_tilde_left = metric_inv_aux^T * B_left` once per
+/// bounded MO/auxiliary window and reuses it across all `nvecs` response vectors.
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_asymmetric_batch(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    std::size_t nmo,
+    std::size_t nvecs,
+    const double* C_right_batch,
+    double* K_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Half-transforms 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`) directly on
+/// the GPU in a single pass with an `nbf x nmo` row-major orbital coefficient
+/// matrix `C_mo` (`C_mo[sigma * nmo + m]`), writing zero-initialized row-major
+/// host `B_half_deriv_out` of shape `[3 * natoms, naux, nbf, nmo]`:
+///   `B_half_deriv_out[((x * naux + P) * nbf + mu) * nmo + m] = sum_{sigma = 0..nbf-1} (d(P | mu sigma)/dR_x) * C_mo[sigma * nmo + m]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_half_transform_deriv1(
+    const Evaluator& ev,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_half_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_half_transform_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `B_half_deriv_out` of shape
+/// `[coord_end - coord_begin, naux, nbf, nmo]`.
+void contract_3c_half_transform_deriv1_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_half_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Assembles 1st nuclear derivative RI-K skeleton exchange AO matrices directly
+/// on the GPU in bounded VRAM without materializing 4D `[3 * natoms, naux, nbf, nmo]`
+/// intermediate tensors, given:
+///   - `ev_3c_d0`: 3-centre `deriv_order == 0` evaluator (`BraKet::xs_xx` or `BraKet::xx_xs`),
+///   - `ev_3c_d1`: 3-centre `deriv_order == 1` evaluator on the same `(aux_basis, obs_basis)`,
+///   - `ev_2c_d1`: optional 2-centre `deriv_order == 1` evaluator (`BraKet::xs_xs`) on
+///                 `aux_basis` (pass `&ev_2c_d1` to include the 2-centre metric
+///                 derivative term for full translationally invariant `K^{RI,(x)}`,
+///                 or `nullptr` for the 3-centre derivative term alone),
+///   - `metric_inv_aux`: `naux x naux` row-major auxiliary metric coupling matrix
+///                       `M` (typically `V^{-1}`, symmetric or general),
+///   - `C_mo`: `nbf x nmo` row-major orbital coefficient matrix (`C_mo[sigma * nmo + m]`),
+/// writing zero-initialized row-major host `K_deriv_out` of shape
+/// `[3 * natoms, nbf, nbf]` (`natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`):
+///   `K_deriv_out[(x * nbf + mu) * nbf + nu] =`
+///   `    sum_{P, m} (B^{(x)}[P, mu, m] * B_tilde_R[P, nu, m] + B_tilde_L[P, mu, m] * B^{(x)}[P, nu, m])`
+///   `  - sum_{R, S, m} B_tilde_L[R, mu, m] * V^{(x)}[R, S] * B_tilde_R[S, nu, m]`,
+/// where `B_tilde_R[P, nu, m] = sum_Q M[P, Q] * B[Q, nu, m]`,
+/// `B_tilde_L[R, mu, m] = sum_P B[P, mu, m] * M[P, R]`, and the 2-centre term is
+/// evaluated in `O(N^4)` via exact atom-partitioned sparsity when `ev_2c_d1 != nullptr`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_deriv1(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_ri_exchange_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `K_deriv_out` of shape
+/// `[coord_end - coord_begin, nbf, nbf]`.
+void contract_3c_ri_exchange_deriv1_coord_range(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 }  // namespace libaoint::gpu

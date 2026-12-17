@@ -1182,6 +1182,118 @@ int libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* -------------------------------------------------------------------------
+ * Direct bounded-VRAM RI-K response exchange (`d0`) & 1st nuclear derivative
+ * half-transformation / skeleton RI-K exchange matrices (`d1`)
+ * (RI-CPHF / RI-CPKS / RI-TDDFT & analytical RI-Hessian)
+ * ------------------------------------------------------------------------- */
+
+/* Assemble a general (potentially non-symmetric) `nbf x nbf` row-major bilinear
+ * RI-K exchange matrix `K_out` (zero-initialized by this call) directly on the
+ * GPU in bounded VRAM given 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`), `naux x naux`
+ * row-major `metric_inv_aux`, and `nbf x nmo` row-major `C_left_mo` and
+ * `C_right_mo` (`C_right_mo` may alias `C_left_mo`):
+ *   `K_out[mu * nbf + nu] = sum_{P, Q, m} B_left[P, mu, m] * metric_inv_aux[P * naux + Q] * B_right[Q, nu, m]`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange_asymmetric(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    const double* C_right_mo,
+    size_t nmo,
+    double* K_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Batched bilinear asymmetric / transition-density RI-K exchange matrix
+ * assembly (`deriv_order == 0`, `braket == LIBAOINT_BRAKET_XS_XX` or
+ * `LIBAOINT_BRAKET_XX_XS`), evaluating `nvecs` general `nbf x nbf` row-major
+ * exchange matrices `K_batch_out` of shape `[nvecs, nbf, nbf]` (zero-initialized
+ * by this call) for `nvecs` packed right-hand factor matrices `C_right_batch`
+ * of shape `[nvecs, nbf, nmo]` sharing a common `nbf x nmo` left-hand factor
+ * `C_left_mo`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange_asymmetric_batch(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    size_t nmo,
+    size_t nvecs,
+    const double* C_right_batch,
+    double* K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Half-transform 1st nuclear derivatives of 3-center DF integrals
+ * (`deriv_order == 1`, `braket == LIBAOINT_BRAKET_XS_XX` or
+ * `LIBAOINT_BRAKET_XX_XS`, `natoms = max(0, max(obs_natoms, aux_natoms))`)
+ * directly on the GPU in a single pass with `nbf x nmo` row-major `C_mo`,
+ * writing zero-initialized row-major host `B_half_deriv_out` of shape
+ * `[3 * natoms, naux, nbf, nmo]`:
+ *   `B_half_deriv_out[((x * naux + P) * nbf + mu) * nmo + m] = sum_{sigma} (d(P | mu sigma)/dR_x) * C_mo[sigma * nmo + m]`.
+ */
+int libaoint_gpu_contract_3c_half_transform_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* C_mo,
+    size_t nmo,
+    double* B_half_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_3c_half_transform_deriv1`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `B_half_deriv_out` of shape
+ * `[coord_end - coord_begin, naux, nbf, nmo]`.
+ */
+int libaoint_gpu_contract_3c_half_transform_deriv1_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* C_mo,
+    size_t nmo,
+    double* B_half_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Assemble 1st nuclear derivative RI-K skeleton exchange AO matrices directly
+ * on the GPU in bounded VRAM without materializing 4D `[3 * natoms, naux, nbf, nmo]`
+ * tensors, given 3-center `d0` evaluator `ev_3c_d0`, 3-center `d1` evaluator
+ * `ev_3c_d1` on the same `(aux_basis, obs_basis)`, optional 2-center `d1`
+ * evaluator `ev_2c_d1` (`LIBAOINT_BRAKET_XS_XS`, may be NULL to omit the
+ * 2-center metric derivative term), `naux x naux` row-major `metric_inv_aux`,
+ * and `nbf x nmo` row-major `C_mo`, writing zero-initialized row-major host
+ * `K_deriv_out` of shape `[3 * natoms, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange_deriv1(
+    const libaoint_evaluator_t* ev_3c_d0,
+    const libaoint_evaluator_t* ev_3c_d1,
+    const libaoint_evaluator_t* ev_2c_d1,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    size_t nmo,
+    double* K_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_3c_ri_exchange_deriv1`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `K_deriv_out` of shape
+ * `[coord_end - coord_begin, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange_deriv1_coord_range(
+    const libaoint_evaluator_t* ev_3c_d0,
+    const libaoint_evaluator_t* ev_3c_d1,
+    const libaoint_evaluator_t* ev_2c_d1,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    size_t nmo,
+    double* K_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 #ifdef __cplusplus
 }
 #endif
