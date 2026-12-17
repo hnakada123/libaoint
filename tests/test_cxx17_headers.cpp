@@ -889,6 +889,82 @@ void test_per_call_enforce_unit_norm()
                     libaoint_gpu_workspace_t*, double,
                     const libaoint_shell_block_norms_t*)>::value,
         "libaoint_gpu_contract_fock_deriv1_coord_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2c_deriv1_to_aux),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_2c_deriv1_to_aux signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2c_deriv1_to_aux_coord_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_2c_deriv1_to_aux_coord_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_deriv1_to_aux),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_3c_deriv1_to_aux signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_deriv1_to_aux_coord_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_3c_deriv1_to_aux_coord_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_deriv1_from_aux),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_3c_deriv1_from_aux signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_deriv1_from_aux_coord_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_3c_deriv1_from_aux_coord_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2c_deriv1_to_aux),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_2c_deriv1_to_aux C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2c_deriv1_to_aux_coord_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, double*, libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_2c_deriv1_to_aux_coord_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_deriv1_to_aux),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_3c_deriv1_to_aux C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_deriv1_to_aux_coord_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_3c_deriv1_to_aux_coord_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_deriv1_from_aux),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_3c_deriv1_from_aux C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_deriv1_from_aux_coord_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, double*, libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_3c_deriv1_from_aux_coord_range C ABI signature");
 }
 
 }  // namespace

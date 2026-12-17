@@ -970,6 +970,100 @@ int libaoint_gpu_contract_fock_deriv1_coord_range(
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
 
+/* -------------------------------------------------------------------------
+ * 2-center & 3-center DF 1st nuclear derivative skeleton contractions
+ * (RI-CPHF / RI-CPKS & analytical RI-Hessian)
+ * ------------------------------------------------------------------------- */
+
+/* Contract 1st nuclear derivatives of 2-center DF integrals
+ * (`braket == LIBAOINT_BRAKET_XS_XS`, `deriv_order == 1`, matching bra and ket
+ * auxiliary basis, `natoms = max(0, n_atoms(bra_basis))`, `naux = n_bf(bra_basis)`)
+ * on the GPU with length-`naux` auxiliary vector `c_aux` into zero-initialized
+ * row-major host `w_aux_deriv_out` of shape `[3 * natoms, naux]`:
+ *   `w_aux_deriv_out[x * naux + P] = sum_{Q} (d(P | Q)/dR_x) * c_aux[Q]`.
+ */
+int libaoint_gpu_contract_2c_deriv1_to_aux(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_2c_deriv1_to_aux`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `w_aux_deriv_out` of shape
+ * `[coord_end - coord_begin, naux]`.
+ */
+int libaoint_gpu_contract_2c_deriv1_to_aux_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Project an `nbf x nbf` row-major orbital density matrix `D` (symmetric or
+ * general) onto the auxiliary basis using 1st nuclear derivatives of 3-center
+ * DF integrals (`deriv_order == 1`, `braket == LIBAOINT_BRAKET_XS_XX` or
+ * `LIBAOINT_BRAKET_XX_XS`, `natoms = max(0, max(obs_natoms, aux_natoms))`) on
+ * the GPU into zero-initialized row-major host `v_aux_deriv_out` of shape
+ * `[3 * natoms, naux]`:
+ *   `v_aux_deriv_out[x * naux + P] = sum_{mu, nu} (d(P | mu nu)/dR_x) * D[mu * nbf + nu]`.
+ * Optional `dnorms` (may be NULL) must match the orbital basis.
+ */
+int libaoint_gpu_contract_3c_deriv1_to_aux(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* v_aux_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_3c_deriv1_to_aux`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `v_aux_deriv_out` of shape
+ * `[coord_end - coord_begin, naux]`.
+ */
+int libaoint_gpu_contract_3c_deriv1_to_aux_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* D,
+    double* v_aux_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Assemble symmetric `nbf x nbf` 3-center 1st nuclear derivative orbital
+ * matrices on the GPU from length-`naux` auxiliary vector `c_aux` using 1st
+ * nuclear derivatives of 3-center DF integrals (`deriv_order == 1`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`,
+ * `natoms = max(0, max(obs_natoms, aux_natoms))`), writing zero-initialized
+ * row-major host `J_3c_deriv_out` of shape `[3 * natoms, nbf, nbf]`:
+ *   `J_3c_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{P} c_aux[P] * (d(P | mu nu)/dR_x)`.
+ */
+int libaoint_gpu_contract_3c_deriv1_from_aux(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_3c_deriv1_from_aux`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `J_3c_deriv_out` of shape
+ * `[coord_end - coord_begin, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_3c_deriv1_from_aux_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 #ifdef __cplusplus
 }
 #endif

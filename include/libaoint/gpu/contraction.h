@@ -626,4 +626,103 @@ void contract_fock_deriv1_coord_range(
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms = nullptr);
 
+// ---------------------------------------------------------------------------
+// 2-centre & 3-centre DF 1st nuclear derivative skeleton contractions
+// (RI-CPHF / RI-CPKS & analytical RI-Hessian)
+// ---------------------------------------------------------------------------
+
+/// Contracts 1st nuclear derivatives of 2-centre DF integrals
+/// (`ev.braket() == BraKet::xs_xs`, `ev.deriv_order() == 1`, matching bra and ket
+/// auxiliary basis, `naux = ev.bra_basis().nbf()`,
+/// `natoms = max(0, ev.bra_basis().natoms())`) directly on the GPU with a
+/// length-`naux` auxiliary fitting vector `c_aux` into zero-initialized
+/// row-major host `w_aux_deriv_out` of shape `[3 * natoms, naux]`:
+///   `w_aux_deriv_out[x * naux + P] = sum_{Q = 0..naux-1} (d(P | Q)/dR_x) * c_aux[Q]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`);
+/// non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_2c_deriv1_to_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_2c_deriv1_to_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `w_aux_deriv_out` of shape
+/// `[coord_end - coord_begin, naux]`.
+void contract_2c_deriv1_to_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Projects an `nbf x nbf` row-major orbital density matrix `D` (symmetric or
+/// general) onto the auxiliary fitting basis using 1st nuclear derivatives of
+/// 3-centre DF integrals (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx`
+/// or `BraKet::xx_xs`, `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`)
+/// directly on the GPU without materializing 4D intermediate tensors, writing
+/// zero-initialized row-major host `v_aux_deriv_out` of shape `[3 * natoms, naux]`:
+///   `v_aux_deriv_out[x * naux + P] = sum_{mu, nu = 0..nbf-1} (d(P | mu nu)/dR_x) * D[mu * nbf + nu]`.
+///
+/// Optional `dnorms` (may be `nullptr`) must match the orbital basis.
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_deriv1_to_aux(
+    const Evaluator& ev,
+    const double* D,
+    double* v_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_deriv1_to_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `v_aux_deriv_out` of shape
+/// `[coord_end - coord_begin, naux]`.
+void contract_3c_deriv1_to_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* D,
+    double* v_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Assembles symmetric `nbf x nbf` 3-centre 1st nuclear derivative orbital
+/// matrices directly on the GPU from a length-`naux` auxiliary fitting vector
+/// `c_aux` using 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`), writing
+/// zero-initialized row-major host `J_3c_deriv_out` of shape
+/// `[3 * natoms, nbf, nbf]`:
+///   `J_3c_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{P = 0..naux-1} c_aux[P] * (d(P | mu nu)/dR_x)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_deriv1_from_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_deriv1_from_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `J_3c_deriv_out` of shape
+/// `[coord_end - coord_begin, nbf, nbf]`.
+void contract_3c_deriv1_from_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 }  // namespace libaoint::gpu
