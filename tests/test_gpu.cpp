@@ -2678,6 +2678,305 @@ void test_phase12_3c_batch_and_half_transform_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase13_3c_mo_transform_and_ri_exchange_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(32768);
+
+    // OBS shells up to l=4 (g) and AUX shells up to l=5 (h), mixed pure/Cartesian
+    const std::vector<Shell> obs_sh = {
+        Shell({1.9, 0.55}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.05},      {{1, false, {1.0}}},      {{0.0, 0.0, 0.0}}),
+        Shell({0.85},      {{2, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.70},      {{4, false, {1.0}}},      {{-0.5, 0.6, -0.2}}),
+    };
+    const std::vector<int> obs_atoms{0, 0, 1, 2};
+    const BasisContext obs_ctx(obs_sh, obs_atoms);
+
+    const std::vector<Shell> aux_sh = {
+        Shell({1.5, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.02},      {{2, false, {1.0}}},      {{0.35, 0.15, -0.25}}),
+        Shell({0.95},      {{3, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.72},      {{5, true,  {1.0}}},      {{-0.3, -0.5, 0.8}}),
+    };
+    const std::vector<int> aux_atoms{0, 1, 1, 2};
+    const BasisContext aux_ctx(aux_sh, aux_atoms);
+
+    const std::size_t nbf = obs_ctx.nbf();
+    const std::size_t naux = aux_ctx.nbf();
+    const std::size_t mat_elems = nbf * nbf;
+
+    // Distinct occupied (`nocc = 5`) and virtual (`nvir = 19 > kDf3cMoTier2TileQ = 16`) MO spaces
+    // including localized MOs to exercise bilinear MO-L1 screening, plus UHF beta (`nocc_b = 3`)
+    constexpr std::size_t kNocc = 5;
+    constexpr std::size_t kNvir = 19;
+    constexpr std::size_t kNoccB = 3;
+    std::vector<double> C_occ(nbf * kNocc, 0.0);
+    std::vector<double> C_vir(nbf * kNvir, 0.0);
+    std::vector<double> C_beta(nbf * kNoccB, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t i = 0; i < kNocc; ++i) {
+            if (i == 1 && mu >= obs_ctx.shell_bf_offset(1)) {
+                C_occ[mu * kNocc + i] = 0.0;  // localized on shell 0
+            } else {
+                C_occ[mu * kNocc + i] =
+                    0.21 * std::cos(0.45 * static_cast<double>(mu + 1) +
+                                    0.7 * static_cast<double>(i + 1));
+            }
+        }
+        for (std::size_t a = 0; a < kNvir; ++a) {
+            if (a == 4 && mu < obs_ctx.shell_bf_offset(3)) {
+                C_vir[mu * kNvir + a] = 0.0;  // localized on shell 3 (g-shell)
+            } else {
+                C_vir[mu * kNvir + a] =
+                    0.17 * std::sin(0.55 * static_cast<double>(mu + 2) -
+                                    0.35 * static_cast<double>(a + 1));
+            }
+        }
+        for (std::size_t i = 0; i < kNoccB; ++i) {
+            C_beta[mu * kNoccB + i] =
+                0.19 * std::sin(0.65 * static_cast<double>(mu + 1) +
+                                0.5 * static_cast<double>(i + 2));
+        }
+    }
+
+    // Positive-definite symmetric auxiliary metric inverse M = V^{-1}
+    std::vector<double> V_inv(naux * naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+        V_inv[p * naux + p] = 1.25 + 0.03 * static_cast<double>(p);
+        for (std::size_t q = p + 1; q < naux; ++q) {
+            const double val = 0.04 * std::cos(0.3 * static_cast<double>(p + q + 1));
+            V_inv[p * naux + q] = val;
+            V_inv[q * naux + p] = val;
+        }
+    }
+
+    const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+    const SchwarzBounds sb(
+        obs_ctx, aux_ctx, Operator::erfx_coulomb, 0, erfx_p,
+        CartesianShellNormalization::uniform, SHGShellOrdering_Gaussian);
+
+    for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+        const bool is_xs_xx = (bk == BraKet::xs_xx);
+        const BasisContext& bra = is_xs_xx ? aux_ctx : obs_ctx;
+        const BasisContext& ket = is_xs_xx ? obs_ctx : aux_ctx;
+
+        Evaluator ev0(bra, ket, Operator::erfx_coulomb, 0, 0.0, erfx_p, bk);
+        ev0.set(CartesianShellNormalization::uniform)
+           .set(SHGShellOrdering_Gaussian)
+           .set_schwarz_bounds(&sb)
+           .prescale_by(1.12);
+
+        // Zero-count no-op checks
+        gpu::contract_3c_mo_transform(ev0, nullptr, 0u, C_vir.data(), kNvir, nullptr, gpu_ws, 0.0);
+        gpu::contract_3c_mo_transform_aux_range(
+            ev0, 2, 2, C_occ.data(), kNocc, C_vir.data(), kNvir, nullptr, gpu_ws, 0.0);
+        std::vector<double> K_zero(mat_elems, 1.0);
+        gpu::contract_3c_ri_exchange(ev0, V_inv.data(), nullptr, 0u, K_zero.data(), gpu_ws, 0.0);
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+            st.check(K_zero[idx], 0.0, 0.0, 0.0, "contract_3c_ri_exchange nmo=0 zero-fills K_out");
+        }
+        gpu::contract_3c_ri_exchange_batch(
+            ev0, V_inv.data(), 0u, nullptr, nullptr, nullptr, gpu_ws, 0.0);
+
+        // 1. Rectangular `(P | i a)` + aliased symmetric `(P | i j)` (`C_occ == C_occ`)
+        std::vector<double> B_ia_gpu(naux * kNocc * kNvir, -1.0);
+        std::vector<double> B_ij_gpu(naux * kNocc * kNocc, -1.0);
+        gpu::contract_3c_mo_transform(
+            ev0, C_occ.data(), kNocc, C_vir.data(), kNvir, B_ia_gpu.data(), gpu_ws, 1e-14);
+        gpu::contract_3c_mo_transform(
+            ev0, C_occ.data(), kNocc, C_occ.data(), kNocc, B_ij_gpu.data(), gpu_ws, 1e-14);
+
+        // Aux-range slice concatenation `[0, 2) + [2, 4)`
+        const std::size_t naux_0 = aux_ctx.shell_range_nbf(0, 2);
+        const std::size_t naux_1 = aux_ctx.shell_range_nbf(2, aux_ctx.nshells());
+        std::vector<double> B_ia_r0(naux_0 * kNocc * kNvir, -1.0);
+        std::vector<double> B_ia_r1(naux_1 * kNocc * kNvir, -1.0);
+        gpu::contract_3c_mo_transform_aux_range(
+            ev0, 0, 2, C_occ.data(), kNocc, C_vir.data(), kNvir, B_ia_r0.data(), gpu_ws, 1e-14);
+        gpu::contract_3c_mo_transform_aux_range(
+            ev0, 2, aux_ctx.nshells(), C_occ.data(), kNocc, C_vir.data(), kNvir,
+            B_ia_r1.data(), gpu_ws, 1e-14);
+
+        // 2. Direct bounded-VRAM RI-K exchange (single-set RHF + 3-set UHF/empty batch)
+        std::vector<double> K_rhf_gpu(mat_elems, -1.0);
+        gpu::contract_3c_ri_exchange(
+            ev0, V_inv.data(), C_occ.data(), kNocc, K_rhf_gpu.data(), gpu_ws, 1e-14);
+
+        const double* c_sets[3] = {C_occ.data(), nullptr, C_beta.data()};
+        const std::size_t nmo_sets[3] = {kNocc, 0u, kNoccB};
+        std::vector<double> K_batch_gpu(3u * mat_elems, -1.0);
+        gpu::contract_3c_ri_exchange_batch(
+            ev0, V_inv.data(), 3u, c_sets, nmo_sets, K_batch_gpu.data(), gpu_ws, 1e-14);
+
+        // CPU reference from raw 3c block
+        std::vector<double> blk(naux * nbf * nbf, 0.0);
+        ev0.compute3c_block(
+            0, bra.nshells(), 0, obs_ctx.nshells(), 0, ket.nshells(),
+            blk.data(), cpu_ws, 0.0);
+
+        std::vector<double> B_half_occ(naux * nbf * kNocc, 0.0);
+        std::vector<double> B_half_beta(naux * nbf * kNoccB, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+                for (std::size_t nu = 0; nu < nbf; ++nu) {
+                    const double eri3 = is_xs_xx
+                        ? blk[(p * nbf + mu) * nbf + nu]
+                        : blk[(mu * nbf + nu) * naux + p];
+                    for (std::size_t i = 0; i < kNocc; ++i) {
+                        B_half_occ[(p * nbf + mu) * kNocc + i] += eri3 * C_occ[nu * kNocc + i];
+                    }
+                    for (std::size_t i = 0; i < kNoccB; ++i) {
+                        B_half_beta[(p * nbf + mu) * kNoccB + i] += eri3 * C_beta[nu * kNoccB + i];
+                    }
+                }
+            }
+        }
+
+        std::vector<double> B_ia_ref(naux * kNocc * kNvir, 0.0);
+        std::vector<double> B_ij_ref(naux * kNocc * kNocc, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+                for (std::size_t i = 0; i < kNocc; ++i) {
+                    const double b_pmi = B_half_occ[(p * nbf + mu) * kNocc + i];
+                    for (std::size_t a = 0; a < kNvir; ++a) {
+                        B_ia_ref[(p * kNocc + i) * kNvir + a] += b_pmi * C_vir[mu * kNvir + a];
+                    }
+                    for (std::size_t j = 0; j < kNocc; ++j) {
+                        B_ij_ref[(p * kNocc + i) * kNocc + j] += b_pmi * C_occ[mu * kNocc + j];
+                    }
+                }
+            }
+        }
+
+        auto build_rik_ref = [&](const std::vector<double>& B_half, std::size_t nm) {
+            std::vector<double> K(mat_elems, 0.0);
+            for (std::size_t p = 0; p < naux; ++p) {
+                for (std::size_t q = 0; q < naux; ++q) {
+                    const double vpq = V_inv[p * naux + q];
+                    for (std::size_t mu = 0; mu < nbf; ++mu) {
+                        for (std::size_t nu = 0; nu < nbf; ++nu) {
+                            double dot = 0.0;
+                            for (std::size_t m = 0; m < nm; ++m) {
+                                dot += B_half[(p * nbf + mu) * nm + m] *
+                                       B_half[(q * nbf + nu) * nm + m];
+                            }
+                            K[mu * nbf + nu] += vpq * dot;
+                        }
+                    }
+                }
+            }
+            return K;
+        };
+        const std::vector<double> K_occ_ref = build_rik_ref(B_half_occ, kNocc);
+        const std::vector<double> K_beta_ref = build_rik_ref(B_half_beta, kNoccB);
+
+        for (std::size_t k = 0; k < B_ia_ref.size(); ++k) {
+            st.check(B_ia_gpu[k], B_ia_ref[k], 1e-12, 1e-11, "contract_3c_mo_transform (P|ia)");
+        }
+        for (std::size_t k = 0; k < B_ij_ref.size(); ++k) {
+            st.check(B_ij_gpu[k], B_ij_ref[k], 1e-12, 1e-11,
+                     "contract_3c_mo_transform aliased (P|ij)");
+        }
+        for (std::size_t k = 0; k < B_ia_r0.size(); ++k) {
+            st.check(B_ia_r0[k], B_ia_gpu[k], 1e-14, 1e-14,
+                     "contract_3c_mo_transform_aux_range [0,2)");
+        }
+        for (std::size_t k = 0; k < B_ia_r1.size(); ++k) {
+            st.check(B_ia_r1[k], B_ia_gpu[B_ia_r0.size() + k], 1e-14, 1e-14,
+                     "contract_3c_mo_transform_aux_range [2,end)");
+        }
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+            st.check(K_rhf_gpu[idx], K_occ_ref[idx], 1e-12, 1e-11,
+                     "contract_3c_ri_exchange vs CPU");
+            st.check(K_batch_gpu[0 * mat_elems + idx], K_occ_ref[idx], 1e-12, 1e-11,
+                     "contract_3c_ri_exchange_batch alpha");
+            st.check(K_batch_gpu[1 * mat_elems + idx], 0.0, 0.0, 0.0,
+                     "contract_3c_ri_exchange_batch empty set");
+            st.check(K_batch_gpu[2 * mat_elems + idx], K_beta_ref[idx], 1e-12, 1e-11,
+                     "contract_3c_ri_exchange_batch beta");
+        }
+
+        // Exact trace identity: Tr[D_occ * K_rhf] == sum_{P,Q,i,j} B_ij[P,i,j] * V_inv[P,Q] * B_ij[Q,i,j]
+        double tr_dk = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double d_mn = 0.0;
+                for (std::size_t i = 0; i < kNocc; ++i) {
+                    d_mn += C_occ[mu * kNocc + i] * C_occ[nu * kNocc + i];
+                }
+                tr_dk += d_mn * K_rhf_gpu[mu * nbf + nu];
+            }
+        }
+        double mo_ex_energy = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                double dot_ij = 0.0;
+                for (std::size_t ij = 0; ij < kNocc * kNocc; ++ij) {
+                    dot_ij += B_ij_gpu[p * kNocc * kNocc + ij] * B_ij_gpu[q * kNocc * kNocc + ij];
+                }
+                mo_ex_energy += V_inv[p * naux + q] * dot_ij;
+            }
+        }
+        st.check(tr_dk, mo_ex_energy, 1e-12, 1e-11, "RI-K trace identity vs MO (P|ij) tensor");
+    }
+
+    // Non-Coulomb (`Operator::cgtg`) FallbackPolicy::error vs cpu_fallback
+    {
+        const ContractedGaussianGeminal gem{{0.8, 1.0}};
+        Evaluator ev_nc(aux_ctx, obs_ctx, Operator::cgtg, 0, 0.0, gem, BraKet::xs_xx);
+        std::vector<double> B_fb(naux * kNocc * kNvir, 0.0);
+        std::vector<double> K_fb(mat_elems, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] {
+                gpu::contract_3c_mo_transform(
+                    ev_nc, C_occ.data(), kNocc, C_vir.data(), kNvir, B_fb.data(), gpu_ws);
+            },
+            "contract_3c_mo_transform throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] {
+                gpu::contract_3c_ri_exchange(
+                    ev_nc, V_inv.data(), C_occ.data(), kNocc, K_fb.data(), gpu_ws);
+            },
+            "contract_3c_ri_exchange throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_3c_mo_transform(
+            ev_nc, C_occ.data(), kNocc, C_occ.data(), kNocc, B_fb.data(), fb_ws);
+        gpu::contract_3c_ri_exchange(
+            ev_nc, V_inv.data(), C_occ.data(), kNocc, K_fb.data(), fb_ws);
+
+        double tr_dk_fb = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double d_mn = 0.0;
+                for (std::size_t i = 0; i < kNocc; ++i) {
+                    d_mn += C_occ[mu * kNocc + i] * C_occ[nu * kNocc + i];
+                }
+                tr_dk_fb += d_mn * K_fb[mu * nbf + nu];
+            }
+        }
+        double mo_ex_fb = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                double dot_ij = 0.0;
+                for (std::size_t ij = 0; ij < kNocc * kNocc; ++ij) {
+                    dot_ij += B_fb[p * kNocc * kNocc + ij] * B_fb[q * kNocc * kNocc + ij];
+                }
+                mo_ex_fb += V_inv[p * naux + q] * dot_ij;
+            }
+        }
+        st.check(tr_dk_fb, mo_ex_fb, 1e-12, 1e-11,
+                 "CPU fallback RI-K trace matches CPU fallback (P|ij)");
+    }
+
+    st.report("GPU Phase 13: 3c DF 1-pass 2-index MO transform & bounded-VRAM direct RI-K");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -2704,6 +3003,7 @@ int main()
     test_phase10_grid_potential_contractions_gpu();
     test_phase11_overlap_3c_contractions_gpu();
     test_phase12_3c_batch_and_half_transform_gpu();
+    test_phase13_3c_mo_transform_and_ri_exchange_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

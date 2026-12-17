@@ -830,6 +830,71 @@ int libaoint_gpu_contract_3c_half_transform_aux_range(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* Transform both orbital indices of 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`) directly on the
+ * GPU in a single fused pass with `nbf x nmo_bra` row-major `C_bra_mo` and
+ * `nbf x nmo_ket` row-major `C_ket_mo` (may alias `C_bra_mo` when
+ * `nmo_bra == nmo_ket`) into zero-initialized row-major host `B_mo_out` of
+ * shape `[naux, nmo_bra, nmo_ket]`:
+ *   `B_mo_out[(P * nmo_bra + p) * nmo_ket + q] = sum_{mu, nu} (P | mu nu) * C_bra_mo[mu * nmo_bra + p] * C_ket_mo[nu * nmo_ket + q]`.
+ */
+int libaoint_gpu_contract_3c_mo_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Auxiliary-shell-slice partitioned `libaoint_gpu_contract_3c_mo_transform`
+ * over `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= nshells(aux_basis)`),
+ * writing zero-initialized row-major host `B_mo_out` of shape
+ * `[naux_sub, nmo_bra, nmo_ket]`.
+ */
+int libaoint_gpu_contract_3c_mo_transform_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Assemble the `nbf x nbf` row-major RI-K orbital exchange matrix `K_out`
+ * (zero-initialized by this call) directly on the GPU in bounded VRAM without
+ * materializing `[naux, nbf, nmo]` on the host, given 3-center DF integrals
+ * (`deriv_order == 0`, `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`),
+ * `naux x naux` row-major `metric_inv_aux`, and `nbf x nmo` row-major `C_mo`:
+ *   `K_out[mu * nbf + nu] = sum_{P, Q, m} B_{P,mu,m} * metric_inv_aux[P * naux + Q] * B_{Q,nu,m}`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    size_t nmo,
+    double* K_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Multi-set (e.g. open-shell UHF `(alpha, beta)` with arbitrary `nmo_per_set[s]`,
+ * including `0`) fused GPU RI-K exchange matrix assembly writing zero-initialized
+ * row-major host `K_batch_out` of shape `[nsets, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_3c_ri_exchange_batch(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    size_t nsets,
+    const double* const* C_mo_sets,
+    const size_t* nmo_per_set,
+    double* K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 #ifdef __cplusplus
 }
 #endif

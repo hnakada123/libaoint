@@ -1240,4 +1240,87 @@ int libaoint_gpu_contract_3c_half_transform_aux_range(
     });
 }
 
+int libaoint_gpu_contract_3c_mo_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_transform: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_transform(
+            ev->impl, C_bra_mo, nmo_bra, C_ket_mo, nmo_ket, B_mo_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_transform_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_transform_aux_range: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_transform_aux_range(
+            ev->impl, aux_sh_begin, aux_sh_end,
+            C_bra_mo, nmo_bra, C_ket_mo, nmo_ket, B_mo_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_ri_exchange(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    size_t nmo,
+    double* K_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_ri_exchange: null argument");
+        }
+        libaoint::gpu::contract_3c_ri_exchange(
+            ev->impl, metric_inv_aux, C_mo, nmo, K_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_ri_exchange_batch(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    size_t nsets,
+    const double* const* C_mo_sets,
+    const size_t* nmo_per_set,
+    double* K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_ri_exchange_batch: null argument");
+        }
+        libaoint::gpu::contract_3c_ri_exchange_batch(
+            ev->impl, metric_inv_aux, nsets, C_mo_sets, nmo_per_set,
+            K_batch_out, ws->impl, cutoff);
+    });
+}
+
 }  // extern "C"

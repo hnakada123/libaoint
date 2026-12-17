@@ -469,4 +469,84 @@ void contract_3c_half_transform_aux_range(
     Workspace& ws,
     double cutoff = -1.0);
 
+/// Transforms both orbital indices of 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) directly on the GPU in a
+/// single fused pass without materializing `[naux, nbf, nmo]` AO-MO intermediates,
+/// contracting `nbf x nmo_bra` row-major `C_bra_mo` (`C_bra_mo[mu * nmo_bra + p]`)
+/// and `nbf x nmo_ket` row-major `C_ket_mo` (`C_ket_mo[nu * nmo_ket + q]`, which
+/// may alias `C_bra_mo` when `nmo_bra == nmo_ket`) into zero-initialized row-major
+/// host `B_mo_out` of shape `[naux, nmo_bra, nmo_ket]`:
+///   `B_mo_out[(P * nmo_bra + p) * nmo_ket + q] = sum_{mu, nu = 0..nbf-1} (P | mu nu) * C_bra_mo[mu, p] * C_ket_mo[nu, q]`.
+///
+/// Exploits `<P | mu nu> == <P | nu mu>` over canonical orbital shell pairs
+/// `(i >= j)`. Natively accelerated on the GPU for Coulomb-family operators
+/// (`l_aux <= 7`, `l_obs <= 6`); for non-Coulomb-family two-body operators,
+/// obeys `ws.fallback_policy()`.
+void contract_3c_mo_transform(
+    const Evaluator& ev,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_mo_transform` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// writing zero-initialized row-major host `B_mo_out` of shape
+/// `[naux_sub, nmo_bra, nmo_ket]`
+/// (`naux_sub = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end)`).
+void contract_3c_mo_transform_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Assembles the `nbf x nbf` row-major RI-K orbital exchange matrix `K_out`
+/// (zero-initialized by this call) directly on the GPU in bounded VRAM without
+/// materializing `[naux, nbf, nmo]` on the host, given 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`),
+/// an `naux x naux` row-major auxiliary metric coupling matrix `metric_inv_aux`
+/// (typically `(V^{-1})_{P,Q}`), and an `nbf x nmo` row-major orbital coefficient
+/// matrix `C_mo` (`C_mo[sigma * nmo + m]`):
+///   `K_out[mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_{P,mu,m} * metric_inv_aux[P * naux + Q] * B_{Q,nu,m}`,
+/// where `B_{P,mu,m} = sum_{sigma = 0..nbf-1} (P | mu sigma) * C_mo[sigma * nmo + m]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_ri_exchange(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Multi-set (e.g. open-shell UHF `(alpha, beta)` with arbitrary unequal
+/// `nmo_per_set[s]`, including `nmo_per_set[s] == 0`) fused GPU RI-K exchange
+/// matrix assembly writing zero-initialized row-major host `K_batch_out` of
+/// shape `[nsets, nbf, nbf]`:
+///   `K_batch_out[s * nbf^2 + mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo_per_set[s]-1} B^{(s)}_{P,mu,m} * metric_inv_aux[P * naux + Q] * B^{(s)}_{Q,nu,m}`.
+///
+/// Horizontally fuses all active MO sets so 3-centre DF integrals and auxiliary
+/// metric multiplications are evaluated in a single shared GPU pass across sets.
+void contract_3c_ri_exchange_batch(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    std::size_t nsets,
+    const double* const* C_mo_sets,
+    const std::size_t* nmo_per_set,
+    double* K_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 }  // namespace libaoint::gpu

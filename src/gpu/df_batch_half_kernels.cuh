@@ -20,9 +20,114 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace libaoint {
+class BasisContext;
+class SchwarzBounds;
+}  // namespace libaoint
+
+namespace libaoint::gpu {
+class Workspace;
+}  // namespace libaoint::gpu
+
 namespace libaoint::gpu::detail {
 
 inline constexpr int kMaxDf3cBatchSubSize = 4;
+inline constexpr int kDf3cBatchThreads = 128;
+inline constexpr std::size_t kMaxDf3cBatchTasksPerWave = 1u << 20;      // 1M tasks (8 MB)
+inline constexpr std::size_t kMaxDf3cBatchDeviceDoubles = 32u << 20;    // 32M doubles (256 MB)
+inline constexpr int kDf3cHalfSmallCartCap = 1680;                      // fits in 35.75 KB shared
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+// Device block-cooperative single-axis `xl_cartesian -> GpuAxisMode` helper
+// shared by `df_3c_half_transform_tier2_kernel` and `df_3c_mo_transform_tier2_kernel`.
+__device__ inline void transform_df3c_half_axis_block_device(
+    int l,
+    GpuAxisMode mode,
+    int outer,
+    int inner,
+    double scale,
+    const ::libaoint::detail::GpuFusedTransformTables& ftab,
+    const double* __restrict__ src,
+    double* __restrict__ dst) noexcept
+{
+    const int dim_in = gpu_ncart(l);
+    const int dim_out = gpu_axis_output_dim(l, mode);
+
+    if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
+        (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
+        const int total = outer * dim_in * inner;
+        if (scale == 1.0) {
+            if (src != dst) {
+                for (int idx = static_cast<int>(threadIdx.x);
+                     idx < total;
+                     idx += kDf3cBatchThreads) {
+                    dst[idx] = src[idx];
+                }
+            }
+        } else {
+            for (int idx = static_cast<int>(threadIdx.x);
+                 idx < total;
+                 idx += kDf3cBatchThreads) {
+                dst[idx] = scale * src[idx];
+            }
+        }
+        return;
+    }
+
+    if (mode == GpuAxisMode::uniform_cartesian) {
+        const double* corr = ftab.corr[l].data();
+        const int total = outer * dim_in * inner;
+        for (int idx = static_cast<int>(threadIdx.x);
+             idx < total;
+             idx += kDf3cBatchThreads) {
+            const int c = (idx / inner) % dim_in;
+            dst[idx] = (scale * corr[c]) * src[idx];
+        }
+        return;
+    }
+
+    const auto& csr =
+        (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
+    const int total_out = outer * dim_out * inner;
+    for (int idx = static_cast<int>(threadIdx.x);
+         idx < total_out;
+         idx += kDf3cBatchThreads) {
+        const int in = idx % inner;
+        const int tmp = idx / inner;
+        const int r = tmp % dim_out;
+        const int o = tmp / dim_out;
+        const double* s_blk = src + o * dim_in * inner;
+        const int p0 = csr.row_ptr[r];
+        const int p1 = csr.row_ptr[r + 1];
+        double sum = 0.0;
+        for (int p = p0; p < p1; ++p) {
+            sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner + in], sum);
+        }
+        dst[idx] = scale * sum;
+    }
+}
+#endif
+
+// Evaluates `B_chunk[P_rel, mu, m] = sum_nu (P | mu nu) * d_C_sub[nu, m]` for
+// `P in [aux_sh_begin, aux_sh_end)` directly into device buffer `d_B_chunk_out`
+// (`chunk_naux * obs_basis.nbf() * sub_nmo` doubles, zero-initialized on stream).
+// Precondition: `ws_impl.aux_cache_a`, `ws_impl.basis_cache`, and `ws_impl.d_D`
+// (`[nbf, sub_nmo]`) have already been prepared/uploaded on `ws`'s CUDA stream.
+void eval_df3c_half_transform_chunk_to_device(
+    const BasisContext& aux_basis,
+    const BasisContext& obs_basis,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const SchwarzBounds* sb,
+    double sb_scale,
+    bool use_sb,
+    double eff_cutoff,
+    const double* c_shell_l1,
+    const GpuRshParams& rsh,
+    double prescale,
+    std::size_t sub_nmo,
+    double* d_B_chunk_out,
+    Workspace& ws);
 
 // ---------------------------------------------------------------------------
 // 1. Multi-density `d0` 3c RI-J projection (`sub_nd <= kMaxDf3cBatchSubSize`):

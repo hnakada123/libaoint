@@ -34,11 +34,6 @@ namespace detail {
 
 namespace {
 
-inline constexpr int kDf3cBatchThreads = 128;
-inline constexpr std::size_t kMaxDf3cBatchTasksPerWave = 1u << 20;      // 1M tasks (8 MB)
-inline constexpr std::size_t kMaxDf3cBatchDeviceDoubles = 32u << 20;    // 32M doubles (256 MB)
-inline constexpr int kDf3cHalfSmallCartCap = 1680;                      // fits in 35.75 KB shared
-
 std::size_t checked_mul_df3c_bh(std::size_t a, std::size_t b, const char* caller)
 {
     if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
@@ -149,75 +144,6 @@ std::unique_ptr<SchwarzBounds> build_auto_3c_schwarz_bounds_bh(
     return std::make_unique<SchwarzBounds>(
         obs_basis, aux_basis, Operator::coulomb, /*deriv_order=*/0,
         default_parameters{}, cart_norm, shg_order);
-}
-
-// Device block-cooperative single-axis `xl_cartesian -> GpuAxisMode` helper
-// used by `df_3c_half_transform_tier2_kernel`.
-__device__ void transform_df3c_half_axis_block_device(
-    int l,
-    GpuAxisMode mode,
-    int outer,
-    int inner,
-    double scale,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    const double* __restrict__ src,
-    double* __restrict__ dst) noexcept
-{
-    const int dim_in = gpu_ncart(l);
-    const int dim_out = gpu_axis_output_dim(l, mode);
-
-    if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-        (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-        const int total = outer * dim_in * inner;
-        if (scale == 1.0) {
-            if (src != dst) {
-                for (int idx = static_cast<int>(threadIdx.x);
-                     idx < total;
-                     idx += kDf3cBatchThreads) {
-                    dst[idx] = src[idx];
-                }
-            }
-        } else {
-            for (int idx = static_cast<int>(threadIdx.x);
-                 idx < total;
-                 idx += kDf3cBatchThreads) {
-                dst[idx] = scale * src[idx];
-            }
-        }
-        return;
-    }
-
-    if (mode == GpuAxisMode::uniform_cartesian) {
-        const double* corr = ftab.corr[l].data();
-        const int total = outer * dim_in * inner;
-        for (int idx = static_cast<int>(threadIdx.x);
-             idx < total;
-             idx += kDf3cBatchThreads) {
-            const int c = (idx / inner) % dim_in;
-            dst[idx] = (scale * corr[c]) * src[idx];
-        }
-        return;
-    }
-
-    const auto& csr =
-        (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
-    const int total_out = outer * dim_out * inner;
-    for (int idx = static_cast<int>(threadIdx.x);
-         idx < total_out;
-         idx += kDf3cBatchThreads) {
-        const int in = idx % inner;
-        const int tmp = idx / inner;
-        const int r = tmp % dim_out;
-        const int o = tmp / dim_out;
-        const double* s_blk = src + o * dim_in * inner;
-        const int p0 = csr.row_ptr[r];
-        const int p1 = csr.row_ptr[r + 1];
-        double sum = 0.0;
-        for (int p = p0; p < p1; ++p) {
-            sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner + in], sum);
-        }
-        dst[idx] = scale * sum;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1754,9 +1680,7 @@ void contract_3c_half_transform_aux_range(
     const bool use_sb = (eff_cutoff > 0.0 && sb != nullptr && sb->has_aux());
     const auto& aux_sh2bf = aux_basis.shell2bf();
     const auto& obs_sh2bf = obs_basis.shell2bf();
-    const auto& obs_shells = obs_basis.shells();
     const int nsh_obs = obs_basis.nshells();
-    const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
     const std::size_t global_aux_bf0 = aux_sh2bf[static_cast<std::size_t>(aux_sh_begin)];
 
     std::size_t max_aux_shell_dim = 1u;
@@ -1769,23 +1693,9 @@ void contract_3c_half_transform_aux_range(
             ? std::max<std::size_t>(1u, std::min(nmo, detail::kMaxDf3cBatchDeviceDoubles / min_per_mo))
             : nmo;
 
-    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-    const unsigned int max_tier2_blocks =
-        static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
-
-    struct AuxCand {
-        int p = 0;
-        int l = 0;
-        int np = 1;
-        double norm = 0.0;
-    };
-    std::vector<AuxCand> aux_cands;
     std::vector<double> c_shell_l1(static_cast<std::size_t>(nsh_obs), 0.0);
     std::vector<double> host_c_sub;
     std::vector<double> host_b_sub;
-    std::vector<detail::Df3cContractTask> tier1_tasks;
-    std::vector<detail::Df3cContractTask> tier2_tasks;
-    std::vector<detail::Df3cContractTask> upload_buf;
 
     for (std::size_t m0 = 0; m0 < nmo; m0 += mo_chunk_cap) {
         const std::size_t sub_nmo = std::min(mo_chunk_cap, nmo - m0);
@@ -1837,126 +1747,12 @@ void contract_3c_half_transform_aux_range(
                 continue;
             }
 
-            aux_cands.clear();
-            aux_cands.reserve(static_cast<std::size_t>(next_aux - cur_aux));
-            for (int p = cur_aux; p < next_aux; ++p) {
-                const auto& sp = aux_cache.host_shells[static_cast<std::size_t>(p)];
-                if (sp.nprim_pairs <= 0) continue;
-                const double an = use_sb ? sb->aux_schwarz_norm(p) : 1.0;
-                if (use_sb && !(an > 0.0)) continue;
-                aux_cands.push_back({p, sp.l, detail::gpu_ncart(sp.l), an});
-            }
-            if (aux_cands.empty()) {
-                cur_aux = next_aux;
-                continue;
-            }
-            if (use_sb && aux_cands.size() > 1) {
-                std::stable_sort(
-                    aux_cands.begin(), aux_cands.end(),
-                    [](const AuxCand& a, const AuxCand& b) noexcept { return a.norm > b.norm; });
-            }
-            const double max_aux_norm = aux_cands.front().norm;
-
-            ws_impl.d_df_out.zero(chunk_elems, stream);
-            int max_t2_ncart3 = 0;
-
-            auto flush_batch = [&]() {
-                const std::size_t n_t1 = tier1_tasks.size();
-                const std::size_t n_t2 = tier2_tasks.size();
-                if (n_t1 + n_t2 == 0) return;
-
-                upload_buf.clear();
-                upload_buf.reserve(n_t1 + n_t2);
-                upload_buf.insert(upload_buf.end(), tier1_tasks.begin(), tier1_tasks.end());
-                upload_buf.insert(upload_buf.end(), tier2_tasks.begin(), tier2_tasks.end());
-                ws_impl.d_df_3c_contract_tasks.upload(upload_buf.data(), upload_buf.size(), stream);
-
-                if (n_t1 > 0) {
-                    const unsigned int grid = static_cast<unsigned int>(
-                        (n_t1 + detail::kDf3cBatchThreads - 1u) / detail::kDf3cBatchThreads);
-                    detail::df_3c_half_transform_tier1_kernel<<<
-                        grid, detail::kDf3cBatchThreads, 0, stream>>>(
-                        ws_impl.d_df_3c_contract_tasks.data(),
-                        static_cast<int>(n_t1),
-                        chunk_bf_base,
-                        aux_cache.d_shells.data(),
-                        aux_cache.d_prim_pairs.data(),
-                        obs_cache.d_shells.data(),
-                        obs_cache.d_shell_pairs.data(),
-                        obs_cache.d_prim_pairs.data(),
-                        ws_impl.d_D.data(),
-                        nbf, sub_nmo, rsh, prescale, tables_view,
-                        ws_impl.d_df_out.data());
-                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                }
-                if (n_t2 > 0) {
-                    const unsigned int grid =
-                        std::min(static_cast<unsigned int>(n_t2), max_tier2_blocks);
-                    std::size_t stride = 0;
-                    double* cart_scr = nullptr;
-                    double* xform_scr = nullptr;
-                    if (max_t2_ncart3 > detail::kDf3cHalfSmallCartCap) {
-                        stride = static_cast<std::size_t>(max_t2_ncart3);
-                        ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(grid) * stride);
-                        ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(grid) * stride);
-                        cart_scr = ws_impl.d_block_cart_scratch.data();
-                        xform_scr = ws_impl.d_block_xform_scratch.data();
-                    }
-                    detail::df_3c_half_transform_tier2_kernel<<<
-                        grid, detail::kDf3cBatchThreads, 0, stream>>>(
-                        ws_impl.d_df_3c_contract_tasks.data() + n_t1,
-                        static_cast<int>(n_t2),
-                        chunk_bf_base,
-                        aux_cache.d_shells.data(),
-                        aux_cache.d_prim_pairs.data(),
-                        obs_cache.d_shells.data(),
-                        obs_cache.d_shell_pairs.data(),
-                        obs_cache.d_prim_pairs.data(),
-                        ws_impl.d_D.data(),
-                        nbf, sub_nmo, rsh, prescale, tables_view,
-                        cart_scr, xform_scr, stride,
-                        ws_impl.d_df_out.data());
-                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                }
-                tier1_tasks.clear();
-                tier2_tasks.clear();
-                max_t2_ncart3 = 0;
-            };
-
-            for (int pair_idx = 0; pair_idx < num_obs_pairs; ++pair_idx) {
-                const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
-                const auto ui = static_cast<std::size_t>(kp.i);
-                const auto uj = static_cast<std::size_t>(kp.j);
-                const double c_pair_fac = std::max(c_shell_l1[ui], c_shell_l1[uj]);
-                if (!(c_pair_fac > 0.0)) continue;
-
-                double obs_fac = 0.0;
-                if (use_sb) {
-                    obs_fac = sb->schwarz_norm(kp.i, kp.j) * sb_scale * abs_ps * c_pair_fac;
-                    if (max_aux_norm * obs_fac < eff_cutoff) continue;
-                }
-
-                const int li = obs_shells[ui].contr[0].l;
-                const int lj = obs_shells[uj].contr[0].l;
-                const int l_obs_sum = li + lj;
-                const int n_obs2 = detail::gpu_ncart(li) * detail::gpu_ncart(lj);
-
-                for (const auto& ac : aux_cands) {
-                    if (use_sb && ac.norm * obs_fac < eff_cutoff) break;
-                    const detail::Df3cContractTask t{ac.p, pair_idx};
-                    if (ac.l + l_obs_sum <= 4) {
-                        tier1_tasks.push_back(t);
-                    } else {
-                        tier2_tasks.push_back(t);
-                        max_t2_ncart3 = std::max(max_t2_ncart3, ac.np * n_obs2);
-                    }
-                    if (tier1_tasks.size() + tier2_tasks.size() >=
-                        detail::kMaxDf3cBatchTasksPerWave) {
-                        flush_batch();
-                    }
-                }
-            }
-            flush_batch();
+            ws_impl.d_df_out.ensure(chunk_elems);
+            detail::eval_df3c_half_transform_chunk_to_device(
+                aux_basis, obs_basis, cur_aux, next_aux,
+                sb, sb_scale, use_sb, eff_cutoff,
+                c_shell_l1.data(), rsh, prescale, sub_nmo,
+                ws_impl.d_df_out.data(), ws);
 
             const std::size_t rel_p0 = chunk_bf_base - global_aux_bf0;
             if (full_mo) {
@@ -1981,5 +1777,171 @@ void contract_3c_half_transform_aux_range(
         }
     }
 }
+
+namespace detail {
+
+void eval_df3c_half_transform_chunk_to_device(
+    const BasisContext& aux_basis,
+    const BasisContext& obs_basis,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const SchwarzBounds* sb,
+    double sb_scale,
+    bool use_sb,
+    double eff_cutoff,
+    const double* c_shell_l1,
+    const GpuRshParams& rsh,
+    double prescale,
+    std::size_t sub_nmo,
+    double* d_B_chunk_out,
+    Workspace& ws)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    cudaStream_t stream = ws_impl.stream;
+    const auto& aux_cache = ws_impl.aux_cache_a;
+    const auto& obs_cache = ws_impl.basis_cache;
+
+    const std::size_t chunk_naux = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end);
+    const std::size_t nbf = obs_basis.nbf();
+    const std::size_t chunk_elems = chunk_naux * nbf * sub_nmo;
+    if (chunk_elems == 0) return;
+
+    LIBAOINT_CUDA_CHECK(cudaMemsetAsync(d_B_chunk_out, 0, chunk_elems * sizeof(double), stream));
+    if (obs_cache.host_shell_pairs.empty()) return;
+
+    struct AuxCand {
+        int p = 0;
+        int l = 0;
+        int np = 1;
+        double norm = 0.0;
+    };
+    std::vector<AuxCand> aux_cands;
+    aux_cands.reserve(static_cast<std::size_t>(aux_sh_end - aux_sh_begin));
+    for (int p = aux_sh_begin; p < aux_sh_end; ++p) {
+        const auto& sp = aux_cache.host_shells[static_cast<std::size_t>(p)];
+        if (sp.nprim_pairs <= 0) continue;
+        const double an = use_sb ? sb->aux_schwarz_norm(p) : 1.0;
+        if (use_sb && !(an > 0.0)) continue;
+        aux_cands.push_back({p, sp.l, gpu_ncart(sp.l), an});
+    }
+    if (aux_cands.empty()) return;
+    if (use_sb && aux_cands.size() > 1) {
+        std::stable_sort(
+            aux_cands.begin(), aux_cands.end(),
+            [](const AuxCand& a, const AuxCand& b) noexcept { return a.norm > b.norm; });
+    }
+    const double max_aux_norm = aux_cands.front().norm;
+    const double abs_ps = std::abs(prescale);
+    const std::size_t chunk_bf_base = aux_basis.shell2bf()[static_cast<std::size_t>(aux_sh_begin)];
+    const auto& obs_shells = obs_basis.shells();
+    const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
+    const GpuMathTablesView tables_view = *ws_impl.tables;
+    const unsigned int max_tier2_blocks =
+        static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
+
+    std::vector<Df3cContractTask> tier1_tasks;
+    std::vector<Df3cContractTask> tier2_tasks;
+    std::vector<Df3cContractTask> upload_buf;
+    int max_t2_ncart3 = 0;
+
+    auto flush_batch = [&]() {
+        const std::size_t n_t1 = tier1_tasks.size();
+        const std::size_t n_t2 = tier2_tasks.size();
+        if (n_t1 + n_t2 == 0) return;
+
+        upload_buf.clear();
+        upload_buf.reserve(n_t1 + n_t2);
+        upload_buf.insert(upload_buf.end(), tier1_tasks.begin(), tier1_tasks.end());
+        upload_buf.insert(upload_buf.end(), tier2_tasks.begin(), tier2_tasks.end());
+        ws_impl.d_df_3c_contract_tasks.upload(upload_buf.data(), upload_buf.size(), stream);
+
+        if (n_t1 > 0) {
+            const unsigned int grid = static_cast<unsigned int>(
+                (n_t1 + kDf3cBatchThreads - 1u) / kDf3cBatchThreads);
+            df_3c_half_transform_tier1_kernel<<<
+                grid, kDf3cBatchThreads, 0, stream>>>(
+                ws_impl.d_df_3c_contract_tasks.data(),
+                static_cast<int>(n_t1),
+                chunk_bf_base,
+                aux_cache.d_shells.data(),
+                aux_cache.d_prim_pairs.data(),
+                obs_cache.d_shells.data(),
+                obs_cache.d_shell_pairs.data(),
+                obs_cache.d_prim_pairs.data(),
+                ws_impl.d_D.data(),
+                nbf, sub_nmo, rsh, prescale, tables_view,
+                d_B_chunk_out);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        }
+        if (n_t2 > 0) {
+            const unsigned int grid =
+                std::min(static_cast<unsigned int>(n_t2), max_tier2_blocks);
+            std::size_t stride = 0;
+            double* cart_scr = nullptr;
+            double* xform_scr = nullptr;
+            if (max_t2_ncart3 > kDf3cHalfSmallCartCap) {
+                stride = static_cast<std::size_t>(max_t2_ncart3);
+                ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(grid) * stride);
+                ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(grid) * stride);
+                cart_scr = ws_impl.d_block_cart_scratch.data();
+                xform_scr = ws_impl.d_block_xform_scratch.data();
+            }
+            df_3c_half_transform_tier2_kernel<<<
+                grid, kDf3cBatchThreads, 0, stream>>>(
+                ws_impl.d_df_3c_contract_tasks.data() + n_t1,
+                static_cast<int>(n_t2),
+                chunk_bf_base,
+                aux_cache.d_shells.data(),
+                aux_cache.d_prim_pairs.data(),
+                obs_cache.d_shells.data(),
+                obs_cache.d_shell_pairs.data(),
+                obs_cache.d_prim_pairs.data(),
+                ws_impl.d_D.data(),
+                nbf, sub_nmo, rsh, prescale, tables_view,
+                cart_scr, xform_scr, stride,
+                d_B_chunk_out);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        }
+        tier1_tasks.clear();
+        tier2_tasks.clear();
+        max_t2_ncart3 = 0;
+    };
+
+    for (int pair_idx = 0; pair_idx < num_obs_pairs; ++pair_idx) {
+        const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
+        const auto ui = static_cast<std::size_t>(kp.i);
+        const auto uj = static_cast<std::size_t>(kp.j);
+        const double c_pair_fac = std::max(c_shell_l1[ui], c_shell_l1[uj]);
+        if (!(c_pair_fac > 0.0)) continue;
+
+        double obs_fac = 0.0;
+        if (use_sb) {
+            obs_fac = sb->schwarz_norm(kp.i, kp.j) * sb_scale * abs_ps * c_pair_fac;
+            if (max_aux_norm * obs_fac < eff_cutoff) continue;
+        }
+
+        const int li = obs_shells[ui].contr[0].l;
+        const int lj = obs_shells[uj].contr[0].l;
+        const int l_obs_sum = li + lj;
+        const int n_obs2 = gpu_ncart(li) * gpu_ncart(lj);
+
+        for (const auto& ac : aux_cands) {
+            if (use_sb && ac.norm * obs_fac < eff_cutoff) break;
+            const Df3cContractTask t{ac.p, pair_idx};
+            if (ac.l + l_obs_sum <= 4) {
+                tier1_tasks.push_back(t);
+            } else {
+                tier2_tasks.push_back(t);
+                max_t2_ncart3 = std::max(max_t2_ncart3, ac.np * n_obs2);
+            }
+            if (tier1_tasks.size() + tier2_tasks.size() >= kMaxDf3cBatchTasksPerWave) {
+                flush_batch();
+            }
+        }
+    }
+    flush_batch();
+}
+
+}  // namespace detail
 
 }  // namespace libaoint::gpu
