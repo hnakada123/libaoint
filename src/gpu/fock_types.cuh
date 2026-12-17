@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared POD leaf types for the GPU Fock contraction pipeline (`workspace_gpu`
-// and `fock_kernels`), kept independent of CUDA runtime handles.
+// Shared POD leaf types for the GPU Fock, 1st-derivative contraction, and
+// 2-centre / 3-centre Density-Fitting pipelines (`workspace_gpu`, `fock_kernels`,
+// `df_kernels`, and `deriv1_kernels`), kept independent of CUDA runtime handles.
 
 #pragma once
 
@@ -18,8 +19,9 @@ struct GpuShellData {
     int l = 0;
     int bf_offset = 0;
     int dim_out = 1;
+    int atom = -1;               // BasisContext::shell2atom()[s] (-1 if unassigned)
     std::uint8_t axis_mode = 0;  // GpuAxisMode
-    std::uint8_t pad[3]{};
+    std::uint8_t pad[7]{};
     double center[3]{};
 };
 
@@ -27,6 +29,8 @@ struct GpuRysPreparedPair {
     double zeta = 0.0;
     double half_inv = 0.0;        // 0.5 / zeta
     double pref = 0.0;            // c_a * c_b * exp(-mu * |AB|^2) / zeta
+    double two_alpha_a = 0.0;     // 2 * alpha_a (0 for unit shell)
+    double two_alpha_b = 0.0;     // 2 * alpha_b (0 for unit shell)
     double center[3]{};           // P = (alpha * A + beta * B) / zeta
     double minus_first[3]{};      // P - A
     double minus_second[3]{};     // P - B
@@ -40,11 +44,45 @@ struct GpuShellPairEntry {
     std::size_t tri_idx = 0;      // i*(i+1)/2 + j
     double ab[3]{};               // A - B
     double schwarz_norm = 0.0;    // sqrt(E_{ij})
+    double max_d1_norm = 0.0;     // max_{slot,ax} sqrt(D_{ij}) when d1 bounds available
+};
+
+struct GpuAuxShellEntry {
+    int l = 0;
+    int bf_offset = 0;
+    int dim_out = 1;
+    int atom = -1;
+    int prim_pair_offset = 0;     // into d_prim_pairs (`(P, unit)` pairs)
+    int nprim_pairs = 0;
+    std::uint8_t axis_mode = 0;   // GpuAxisMode
+    std::uint8_t pad[7]{};
+    double center[3]{};
 };
 
 struct QuartetTask {
     std::uint32_t bra_pair_idx = 0;
     std::uint32_t ket_pair_idx = 0;
+};
+
+struct Df2cTask {
+    int p = 0;
+    int q = 0;
+    int row_off = 0;
+    int col_off = 0;
+    int mirror_row_off = -1;
+    int mirror_col_off = -1;
+};
+
+struct Df3cTask {
+    int aux_sh = 0;
+    int obs_pair_idx = 0;
+    int r1 = 0;
+    int r2 = 0;
+    int r3 = 0;
+    int mirror_r_o1 = -1;
+    int mirror_r_o2 = -1;
+    std::uint8_t swapped_obs = 0;  // 1 if caller requested `(o1 < o2)` on canonical `(o2, o1)`
+    std::uint8_t pad[3]{};
 };
 
 }  // namespace libaoint::gpu::detail

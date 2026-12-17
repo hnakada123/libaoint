@@ -535,4 +535,70 @@ LIBAOINT_GPU_HOST_DEVICE inline void transform_xl_axis_serial_device(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Transposed single-axis `GpuAxisMode` (`dim_out`) -> `xl_cartesian` (`dim_in`)
+// transformation helper (`dst = scale * (I_outer (x) T^T (x) I_inner) * src`).
+// ---------------------------------------------------------------------------
+LIBAOINT_GPU_HOST_DEVICE inline void transform_xl_axis_transpose_serial_device(
+    int l,
+    GpuAxisMode mode,
+    int outer,
+    int inner,
+    double scale,
+    const ::libaoint::detail::GpuFusedTransformTables& ftab,
+    const double* __restrict__ src,
+    double* __restrict__ dst) noexcept
+{
+    const int dim_cart = gpu_ncart(l);
+    const int dim_out = gpu_axis_output_dim(l, mode);
+
+    if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
+        (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
+        const int total = outer * dim_cart * inner;
+        if (scale == 1.0) {
+            if (src != dst) {
+                for (int i = 0; i < total; ++i) dst[i] = src[i];
+            }
+        } else {
+            for (int i = 0; i < total; ++i) dst[i] = scale * src[i];
+        }
+        return;
+    }
+
+    if (mode == GpuAxisMode::uniform_cartesian) {
+        const double* corr = ftab.corr[l].data();
+        for (int o = 0; o < outer; ++o) {
+            for (int c = 0; c < dim_cart; ++c) {
+                const double sc = scale * corr[c];
+                const int base = (o * dim_cart + c) * inner;
+                for (int in = 0; in < inner; ++in) {
+                    dst[base + in] = sc * src[base + in];
+                }
+            }
+        }
+        return;
+    }
+
+    const auto& csr = (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
+    for (int o = 0; o < outer; ++o) {
+        const double* s_blk = src + o * dim_out * inner;
+        double* d_blk = dst + o * dim_cart * inner;
+        for (int idx = 0; idx < dim_cart * inner; ++idx) {
+            d_blk[idx] = 0.0;
+        }
+        for (int r = 0; r < dim_out; ++r) {
+            const int p0 = csr.row_ptr[r];
+            const int p1 = csr.row_ptr[r + 1];
+            const double* s_row = s_blk + r * inner;
+            for (int p = p0; p < p1; ++p) {
+                const double sv = scale * csr.vals[p];
+                double* d_col = d_blk + csr.cols[p] * inner;
+                for (int in = 0; in < inner; ++in) {
+                    d_col[in] = std::fma(sv, s_row[in], d_col[in]);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace libaoint::gpu::detail

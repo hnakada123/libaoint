@@ -6,4 +6,5 @@
 
 #include "libaoint/gpu/workspace.h"
 #include "libaoint/gpu/grid_potential.h"
+#include "libaoint/gpu/evaluator.h"
 #include "libaoint/gpu/contraction.h"

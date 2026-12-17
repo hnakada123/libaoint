@@ -8,7 +8,14 @@
 //   3. `gpu::contract_fock` and `gpu::contract_fock_range` across `s`..`i`
 //      shells (`l <= 6`), symmetric & general density matrices, `J`-only /
 //      `K`-only / `J+K`, `SchwarzBounds`, `ScreeningMethod::Invalid`, range
-//      partitioning, and SCF multi-iteration basis-cache reuse.
+//      partitioning, and SCF multi-iteration basis-cache reuse
+//   4. `gpu::compute_matrix`, `gpu::compute_matrix_block`, and
+//      `gpu::compute3c_block` across 2c DF (`l <= 7` `k` shells) and 3c DF
+//      (`xs_xx` & `xx_xs`, `d0` `l_aux <= 7, l_obs <= 6` and `d1` `nsets = 9`),
+//      overlapping/disjoint slices, RSH, and `SchwarzBounds` zero-fill
+//   5. `gpu::contract_2body_deriv1` and `gpu::contract_2body_deriv1_range`
+//      across `s`..`h` shells (`l <= 5`), symmetric & non-symmetric `D`,
+//      `j_scale`/`k_scale`, translational invariance, floating centers, and RSH.
 
 #include "test_common.hpp"
 
@@ -353,6 +360,322 @@ void test_fock_contraction_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_df_2c_and_3c_gpu()
+{
+    using namespace libaoint;
+
+    std::mt19937 rng(20260417);
+    gpu::Workspace gpu_ws(0);
+    Workspace cpu_ws;
+    libaoint_test::Stats st;
+
+    // Auxiliary basis up to `l = 7` (`k` shell) for `d0` 2c & 3c DF
+    std::vector<Shell> aux_d0;
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 2)));
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 2)));
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true, 2)));
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 3, false, 1)));
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true, 1)));
+    aux_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 7, true, 1)));
+    // Far-away s shell to test screening zero-fill
+    aux_d0.push_back(Shell{{4.0}, {{0, false, {1.0}}}, {40.0, 0.0, 0.0}});
+    const BasisContext aux_ctx_d0(aux_d0);
+
+    // Distinct ket auxiliary basis for asymmetric 2c DF test
+    std::vector<Shell> aux_ket_vec;
+    aux_ket_vec.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 2)));
+    aux_ket_vec.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true, 1)));
+    aux_ket_vec.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, false, 1)));
+    const BasisContext aux_ket_ctx(aux_ket_vec);
+
+    // Orbital basis up to `l = 6` (`i` shell) for `d0` 3c DF
+    std::vector<Shell> obs_d0;
+    obs_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 2)));
+    obs_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 2)));
+    obs_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true, 2)));
+    obs_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true, 1)));
+    obs_d0.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, true, 1)));
+    obs_d0.push_back(Shell{{3.5}, {{0, false, {1.0}}}, {-40.0, 0.0, 0.0}});
+    const BasisContext obs_ctx_d0(obs_d0);
+
+    // 1. 2-centre DF `compute_matrix` & `compute_matrix_block`
+    for (int op_case = 0; op_case < 3; ++op_case) {
+        Evaluator ev = [&]() {
+            if (op_case == 0) {
+                return Evaluator(aux_ctx_d0, aux_ctx_d0, Operator::coulomb, 0, 0.0,
+                                 default_parameters{}, BraKet::xs_xs);
+            }
+            if (op_case == 1) {
+                return Evaluator(aux_ctx_d0, aux_ctx_d0, Operator::erfc_coulomb, 0, 1e-10,
+                                 0.55, BraKet::xs_xs);
+            }
+            return Evaluator(aux_ctx_d0, aux_ket_ctx, Operator::erfx_coulomb, 0, 0.0,
+                             std::array<double, 3>{{0.45, 0.7, 0.2}}, BraKet::xs_xs);
+        }();
+
+        if (op_case == 1) {
+            ev.set(CartesianShellNormalization::uniform);
+            ev.set(SHGShellOrdering_Gaussian);
+            ev.prescale_by(0.9);
+            ev.set(ScreeningMethod::Conservative);
+        }
+
+        std::unique_ptr<SchwarzBounds> sb;
+        if (op_case == 0) {
+            sb = std::make_unique<SchwarzBounds>(obs_ctx_d0, aux_ctx_d0, Operator::coulomb, 0);
+            ev.set_schwarz_bounds(sb.get());
+        }
+
+        const std::size_t n_bra = ev.bra_basis().nbf();
+        const std::size_t n_ket = ev.ket_basis().nbf();
+        std::vector<double> mat_ref(n_bra * n_ket, -9.0);
+        std::vector<double> mat_got(n_bra * n_ket, -8.0);
+        ev.compute_matrix(mat_ref.data(), cpu_ws);
+        gpu::compute_matrix(ev, mat_got.data(), gpu_ws);
+        for (std::size_t i = 0; i < n_bra * n_ket; ++i) {
+            st.check(mat_got[i], mat_ref[i], 1e-12, 1e-12, "2c compute_matrix");
+        }
+
+        if (op_case == 0) {
+            // Partially overlapping sub-block `[1, 6) x [2, 7)` with Schwarz cutoff
+            const std::size_t sb_bra = aux_ctx_d0.shell_range_nbf(1, 6);
+            const std::size_t sb_ket = aux_ctx_d0.shell_range_nbf(2, 7);
+            std::vector<double> blk_ref(sb_bra * sb_ket, -7.0);
+            std::vector<double> blk_got(sb_bra * sb_ket, -6.0);
+            ev.compute_matrix_block(1, 6, 2, 7, blk_ref.data(), cpu_ws, 1e-9);
+            gpu::compute_matrix_block(ev, 1, 6, 2, 7, blk_got.data(), gpu_ws, 1e-9);
+            for (std::size_t i = 0; i < sb_bra * sb_ket; ++i) {
+                st.check(blk_got[i], blk_ref[i], 1e-12, 1e-12, "2c compute_matrix_block");
+            }
+        }
+    }
+
+    // 1-body `BraKet::x_x` obeys `FallbackPolicy` on `gpu::compute_matrix`
+    {
+        Evaluator ev_ov(obs_ctx_d0, Operator::overlap, 0, 0.0);
+        std::vector<double> S_got(obs_ctx_d0.nbf() * obs_ctx_d0.nbf(), 0.0);
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::compute_matrix(ev_ov, S_got.data(), gpu_ws); },
+            "1-body compute_matrix throws unsupported_operation under FallbackPolicy::error");
+        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
+        gpu::compute_matrix(ev_ov, S_got.data(), gpu_ws);
+        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::error);
+    }
+
+    // 2. 3-centre DF `compute3c_block` at `deriv_order == 0` (`l_aux <= 7, l_obs <= 6`)
+    {
+        SchwarzBounds sb3(obs_ctx_d0, aux_ctx_d0, Operator::erf_coulomb, 0, 0.5);
+        Evaluator ev_xs(aux_ctx_d0, obs_ctx_d0, Operator::erf_coulomb, 0, 0.0,
+                        0.5, BraKet::xs_xx);
+        Evaluator ev_xx(obs_ctx_d0, aux_ctx_d0, Operator::erf_coulomb, 0, 0.0,
+                        0.5, BraKet::xx_xs);
+        ev_xs.set_schwarz_bounds(&sb3);
+        ev_xx.set_schwarz_bounds(&sb3);
+        ev_xs.prescale_by(1.15);
+        ev_xx.prescale_by(1.15);
+
+        // Overlapping `[1, 5) x [2, 6)` and non-overlapping `[0, 2) x [3, 6)` orbital slices
+        const std::array<std::tuple<int, int, int, int>, 2> slices{{
+            {1, 5, 2, 6},
+            {0, 2, 3, 6},
+        }};
+        for (const auto& [i0, i1, j0, j1] : slices) {
+            const int p0 = 0, p1 = static_cast<int>(aux_ctx_d0.nshells());
+            const std::size_t np = aux_ctx_d0.shell_range_nbf(p0, p1);
+            const std::size_t ni = obs_ctx_d0.shell_range_nbf(i0, i1);
+            const std::size_t nj = obs_ctx_d0.shell_range_nbf(j0, j1);
+
+            std::vector<double> ref_xs(np * ni * nj, -3.0), got_xs(np * ni * nj, -4.0);
+            ev_xs.compute3c_block(p0, p1, i0, i1, j0, j1, ref_xs.data(), cpu_ws, 1e-9);
+            gpu::compute3c_block(ev_xs, p0, p1, i0, i1, j0, j1, got_xs.data(), gpu_ws, 1e-9);
+            for (std::size_t k = 0; k < ref_xs.size(); ++k) {
+                st.check(got_xs[k], ref_xs[k], 1e-12, 1e-12, "3c d0 xs_xx");
+            }
+
+            std::vector<double> ref_xx(ni * nj * np, -3.0), got_xx(ni * nj * np, -4.0);
+            ev_xx.compute3c_block(i0, i1, j0, j1, p0, p1, ref_xx.data(), cpu_ws, 1e-9);
+            gpu::compute3c_block(ev_xx, i0, i1, j0, j1, p0, p1, got_xx.data(), gpu_ws, 1e-9);
+            for (std::size_t k = 0; k < ref_xx.size(); ++k) {
+                st.check(got_xx[k], ref_xx[k], 1e-12, 1e-12, "3c d0 xx_xs");
+            }
+        }
+    }
+
+    // 3. 3-centre DF `compute3c_block` at `deriv_order == 1` (`nsets = 9`, `l_aux <= 6, l_obs <= 5`)
+    {
+        std::vector<Shell> aux_d1(aux_d0.begin(), aux_d0.begin() + 5);
+        aux_d1.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, true, 1)));
+        const BasisContext aux_ctx_d1(aux_d1);
+
+        std::vector<Shell> obs_d1(obs_d0.begin(), obs_d0.begin() + 4);
+        obs_d1.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true, 1)));
+        const BasisContext obs_ctx_d1(obs_d1);
+
+        Evaluator ev_xs(aux_ctx_d1, obs_ctx_d1, Operator::erfx_coulomb, 1, 0.0,
+                        std::array<double, 3>{{0.5, 0.8, 0.25}}, BraKet::xs_xx);
+        Evaluator ev_xx(obs_ctx_d1, aux_ctx_d1, Operator::erfx_coulomb, 1, 0.0,
+                        std::array<double, 3>{{0.5, 0.8, 0.25}}, BraKet::xx_xs);
+        ev_xs.set(SHGShellOrdering_Gaussian);
+        ev_xx.set(SHGShellOrdering_Gaussian);
+
+        const int p0 = 0, p1 = aux_ctx_d1.nshells();
+        const int i0 = 0, i1 = 4;
+        const int j0 = 1, j1 = obs_ctx_d1.nshells();
+        const std::size_t np = aux_ctx_d1.shell_range_nbf(p0, p1);
+        const std::size_t ni = obs_ctx_d1.shell_range_nbf(i0, i1);
+        const std::size_t nj = obs_ctx_d1.shell_range_nbf(j0, j1);
+
+        std::vector<double> ref_xs(9 * np * ni * nj, -1.0), got_xs(9 * np * ni * nj, -2.0);
+        ev_xs.compute3c_block(p0, p1, i0, i1, j0, j1, ref_xs.data(), cpu_ws);
+        gpu::compute3c_block(ev_xs, p0, p1, i0, i1, j0, j1, got_xs.data(), gpu_ws);
+        for (std::size_t k = 0; k < ref_xs.size(); ++k) {
+            st.check(got_xs[k], ref_xs[k], 1e-12, 1e-12, "3c d1 xs_xx");
+        }
+
+        std::vector<double> ref_xx(9 * ni * nj * np, -1.0), got_xx(9 * ni * nj * np, -2.0);
+        ev_xx.compute3c_block(i0, i1, j0, j1, p0, p1, ref_xx.data(), cpu_ws);
+        gpu::compute3c_block(ev_xx, i0, i1, j0, j1, p0, p1, got_xx.data(), gpu_ws);
+        for (std::size_t k = 0; k < ref_xx.size(); ++k) {
+            st.check(got_xx[k], ref_xx[k], 1e-12, 1e-12, "3c d1 xx_xs");
+        }
+    }
+
+    st.report("GPU 2c/3c DF (compute_matrix*, compute3c_block d0/d1)");
+    if (st.failed > 0) ++g_failed;
+}
+
+void test_contract_2body_deriv1_gpu()
+{
+    using namespace libaoint;
+
+    std::mt19937 rng(771234);
+    std::uniform_real_distribution<double> ud(-0.45, 0.45);
+    gpu::Workspace gpu_ws(0);
+    Workspace cpu_ws;
+    libaoint_test::Stats st;
+
+    // 1. Multi-atom basis (`s..g` shells, coincident shells on same atom -> 1-atom & 2-atom quartets)
+    std::vector<Shell> shells;
+    shells.push_back(Shell{{1.8, 0.5}, {{0, false, {0.6, 0.5}}}, {0.0, 0.0, 0.0}});
+    shells.push_back(Shell{{0.9, 0.3}, {{1, false, {0.7, 0.4}}}, {0.0, 0.0, 0.0}});
+    shells.push_back(Shell{{0.85}, {{2, true, {1.0}}}, {1.1, -0.4, 0.3}});
+    shells.push_back(Shell{{0.65}, {{2, false, {1.0}}}, {1.1, -0.4, 0.3}});
+    shells.push_back(Shell{{0.75}, {{3, true, {1.0}}}, {-0.6, 1.2, -0.5}});
+    shells.push_back(Shell{{0.55}, {{4, true, {1.0}}}, {0.3, 0.7, 1.4}});
+    const std::vector<int> atoms{0, 0, 1, 1, 2, 3};
+    const BasisContext ctx(shells, atoms);
+    const std::size_t nbf = ctx.nbf();
+    const int natoms = ctx.natoms();
+
+    std::vector<double> D_sym(nbf * nbf, 0.0);
+    std::vector<double> D_gen(nbf * nbf, 0.0);
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = 0; q < nbf; ++q) {
+            D_gen[p * nbf + q] = ud(rng);
+        }
+    }
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = p; q < nbf; ++q) {
+            const double v = 0.5 * (D_gen[p * nbf + q] + D_gen[q * nbf + p]);
+            D_sym[p * nbf + q] = v;
+            D_sym[q * nbf + p] = v;
+        }
+    }
+
+    for (int op_case = 0; op_case < 3; ++op_case) {
+        Evaluator ev = [&]() {
+            if (op_case == 0) return Evaluator(ctx, Operator::coulomb, 1, 0.0);
+            if (op_case == 1) return Evaluator(ctx, Operator::erf_coulomb, 1, 1e-13, 0.55);
+            return Evaluator(ctx, Operator::erfx_coulomb, 1, 0.0,
+                             std::array<double, 3>{{0.45, 0.75, -0.25}});
+        }();
+
+        if (op_case == 1) {
+            ev.set(CartesianShellNormalization::uniform);
+            ev.set(SHGShellOrdering_Gaussian);
+            ev.prescale_by(0.8);
+            SchwarzBounds sb1(ctx, Operator::erf_coulomb, 1, 0.55,
+                              CartesianShellNormalization::uniform,
+                              SHGShellOrdering_Gaussian);
+            ev.set_schwarz_bounds(&sb1);
+        }
+
+        const std::array<std::pair<double, double>, 3> jk_scales{{
+            {1.0, 0.0},
+            {0.0, 1.0},
+            {1.0, 0.5},
+        }};
+        for (const auto& [js, ks] : jk_scales) {
+            for (int sym_case = 0; sym_case < 2; ++sym_case) {
+                const double* D = (sym_case == 0) ? D_sym.data() : D_gen.data();
+                const double cut = (op_case == 1) ? 1e-11 : 0.0;
+
+                std::vector<double> g_ref(3 * static_cast<std::size_t>(natoms), -1.0);
+                std::vector<double> g_got(3 * static_cast<std::size_t>(natoms), -2.0);
+                contract_2body_deriv1(ev, D, g_ref.data(), cpu_ws, js, ks, cut);
+                gpu::contract_2body_deriv1(ev, D, g_got.data(), gpu_ws, js, ks, cut);
+
+                double sum_xyz[3]{0.0, 0.0, 0.0};
+                for (int a = 0; a < natoms; ++a) {
+                    for (int ax = 0; ax < 3; ++ax) {
+                        const auto idx = static_cast<std::size_t>(3 * a + ax);
+                        st.check(g_got[idx], g_ref[idx], 1e-11, 1e-11, "contract_2body_deriv1");
+                        sum_xyz[ax] += g_got[idx];
+                    }
+                }
+                if (cut == 0.0) {
+                    for (int ax = 0; ax < 3; ++ax) {
+                        st.check(sum_xyz[ax], 0.0, 1e-12, 1e-12, "deriv1 translational invariance");
+                    }
+                }
+            }
+        }
+
+        if (op_case == 0) {
+            const std::size_t mid = ev.num_bra_pairs() / 2;
+            std::vector<double> g_full(3 * static_cast<std::size_t>(natoms));
+            std::vector<double> g_lo(3 * static_cast<std::size_t>(natoms));
+            std::vector<double> g_hi(3 * static_cast<std::size_t>(natoms));
+            gpu::contract_2body_deriv1(ev, D_sym.data(), g_full.data(), gpu_ws, 1.0, 0.4, 1e-12);
+            gpu::contract_2body_deriv1_range(
+                ev, 0, mid, D_sym.data(), g_lo.data(), gpu_ws, 1.0, 0.4, 1e-12);
+            gpu::contract_2body_deriv1_range(
+                ev, mid, ev.num_bra_pairs(), D_sym.data(), g_hi.data(), gpu_ws, 1.0, 0.4, 1e-12);
+            for (std::size_t idx = 0; idx < g_full.size(); ++idx) {
+                st.check(g_lo[idx] + g_hi[idx], g_full[idx], 1e-11, 1e-11, "deriv1 range sum");
+            }
+        }
+    }
+
+    // 2. High-L `h` shells (`l = 5`, exercising global VRR scratch `(hh|hh)`) + floating center (`atom = -1`)
+    {
+        const std::vector<Shell> h_shells{
+            Shell{{0.70}, {{5, true, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{0.55}, {{5, true, {1.0}}}, {0.5, -0.4, 0.7}},
+            Shell{{0.90}, {{1, false, {1.0}}}, {-0.6, 0.5, -0.3}},
+        };
+        const std::vector<int> h_atoms{0, 1, -1};  // shell 2 is a floating center!
+        const BasisContext h_ctx(h_shells, h_atoms);
+        const std::size_t h_nbf = h_ctx.nbf();
+        std::vector<double> h_D(h_nbf * h_nbf);
+        for (std::size_t p = 0; p < h_nbf; ++p) {
+            for (std::size_t q = 0; q < h_nbf; ++q) {
+                h_D[p * h_nbf + q] = ud(rng);
+            }
+        }
+        Evaluator h_ev(h_ctx, Operator::coulomb, 1, 0.0);
+        std::vector<double> g_ref(6, 0.0), g_got(6, 0.0);
+        contract_2body_deriv1(h_ev, h_D.data(), g_ref.data(), cpu_ws, 1.0, 0.35, 0.0);
+        gpu::contract_2body_deriv1(h_ev, h_D.data(), g_got.data(), gpu_ws, 1.0, 0.35, 0.0);
+        for (std::size_t idx = 0; idx < 6; ++idx) {
+            st.check(g_got[idx], g_ref[idx], 1e-11, 1e-11, "deriv1 high-L (h) + floating center");
+        }
+    }
+
+    st.report("GPU contract_2body_deriv1 (s..h shells, RSH, sym/gen, floating)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -368,6 +691,8 @@ int main()
     test_workspace_and_fallback_policy();
     test_grid_potential_gpu();
     test_fock_contraction_gpu();
+    test_df_2c_and_3c_gpu();
+    test_contract_2body_deriv1_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

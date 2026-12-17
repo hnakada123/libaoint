@@ -2,6 +2,7 @@
 
 #include "workspace_gpu.hpp"
 
+#include "libaoint/config.h"
 #include "libaoint/operator_params.h"
 
 #include <algorithm>
@@ -69,24 +70,34 @@ std::unique_ptr<SchwarzBounds> build_auto_rsh_schwarz_bounds(
     double full_s,
     double erf_s,
     double omega,
+    int max_deriv_order,
     CartesianShellNormalization cart_norm,
-    SHGShellOrdering shg_order)
+    SHGShellOrdering shg_order,
+    double& scale_out)
 {
+    scale_out = 1.0;
     const GpuRshParams rsh = GpuRshParams::from_scales(full_s, erf_s, omega);
-    if (!rsh.has_lr) {
+    if (!rsh.has_lr && rsh.has_full) {
+        scale_out = std::sqrt(std::abs(rsh.full_scale));
         return std::make_unique<SchwarzBounds>(
-            basis, Operator::coulomb, 0, default_parameters{}, cart_norm, shg_order);
+            basis, Operator::coulomb, max_deriv_order, default_parameters{}, cart_norm, shg_order);
     }
-    const double w = std::sqrt(rsh.omega2);
-    if (!rsh.has_full) {
+    if (rsh.has_lr && !rsh.has_full) {
+        scale_out = std::sqrt(std::abs(rsh.erf_scale));
         return std::make_unique<SchwarzBounds>(
-            basis, Operator::erf_coulomb, 0, w, cart_norm, shg_order);
+            basis, Operator::erf_coulomb, max_deriv_order, std::sqrt(rsh.omega2),
+            cart_norm, shg_order);
     }
-    // In `erfx_coulomb`: kernel = sigma / r + (lambda - sigma) * erf(w * r) / r
-    // => sigma = full_scale, lambda = full_scale + erf_scale.
-    const std::array<double, 3> triple{{w, rsh.full_scale + rsh.erf_scale, rsh.full_scale}};
+    if (rsh.has_lr && rsh.has_full) {
+        const double w = std::sqrt(rsh.omega2);
+        // `erfx_coulomb`: kernel = sigma / r + (lambda - sigma) * erf(w * r) / r
+        // => sigma = full_scale, lambda = full_scale + erf_scale.
+        const std::array<double, 3> triple{{w, rsh.full_scale + rsh.erf_scale, rsh.full_scale}};
+        return std::make_unique<SchwarzBounds>(
+            basis, Operator::erfx_coulomb, max_deriv_order, triple, cart_norm, shg_order);
+    }
     return std::make_unique<SchwarzBounds>(
-        basis, Operator::erfx_coulomb, 0, triple, cart_norm, shg_order);
+        basis, Operator::coulomb, max_deriv_order, default_parameters{}, cart_norm, shg_order);
 }
 
 }  // namespace
@@ -101,23 +112,33 @@ void DeviceBasisCache::prepare(
     double rsh_full,
     double rsh_erf,
     double rsh_omega,
-    cudaStream_t stream)
+    cudaStream_t stream,
+    bool want_deriv1_schwarz)
 {
     const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
     const double eff_prec = (precision > 0.0 && std::isfinite(precision)) ? precision : 0.0;
+    const bool definite_rsh = rsh_is_definite_sign(rsh_full, rsh_erf, rsh_omega);
     const bool can_auto_sb =
-        (ext_sb == nullptr) && want_auto_schwarz &&
-        rsh_is_definite_sign(rsh_full, rsh_erf, rsh_omega);
+        (ext_sb == nullptr) && want_auto_schwarz && definite_rsh;
+    const bool can_auto_d1 =
+        want_deriv1_schwarz && want_auto_schwarz && definite_rsh &&
+        (basis.max_l() <= max_am(1)) &&
+        (ext_sb == nullptr || !ext_sb->has_deriv1());
     const bool use_schwarz = (ext_sb != nullptr) || can_auto_sb;
+    const bool expect_d1 =
+        want_deriv1_schwarz &&
+        ((ext_sb != nullptr && ext_sb->has_deriv1()) || can_auto_d1);
 
     if (!cached_basis.empty() &&
         cached_basis.same_shells(basis) &&
+        cached_basis.shell2atom() == basis.shell2atom() &&
         cached_precision == eff_prec &&
         cached_cart_norm == cart_norm &&
         cached_gaussian_shg == gaussian_shg &&
         cached_has_schwarz == use_schwarz &&
+        (!expect_d1 || cached_has_deriv1_schwarz) &&
         cached_ext_sb == ext_sb &&
-        (!use_schwarz || ext_sb != nullptr ||
+        (!use_schwarz || (ext_sb != nullptr && (!expect_d1 || ext_sb->has_deriv1())) ||
          (cached_rsh_full == rsh_full &&
           cached_rsh_erf == rsh_erf &&
           cached_rsh_omega == rsh_omega))) {
@@ -125,28 +146,32 @@ void DeviceBasisCache::prepare(
     }
 
     std::unique_ptr<SchwarzBounds> auto_sb;
-    const SchwarzBounds* sb = ext_sb;
-    double auto_sb_scale = 1.0;
-    if (sb == nullptr && can_auto_sb) {
-        const GpuRshParams rsh = GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
-        if (!rsh.has_lr && rsh.has_full) {
-            auto_sb = std::make_unique<SchwarzBounds>(
-                basis, Operator::coulomb, 0, default_parameters{}, cart_norm, shg_order);
-            auto_sb_scale = std::sqrt(std::abs(rsh.full_scale));
-        } else if (rsh.has_lr && !rsh.has_full) {
-            auto_sb = std::make_unique<SchwarzBounds>(
-                basis, Operator::erf_coulomb, 0, std::sqrt(rsh.omega2), cart_norm, shg_order);
-            auto_sb_scale = std::sqrt(std::abs(rsh.erf_scale));
-        } else if (rsh.has_lr && rsh.has_full) {
-            auto_sb = build_auto_rsh_schwarz_bounds(
-                basis, rsh_full, rsh_erf, rsh_omega, cart_norm, shg_order);
+    const SchwarzBounds* sb_d0 = ext_sb;
+    double d0_scale = 1.0;
+    const SchwarzBounds* sb_d1 =
+        (ext_sb != nullptr && ext_sb->has_deriv1()) ? ext_sb : nullptr;
+    double d1_scale = 1.0;
+
+    if (can_auto_sb || can_auto_d1) {
+        const int auto_order = (want_deriv1_schwarz && basis.max_l() <= max_am(1)) ? 1 : 0;
+        double auto_scale = 1.0;
+        auto_sb = build_auto_rsh_schwarz_bounds(
+            basis, rsh_full, rsh_erf, rsh_omega, auto_order,
+            cart_norm, shg_order, auto_scale);
+        if (sb_d0 == nullptr) {
+            sb_d0 = auto_sb.get();
+            d0_scale = auto_scale;
         }
-        sb = auto_sb.get();
+        if (sb_d1 == nullptr && auto_sb->has_deriv1()) {
+            sb_d1 = auto_sb.get();
+            d1_scale = auto_scale;
+        }
     }
 
     const int nsh = basis.nshells();
     const auto& shells = basis.shells();
     const auto& shell2bf = basis.shell2bf();
+    const auto& shell2atom = basis.shell2atom();
 
     std::vector<GpuShellData> h_shells(static_cast<std::size_t>(nsh));
     for (int s = 0; s < nsh; ++s) {
@@ -159,6 +184,7 @@ void DeviceBasisCache::prepare(
         gs.l = l;
         gs.bf_offset = static_cast<int>(shell2bf[su]);
         gs.dim_out = gpu_axis_output_dim(l, mode);
+        gs.atom = (su < shell2atom.size()) ? shell2atom[su] : -1;
         gs.axis_mode = static_cast<std::uint8_t>(mode);
         gs.center[0] = sh.O[0];
         gs.center[1] = sh.O[1];
@@ -166,6 +192,8 @@ void DeviceBasisCache::prepare(
         h_shells[su] = gs;
     }
 
+    const std::size_t npair_tri =
+        static_cast<std::size_t>(nsh) * (static_cast<std::size_t>(nsh) + 1u) / 2u;
     std::array<std::vector<GpuShellPairEntry>, kNumAmBuckets> buckets;
     std::vector<GpuRysPreparedPair> h_prim_pairs;
     h_prim_pairs.reserve(static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh));
@@ -207,6 +235,8 @@ void DeviceBasisCache::prepare(
                     gp.zeta = zeta;
                     gp.half_inv = 0.5 * inv_zeta;
                     gp.pref = c_prod * exp_ab * inv_zeta;
+                    gp.two_alpha_a = 2.0 * ex1;
+                    gp.two_alpha_b = 2.0 * ex2;
                     const double w1 = ex1 * inv_zeta;
                     const double w2 = ex2 * inv_zeta;
                     if (ab2 == 0.0) {
@@ -232,9 +262,23 @@ void DeviceBasisCache::prepare(
             if (npp <= 0) continue;
 
             double snorm = std::numeric_limits<double>::infinity();
-            if (sb != nullptr) {
-                snorm = sb->schwarz_norm(i, j) * auto_sb_scale;
-                if (!(snorm > 0.0)) continue;
+            if (sb_d0 != nullptr) {
+                snorm = sb_d0->schwarz_norm(i, j) * d0_scale;
+            }
+
+            double d1norm = std::numeric_limits<double>::infinity();
+            if (sb_d1 != nullptr) {
+                double m1 = 0.0;
+                for (int ax = 0; ax < 3; ++ax) {
+                    m1 = std::max(m1, sb_d1->deriv1_first_norm(i, j, ax));
+                    m1 = std::max(m1, sb_d1->deriv1_second_norm(i, j, ax));
+                }
+                d1norm = m1 * d1_scale;
+            }
+
+            if (sb_d0 != nullptr && !(snorm > 0.0) &&
+                (sb_d1 == nullptr || !(d1norm > 0.0))) {
+                continue;
             }
 
             GpuShellPairEntry entry{};
@@ -247,13 +291,17 @@ void DeviceBasisCache::prepare(
             entry.ab[1] = dy;
             entry.ab[2] = dz;
             entry.schwarz_norm = snorm;
+            entry.max_d1_norm = d1norm;
 
             buckets[static_cast<std::size_t>(li * (kGpuMaxL + 1) + lj)].push_back(entry);
         }
     }
 
-    std::vector<GpuShellPairEntry> flat_pairs;
+    host_shell_pairs.clear();
+    host_tri_to_pair_idx.assign(npair_tri, -1);
     host_bucket_max_norm.assign(kNumAmBuckets, 0.0);
+    host_bucket_max_d1_norm.assign(kNumAmBuckets, 0.0);
+
     for (int b = 0; b < kNumAmBuckets; ++b) {
         auto& vec = buckets[static_cast<std::size_t>(b)];
         if (use_schwarz && vec.size() > 1) {
@@ -263,23 +311,34 @@ void DeviceBasisCache::prepare(
                     return lhs.schwarz_norm > rhs.schwarz_norm;
                 });
         }
-        bucket_offsets[static_cast<std::size_t>(b)] = static_cast<int>(flat_pairs.size());
+        const int off = static_cast<int>(host_shell_pairs.size());
+        bucket_offsets[static_cast<std::size_t>(b)] = off;
         bucket_counts[static_cast<std::size_t>(b)] = static_cast<int>(vec.size());
         if (!vec.empty()) {
-            host_bucket_max_norm[static_cast<std::size_t>(b)] = vec.front().schwarz_norm;
-            flat_pairs.insert(flat_pairs.end(), vec.begin(), vec.end());
+            double max_s0 = 0.0;
+            double max_s1 = 0.0;
+            for (std::size_t idx = 0; idx < vec.size(); ++idx) {
+                const auto& e = vec[idx];
+                max_s0 = std::max(max_s0, e.schwarz_norm);
+                max_s1 = std::max(max_s1, e.max_d1_norm);
+                host_tri_to_pair_idx[e.tri_idx] = off + static_cast<int>(idx);
+            }
+            host_bucket_max_norm[static_cast<std::size_t>(b)] = max_s0;
+            host_bucket_max_d1_norm[static_cast<std::size_t>(b)] = max_s1;
+            host_shell_pairs.insert(host_shell_pairs.end(), vec.begin(), vec.end());
         }
     }
 
     d_shells.upload(h_shells.data(), h_shells.size(), stream);
     d_prim_pairs.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
-    d_shell_pairs.upload(flat_pairs.data(), flat_pairs.size(), stream);
+    d_shell_pairs.upload(host_shell_pairs.data(), host_shell_pairs.size(), stream);
 
     cached_basis = basis;
     cached_precision = eff_prec;
     cached_cart_norm = cart_norm;
     cached_gaussian_shg = gaussian_shg;
     cached_has_schwarz = use_schwarz;
+    cached_has_deriv1_schwarz = (sb_d1 != nullptr);
     cached_ext_sb = ext_sb;
     cached_rsh_full = rsh_full;
     cached_rsh_erf = rsh_erf;
@@ -287,6 +346,91 @@ void DeviceBasisCache::prepare(
     nshells = nsh;
     nbf = basis.nbf();
     max_l = basis.max_l();
+}
+
+void DeviceAuxBasisCache::prepare(
+    const BasisContext& aux_basis,
+    double precision,
+    CartesianShellNormalization cart_norm,
+    SHGShellOrdering shg_order,
+    cudaStream_t stream)
+{
+    const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
+    const double eff_prec = (precision > 0.0 && std::isfinite(precision)) ? precision : 0.0;
+
+    if (!cached_basis.empty() &&
+        cached_basis.same_shells(aux_basis) &&
+        cached_basis.shell2atom() == aux_basis.shell2atom() &&
+        cached_precision == eff_prec &&
+        cached_cart_norm == cart_norm &&
+        cached_gaussian_shg == gaussian_shg) {
+        return;
+    }
+
+    const int nsh = aux_basis.nshells();
+    const auto& shells = aux_basis.shells();
+    const auto& shell2bf = aux_basis.shell2bf();
+    const auto& shell2atom = aux_basis.shell2atom();
+
+    host_shells.resize(static_cast<std::size_t>(nsh));
+    std::vector<GpuRysPreparedPair> h_prim_pairs;
+    h_prim_pairs.reserve(static_cast<std::size_t>(nsh) * 4u);
+
+    for (int s = 0; s < nsh; ++s) {
+        const auto su = static_cast<std::size_t>(s);
+        const Shell& sh = shells[su];
+        const int l = sh.contr[0].l;
+        const bool pure = sh.contr[0].pure;
+        const GpuAxisMode mode = to_gpu_axis_mode(l, pure, cart_norm, gaussian_shg);
+        const auto& alpha = sh.alpha;
+        const auto& coeff = sh.contr[0].coeff;
+
+        const int pp_start = static_cast<int>(h_prim_pairs.size());
+        for (std::size_t p = 0; p < alpha.size(); ++p) {
+            const double ex = alpha[p];
+            const double c = coeff[p];
+            if (!(ex > 0.0)) continue;
+            if (!(std::abs(c) >= eff_prec)) continue;
+
+            const double inv_zeta = 1.0 / ex;
+            GpuRysPreparedPair gp{};
+            gp.zeta = ex;
+            gp.half_inv = 0.5 * inv_zeta;
+            gp.pref = c * inv_zeta;
+            gp.two_alpha_a = 2.0 * ex;
+            gp.two_alpha_b = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                gp.center[k] = sh.O[static_cast<std::size_t>(k)];
+                gp.minus_first[k] = 0.0;
+                gp.minus_second[k] = 0.0;
+            }
+            h_prim_pairs.push_back(gp);
+        }
+
+        GpuAuxShellEntry gs{};
+        gs.l = l;
+        gs.bf_offset = static_cast<int>(shell2bf[su]);
+        gs.dim_out = gpu_axis_output_dim(l, mode);
+        gs.atom = (su < shell2atom.size()) ? shell2atom[su] : -1;
+        gs.prim_pair_offset = pp_start;
+        gs.nprim_pairs = static_cast<int>(h_prim_pairs.size()) - pp_start;
+        gs.axis_mode = static_cast<std::uint8_t>(mode);
+        gs.center[0] = sh.O[0];
+        gs.center[1] = sh.O[1];
+        gs.center[2] = sh.O[2];
+        host_shells[su] = gs;
+    }
+
+    d_shells.upload(host_shells.data(), host_shells.size(), stream);
+    d_prim_pairs.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
+
+    cached_basis = aux_basis;
+    cached_precision = eff_prec;
+    cached_cart_norm = cart_norm;
+    cached_gaussian_shg = gaussian_shg;
+    nshells = nsh;
+    nbf = aux_basis.nbf();
+    max_l = aux_basis.max_l();
 }
 
 }  // namespace detail
@@ -297,6 +441,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       owns_stream(own),
       policy(pol),
       basis_cache(dev_id),
+      aux_cache_a(dev_id),
+      aux_cache_b(dev_id),
       d_grid_pool(dev_id),
       d_grids_xyz(dev_id),
       d_grid_cart(dev_id),
@@ -304,6 +450,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_D(dev_id),
       d_J(dev_id),
       d_K(dev_id),
+      d_grad(dev_id),
       d_pair_max(dev_id),
       d_row_max(dev_id),
       d_fock_bra_bound(dev_id),
@@ -311,7 +458,10 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_task_count(dev_id),
       d_block_cart_scratch(dev_id),
       d_block_xform_scratch(dev_id),
-      d_block_vrr_scratch(dev_id)
+      d_block_vrr_scratch(dev_id),
+      d_df_out(dev_id),
+      d_df_2c_tasks(dev_id),
+      d_df_3c_tasks(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -374,6 +524,8 @@ void Workspace::Impl::release_buffers() noexcept
         }
     }
     basis_cache.release();
+    aux_cache_a.release();
+    aux_cache_b.release();
     d_grid_pool.release();
     d_grids_xyz.release();
     d_grid_cart.release();
@@ -381,6 +533,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_D.release();
     d_J.release();
     d_K.release();
+    d_grad.release();
     d_pair_max.release();
     d_row_max.release();
     d_fock_bra_bound.release();
@@ -389,6 +542,9 @@ void Workspace::Impl::release_buffers() noexcept
     d_block_cart_scratch.release();
     d_block_xform_scratch.release();
     d_block_vrr_scratch.release();
+    d_df_out.release();
+    d_df_2c_tasks.release();
+    d_df_3c_tasks.release();
     cpu_fallback_ws.release();
 }
 

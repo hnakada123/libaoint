@@ -74,8 +74,8 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_fock_quartet_factor(
 
 // ---------------------------------------------------------------------------
 // In-place 4-center HRR-free Obara-Saika 1D Rys VRR
-// Builds `buf` of shape `[ld + 1][lc + 1][lb + 1][la + 1]` (`la..ld <= 6`)
-// with zero temporary stack buffers.
+// Builds `buf` of shape `[ld + 1][lc + 1][lb + 1][la + 1]`
+// (`la..ld <= kGpuGeneralMaxL == 8`) with zero temporary stack buffers.
 // ---------------------------------------------------------------------------
 LIBAOINT_GPU_HOST_DEVICE inline void build_rys_vrr_1d_device(
     int la, int lb, int lc, int ld,
@@ -92,9 +92,9 @@ LIBAOINT_GPU_HOST_DEVICE inline void build_rys_vrr_1d_device(
     const int max_ab = (la > lb) ? la : lb;
     const int max_cd = (lc > ld) ? lc : ld;
 
-    double mb10[kGpuMaxL + 1];
-    double mb00[kGpuMaxL + 1];
-    double mbp01[kGpuMaxL + 1];
+    double mb10[kGpuGeneralMaxL + 1];
+    double mb00[kGpuGeneralMaxL + 1];
+    double mbp01[kGpuGeneralMaxL + 1];
     mb10[0] = 0.0;
     mb00[0] = 0.0;
     for (int n = 1; n <= max_cd; ++n) {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Internal `libaoint::gpu::Workspace` Pimpl state, device `BasisContext` SoA
-// cache, pre-screened Rys primitive-pair pool, and `(la, lb)` Schwarz-sorted
+// caches (orbital shell-pair cache + auxiliary fitting shell cache),
+// pre-screened Rys primitive-pair pools, and `(la, lb)` Schwarz-sorted
 // shell-pair bucket tables.
 
 #pragma once
@@ -30,6 +31,7 @@ struct DeviceBasisCache {
     CartesianShellNormalization cached_cart_norm = CartesianShellNormalization::standard;
     bool cached_gaussian_shg = false;
     bool cached_has_schwarz = false;
+    bool cached_has_deriv1_schwarz = false;
     const SchwarzBounds* cached_ext_sb = nullptr;
     double cached_rsh_full = 0.0;
     double cached_rsh_erf = 0.0;
@@ -41,7 +43,10 @@ struct DeviceBasisCache {
 
     std::array<int, kNumAmBuckets> bucket_offsets{};
     std::array<int, kNumAmBuckets> bucket_counts{};
-    std::vector<double> host_bucket_max_norm;  // [kNumAmBuckets]
+    std::vector<double> host_bucket_max_norm;     // [kNumAmBuckets]
+    std::vector<double> host_bucket_max_d1_norm;  // [kNumAmBuckets]
+    std::vector<int> host_tri_to_pair_idx;        // [nshells*(nshells+1)/2] -> flat index or -1
+    std::vector<GpuShellPairEntry> host_shell_pairs;
 
     DeviceBuffer<GpuShellData> d_shells;
     DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
@@ -59,6 +64,7 @@ struct DeviceBasisCache {
         cached_basis = BasisContext();
         cached_precision = -1.0;
         cached_has_schwarz = false;
+        cached_has_deriv1_schwarz = false;
         cached_ext_sb = nullptr;
         nshells = 0;
         nbf = 0;
@@ -66,6 +72,9 @@ struct DeviceBasisCache {
         bucket_offsets.fill(0);
         bucket_counts.fill(0);
         host_bucket_max_norm.clear();
+        host_bucket_max_d1_norm.clear();
+        host_tri_to_pair_idx.clear();
+        host_shell_pairs.clear();
         d_shells.release();
         d_prim_pairs.release();
         d_shell_pairs.release();
@@ -81,6 +90,47 @@ struct DeviceBasisCache {
         double rsh_full,
         double rsh_erf,
         double rsh_omega,
+        cudaStream_t stream,
+        bool want_deriv1_schwarz = false);
+};
+
+struct DeviceAuxBasisCache {
+    BasisContext cached_basis;
+    double cached_precision = -1.0;
+    CartesianShellNormalization cached_cart_norm = CartesianShellNormalization::standard;
+    bool cached_gaussian_shg = false;
+
+    int nshells = 0;
+    std::size_t nbf = 0;
+    int max_l = -1;
+
+    std::vector<GpuAuxShellEntry> host_shells;
+    DeviceBuffer<GpuAuxShellEntry> d_shells;
+    DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
+
+    explicit DeviceAuxBasisCache(int device_id) noexcept
+        : d_shells(device_id),
+          d_prim_pairs(device_id)
+    {
+    }
+
+    void release() noexcept
+    {
+        cached_basis = BasisContext();
+        cached_precision = -1.0;
+        nshells = 0;
+        nbf = 0;
+        max_l = -1;
+        host_shells.clear();
+        d_shells.release();
+        d_prim_pairs.release();
+    }
+
+    void prepare(
+        const BasisContext& aux_basis,
+        double precision,
+        CartesianShellNormalization cart_norm,
+        SHGShellOrdering shg_order,
         cudaStream_t stream);
 };
 
@@ -102,6 +152,8 @@ struct Workspace::Impl {
 
     std::shared_ptr<const detail::GpuMathTablesView> tables;
     detail::DeviceBasisCache basis_cache;
+    detail::DeviceAuxBasisCache aux_cache_a;
+    detail::DeviceAuxBasisCache aux_cache_b;
 
     // Reusable scratch buffers for `compute_grid_potential`
     detail::DeviceBuffer<double> d_grid_pool;
@@ -109,10 +161,11 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_grid_cart;
     detail::DeviceBuffer<double> d_grid_out;
 
-    // Reusable scratch buffers for `contract_fock`
+    // Reusable scratch buffers for `contract_fock` and `contract_2body_deriv1`
     detail::DeviceBuffer<double> d_D;
     detail::DeviceBuffer<double> d_J;
     detail::DeviceBuffer<double> d_K;
+    detail::DeviceBuffer<double> d_grad;
     detail::DeviceBuffer<double> d_pair_max;
     detail::DeviceBuffer<double> d_row_max;
     detail::DeviceBuffer<double> d_fock_bra_bound;
@@ -121,6 +174,11 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_block_cart_scratch;
     detail::DeviceBuffer<double> d_block_xform_scratch;
     detail::DeviceBuffer<double> d_block_vrr_scratch;
+
+    // Reusable scratch buffers for 2c / 3c DF (`compute_matrix*`, `compute3c_block`)
+    detail::DeviceBuffer<double> d_df_out;
+    detail::DeviceBuffer<detail::Df2cTask> d_df_2c_tasks;
+    detail::DeviceBuffer<detail::Df3cTask> d_df_3c_tasks;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`
     ::libaoint::Workspace cpu_fallback_ws;

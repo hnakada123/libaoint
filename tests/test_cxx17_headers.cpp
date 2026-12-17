@@ -24,6 +24,7 @@
 #include <libaoint/c_api.h>
 #include <libaoint/gpu/workspace.h>
 #include <libaoint/gpu/grid_potential.h>
+#include <libaoint/gpu/evaluator.h>
 #include <libaoint/gpu/contraction.h>
 #include <libaoint/gpu.hpp>
 #include <libaoint.hpp>
@@ -31,6 +32,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -199,6 +201,39 @@ void test_per_call_enforce_unit_norm()
     ev_ov.compute1(0, 0, &v_ctx, ws);
     expect(std::abs(v_ctx - s_raw) < 1e-14,
            "BasisContext::from_flat(..., embed_norm, enforce_unit_norm) matches 5-arg Shell");
+
+    // Compile-time ISO C++17 signature verification of CUDA-header-free `libaoint::gpu` APIs
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_matrix),
+            void (*)(const libaoint::Evaluator&, double*, libaoint::gpu::Workspace&)>::value,
+        "gpu::compute_matrix signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_matrix_block),
+            void (*)(const libaoint::Evaluator&, int, int, int, int, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::compute_matrix_block signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute3c_block),
+            void (*)(const libaoint::Evaluator&, int, int, int, int, int, int, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::compute3c_block signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv1),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv1 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv1_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, libaoint::gpu::Workspace&,
+                     double, double, double, const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv1_range signature");
 }
 
 }  // namespace

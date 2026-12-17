@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// GPU-accelerated whole-matrix and shell-slice block evaluation drivers
+// mirroring `libaoint::Evaluator::{compute_matrix, compute_matrix_block, compute3c_block}`
+// for 2-centre (`BraKet::xs_xs`) and 3-centre (`BraKet::xs_xx`, `BraKet::xx_xs`)
+// density-fitting (DF / RI) Coulomb and range-separated Coulomb integrals.
+
+#pragma once
+
+#include "libaoint/evaluator.h"
+#include "libaoint/gpu/workspace.h"
+
+namespace libaoint::gpu {
+
+/// Evaluates the full `[nshellsets(), bra_nbf, ket_nbf]` row-major matrix of `ev`
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xs` or `BraKet::x_x`)
+/// into host buffer `out` using GPU acceleration for 2-centre Coulomb-family DF
+/// integrals (`BraKet::xs_xs`, fitting angular momentum `l <= 7`).
+///
+/// For `BraKet::x_x` or non-Coulomb-family two-body operators, throws
+/// `gpu::unsupported_operation` when `ws.fallback_policy() == FallbackPolicy::error`,
+/// or delegates to CPU `ev.compute_matrix(...)` when
+/// `ws.fallback_policy() == FallbackPolicy::cpu_fallback`.
+void compute_matrix(
+    const Evaluator& ev,
+    double* out,
+    Workspace& ws);
+
+/// Evaluates the shell-slice sub-block `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)`
+/// of `ev` (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xs` or `BraKet::x_x`)
+/// into row-major host buffer `out` (`[nshellsets(), nbf_sub_bra, nbf_sub_ket]`),
+/// zero-filling any shell pairs rejected by `cutoff` / `ev.precision()` screening.
+void compute_matrix_block(
+    const Evaluator& ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    int ket_sh_begin,
+    int ket_sh_end,
+    double* out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Evaluates the 3-centre DF shell-slice block
+/// `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)` of `ev`
+/// (`ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) into row-major host buffer
+/// `out` (`[nshellsets(), n1, n2, n3]`), zero-filling any triplets rejected by
+/// `cutoff` / `ev.precision()` screening.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`coulomb`,
+/// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`) at `deriv_order == 0`
+/// (`l_aux <= 7, l_obs <= 6`) and `deriv_order == 1` (`nsets = 9`,
+/// `l_aux <= 6, l_obs <= 5`). For `deriv_order == 2` or other operators, obeys
+/// `ws.fallback_policy()`.
+void compute3c_block(
+    const Evaluator& ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    double* out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+}  // namespace libaoint::gpu
