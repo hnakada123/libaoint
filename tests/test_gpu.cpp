@@ -3754,6 +3754,437 @@ void test_phase15_df_cphf_deriv1_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase16_3c_mo_deriv_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    // `d2`-compatible orbital (`l_obs <= 4`) and auxiliary (`l_aux <= 5`) shells,
+    // extended by `h` (`l_obs = 5`) and `i` (`l_aux = 6`) for `d1`!
+    const std::vector<Shell> obs_sh_d2{
+        Shell({1.6, 0.45}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),     // s on atom 0
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),     // p on atom 0 (shared!)
+        Shell({0.88},      {{2, true,  {1.0}}},        {{0.75, -0.35, 0.40}}),  // d(pure) on atom 1
+        Shell({0.74},      {{3, true,  {1.0}}},        {{-0.55, 0.65, -0.25}}), // f(pure) on floating -1
+        Shell({0.62},      {{4, false, {1.0}}},        {{0.45, 0.80, -0.55}}),  // g(cart) on atom 2
+    };
+    std::vector<Shell> obs_sh_d1 = obs_sh_d2;
+    obs_sh_d1.emplace_back(
+        Shell({0.56}, {{5, true, {1.0}}}, {{-0.35, -0.70, 0.60}}));            // h(pure) on atom 1
+
+    const BasisContext obs_d2_mix(obs_sh_d2, std::vector<int>{0, 0, 1, -1, 2});
+    const BasisContext obs_d1_mix(obs_sh_d1, std::vector<int>{0, 0, 1, -1, 2, 1});
+    const BasisContext obs_d2_nuc(obs_sh_d2, std::vector<int>{0, 0, 1, 2, 2});
+
+    const std::vector<Shell> aux_sh_d2{
+        Shell({1.5, 0.42}, {{0, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),     // s on atom 0
+        Shell({1.05},      {{1, false, {1.0}}},        {{0.75, -0.35, 0.40}}),  // p on atom 1
+        Shell({0.84},      {{2, true,  {1.0}}},        {{0.75, -0.35, 0.40}}),  // d(pure) on atom 1 (shared!)
+        Shell({0.72},      {{3, false, {1.0}}},        {{-0.40, 0.50, -0.30}}), // f(cart) on floating -1
+        Shell({0.64},      {{4, true,  {1.0}}},        {{0.45, 0.80, -0.55}}),  // g(pure) on atom 2
+        Shell({0.58},      {{5, true,  {1.0}}},        {{0.0, 0.0, 0.0}}),      // h(pure) on atom 0
+    };
+    std::vector<Shell> aux_sh_d1 = aux_sh_d2;
+    aux_sh_d1.emplace_back(
+        Shell({0.52}, {{6, true, {1.0}}}, {{0.45, 0.80, -0.55}}));             // i(pure, l=6) on atom 2
+
+    const BasisContext aux_d2_mix(aux_sh_d2, std::vector<int>{0, 1, 1, -1, 2, 0});
+    const BasisContext aux_d1_mix(aux_sh_d1, std::vector<int>{0, 1, 1, -1, 2, 0, 2});
+    const BasisContext aux_d2_nuc(aux_sh_d2, std::vector<int>{0, 1, 1, 2, 2, 0});
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(65536);
+    const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+
+    // 1. `d1` MO contractions & `d1` 2-index MO transformation (`l_aux <= 6, l_obs <= 5`)
+    {
+        const std::size_t nbf = obs_d1_mix.nbf();
+        const std::size_t naux = aux_d1_mix.nbf();
+        const std::size_t ncoords = 9u;
+        const std::size_t nocc = 4u;
+        const std::size_t nvir = 7u;
+        const std::size_t mo_pair = nocc * nvir;
+
+        std::vector<double> C_occ(nbf * nocc, 0.0);
+        std::vector<double> C_vir(nbf * nvir, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t i = 0; i < nocc; ++i) {
+                C_occ[mu * nocc + i] =
+                    0.19 * std::cos(0.50 * static_cast<double>(mu + 1) + 0.65 * static_cast<double>(i + 1));
+            }
+            for (std::size_t a = 0; a < nvir; ++a) {
+                C_vir[mu * nvir + a] =
+                    0.16 * std::sin(0.60 * static_cast<double>(mu + 2) - 0.35 * static_cast<double>(a + 1));
+            }
+        }
+
+        // General non-separable 3c MO 2-PDM `Gamma_ia` (`[naux, nocc, nvir]`)
+        std::vector<double> Gamma_ia(naux * mo_pair, 0.0);
+        for (std::size_t idx = 0; idx < Gamma_ia.size(); ++idx) {
+            Gamma_ia[idx] = 0.14 * std::sin(0.37 * static_cast<double>(idx + 1));
+        }
+
+        // Also build rank-1 `Gamma_r1[P, i, a] = c_P * M_{i, a}` for exact reduction to `contract_3c_deriv1`
+        std::vector<double> c_vec(naux, 0.0);
+        std::vector<double> M_ia(mo_pair, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) c_vec[p] = 0.21 * std::cos(0.45 * static_cast<double>(p + 1));
+        for (std::size_t idx = 0; idx < mo_pair; ++idx) M_ia[idx] = 0.18 * std::sin(0.55 * static_cast<double>(idx + 2));
+        std::vector<double> Gamma_r1(naux * mo_pair, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t idx = 0; idx < mo_pair; ++idx) {
+                Gamma_r1[p * mo_pair + idx] = c_vec[p] * M_ia[idx];
+            }
+        }
+        std::vector<double> D_ao_r1(nbf * nbf, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double s = 0.0;
+                for (std::size_t i = 0; i < nocc; ++i) {
+                    for (std::size_t a = 0; a < nvir; ++a) {
+                        s += C_occ[mu * nocc + i] * M_ia[i * nvir + a] * C_vir[nu * nvir + a];
+                    }
+                }
+                D_ao_r1[mu * nbf + nu] = s;
+            }
+        }
+
+        for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+            const bool is_xs = (bk == BraKet::xs_xx);
+            Evaluator ev1(
+                is_xs ? aux_d1_mix : obs_d1_mix,
+                is_xs ? obs_d1_mix : aux_d1_mix,
+                Operator::erfx_coulomb, 1, 0.0, erfx_p, bk);
+            ev1.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .prescale_by(1.12);
+
+            std::vector<double> B_d1(ncoords * naux * mo_pair, -7.0);
+            std::vector<double> g_mo(ncoords, -7.0);
+            gpu::contract_3c_mo_transform_deriv1(
+                ev1, C_occ.data(), nocc, C_vir.data(), nvir, B_d1.data(), gpu_ws, 0.0);
+            gpu::contract_3c_mo_deriv1(
+                ev1, C_occ.data(), nocc, C_vir.data(), nvir, Gamma_ia.data(), g_mo.data(), gpu_ws, 0.0);
+
+            // Exact duality: `<Gamma_ia, B^{(x)}> == g_mo[x]`
+            for (std::size_t x = 0; x < ncoords; ++x) {
+                double dot = 0.0;
+                const double* Bx = B_d1.data() + x * naux * mo_pair;
+                for (std::size_t idx = 0; idx < naux * mo_pair; ++idx) {
+                    dot += Gamma_ia[idx] * Bx[idx];
+                }
+                st.check(g_mo[x], dot, 1e-11, 1e-10,
+                         "contract_3c_mo_deriv1 == <Gamma_mo, contract_3c_mo_transform_deriv1>");
+            }
+
+            // 3-way `aux_range` additivity `[0, 2) + [2, 5) + [5, 7)` & `coord_range` `[2, 7)`
+            if (is_xs) {
+                const std::size_t off2 = aux_d1_mix.shell_bf_offset(2);
+                const std::size_t off5 = aux_d1_mix.shell_bf_offset(5);
+                std::vector<double> g0(ncoords, 0.0), g1(ncoords, 0.0), g2(ncoords, 0.0);
+                gpu::contract_3c_mo_deriv1_aux_range(
+                    ev1, 0, 2, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_ia.data(), g0.data(), gpu_ws, 0.0);
+                gpu::contract_3c_mo_deriv1_aux_range(
+                    ev1, 2, 5, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_ia.data() + off2 * mo_pair, g1.data(), gpu_ws, 0.0);
+                gpu::contract_3c_mo_deriv1_aux_range(
+                    ev1, 5, 7, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_ia.data() + off5 * mo_pair, g2.data(), gpu_ws, 0.0);
+                for (std::size_t x = 0; x < ncoords; ++x) {
+                    st.check(g0[x] + g1[x] + g2[x], g_mo[x], 1e-12, 1e-11,
+                             "contract_3c_mo_deriv1_aux_range 3-way additivity");
+                }
+
+                std::vector<double> B_sub(5u * naux * mo_pair, -3.0);
+                gpu::contract_3c_mo_transform_deriv1_coord_range(
+                    ev1, 2u, 7u, C_occ.data(), nocc, C_vir.data(), nvir, B_sub.data(), gpu_ws, 0.0);
+                for (std::size_t idx = 0; idx < B_sub.size(); ++idx) {
+                    st.check(B_sub[idx], B_d1[2u * naux * mo_pair + idx], 1e-13, 1e-12,
+                             "contract_3c_mo_transform_deriv1_coord_range [2,7)");
+                }
+
+                // Auto `d1` Schwarz screening (`cutoff = 1e-12`)
+                std::vector<double> g_scr(ncoords, 0.0);
+                gpu::contract_3c_mo_deriv1(
+                    ev1, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_ia.data(), g_scr.data(), gpu_ws, 1e-12);
+                for (std::size_t x = 0; x < ncoords; ++x) {
+                    st.check(g_scr[x], g_mo[x], 1e-11, 1e-11,
+                             "contract_3c_mo_deriv1 auto d1 Schwarz screening");
+                }
+
+                // Rank-1 reduction to Phase 8 `gpu::contract_3c_deriv1`
+                std::vector<double> g_r1_mo(ncoords, 0.0);
+                std::vector<double> g_r1_ao(ncoords, 0.0);
+                gpu::contract_3c_mo_deriv1(
+                    ev1, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_r1.data(), g_r1_mo.data(), gpu_ws, 0.0);
+                gpu::contract_3c_deriv1(
+                    ev1, c_vec.data(), D_ao_r1.data(), g_r1_ao.data(), gpu_ws, 0.0);
+                for (std::size_t x = 0; x < ncoords; ++x) {
+                    st.check(g_r1_mo[x], g_r1_ao[x], 1e-12, 1e-11,
+                             "contract_3c_mo_deriv1 rank-1 matches contract_3c_deriv1");
+                }
+            }
+        }
+    }
+
+    // 2. `d2` MO Hessian contraction (`l_aux <= 5, l_obs <= 4`) + Complete Analytical RI-K
+    //    Nuclear Gradient & Fixed-Orbital Analytical RI-K Nuclear Hessian!
+    {
+        const std::size_t nbf = obs_d2_mix.nbf();
+        const std::size_t naux = aux_d2_mix.nbf();
+        const std::size_t ncoords = 9u;
+        const std::size_t nhess = ncoords * ncoords;
+        const std::size_t nocc = 3u;
+        const std::size_t nvir = 5u;
+        const std::size_t mo_pair = nocc * nvir;
+
+        std::vector<double> C_occ(nbf * nocc, 0.0);
+        std::vector<double> C_vir(nbf * nvir, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t i = 0; i < nocc; ++i) {
+                C_occ[mu * nocc + i] =
+                    0.20 * std::cos(0.55 * static_cast<double>(mu + 1) + 0.60 * static_cast<double>(i + 1));
+            }
+            for (std::size_t a = 0; a < nvir; ++a) {
+                C_vir[mu * nvir + a] =
+                    0.17 * std::sin(0.65 * static_cast<double>(mu + 2) - 0.30 * static_cast<double>(a + 1));
+            }
+        }
+
+        std::vector<double> c_vec(naux, 0.0);
+        std::vector<double> M_ia(mo_pair, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) c_vec[p] = 0.22 * std::sin(0.50 * static_cast<double>(p + 1));
+        for (std::size_t idx = 0; idx < mo_pair; ++idx) M_ia[idx] = 0.19 * std::cos(0.45 * static_cast<double>(idx + 1));
+
+        std::vector<double> Gamma_r1(naux * mo_pair, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t idx = 0; idx < mo_pair; ++idx) {
+                Gamma_r1[p * mo_pair + idx] = c_vec[p] * M_ia[idx];
+            }
+        }
+        std::vector<double> D_ao_r1(nbf * nbf, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double s = 0.0;
+                for (std::size_t i = 0; i < nocc; ++i) {
+                    for (std::size_t a = 0; a < nvir; ++a) {
+                        s += C_occ[mu * nocc + i] * M_ia[i * nvir + a] * C_vir[nu * nvir + a];
+                    }
+                }
+                D_ao_r1[mu * nbf + nu] = s;
+            }
+        }
+
+        for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+            const bool is_xs = (bk == BraKet::xs_xx);
+            Evaluator ev2(
+                is_xs ? aux_d2_mix : obs_d2_mix,
+                is_xs ? obs_d2_mix : aux_d2_mix,
+                Operator::erfx_coulomb, 2, 0.0, erfx_p, bk);
+            ev2.set(CartesianShellNormalization::uniform)
+               .set(SHGShellOrdering_Gaussian)
+               .prescale_by(1.08);
+
+            std::vector<double> h_mo(nhess, -5.0);
+            std::vector<double> h_ao(nhess, 0.0);
+            gpu::contract_3c_mo_deriv2(
+                ev2, C_occ.data(), nocc, C_vir.data(), nvir, Gamma_r1.data(), h_mo.data(), gpu_ws, 0.0);
+            gpu::contract_3c_deriv2(
+                ev2, c_vec.data(), D_ao_r1.data(), h_ao.data(), gpu_ws, 0.0);
+            for (std::size_t idx = 0; idx < nhess; ++idx) {
+                st.check(h_mo[idx], h_ao[idx], 1e-11, 1e-10,
+                         "contract_3c_mo_deriv2 rank-1 matches contract_3c_deriv2 (l_aux<=5, l_obs<=4)");
+            }
+
+            if (is_xs) {
+                const std::size_t off3 = aux_d2_mix.shell_bf_offset(3);
+                std::vector<double> h0(nhess, 0.0), h1(nhess, 0.0);
+                gpu::contract_3c_mo_deriv2_aux_range(
+                    ev2, 0, 3, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_r1.data(), h0.data(), gpu_ws, 0.0);
+                gpu::contract_3c_mo_deriv2_aux_range(
+                    ev2, 3, 6, C_occ.data(), nocc, C_vir.data(), nvir,
+                    Gamma_r1.data() + off3 * mo_pair, h1.data(), gpu_ws, 0.0);
+                for (std::size_t idx = 0; idx < nhess; ++idx) {
+                    st.check(h0[idx] + h1[idx], h_mo[idx], 1e-12, 1e-11,
+                             "contract_3c_mo_deriv2_aux_range 2-way additivity");
+                }
+            }
+        }
+
+        // Complete Analytical RI-K Gradient & Fixed-Orbital Analytical RI-K Hessian
+        // Translational Invariance on All-Nuclear Basis (`obs_d2_nuc`, `aux_d2_nuc`)
+        Evaluator ev2c_0(aux_d2_nuc, Operator::coulomb, 0, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev2c_1(aux_d2_nuc, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev2c_2(aux_d2_nuc, Operator::coulomb, 2, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev3c_0(aux_d2_nuc, obs_d2_nuc, Operator::coulomb, 0, 0.0, default_parameters{}, BraKet::xs_xx);
+        Evaluator ev3c_1(aux_d2_nuc, obs_d2_nuc, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xx);
+        Evaluator ev3c_2(aux_d2_nuc, obs_d2_nuc, Operator::coulomb, 2, 0.0, default_parameters{}, BraKet::xs_xx);
+
+        std::vector<double> V(naux * naux, 0.0);
+        gpu::compute_matrix(ev2c_0, V.data(), gpu_ws);
+        std::vector<double> L(naux * naux, 0.0);
+        for (std::size_t i = 0; i < naux; ++i) {
+            for (std::size_t j = 0; j <= i; ++j) {
+                double sum = V[i * naux + j];
+                for (std::size_t k = 0; k < j; ++k) sum -= L[i * naux + k] * L[j * naux + k];
+                L[i * naux + j] = (i == j) ? std::sqrt(std::max(1e-14, sum)) : (sum / L[j * naux + j]);
+            }
+        }
+        auto solve_V = [&](const double* rhs, double* sol) {
+            std::vector<double> y(naux, 0.0);
+            for (std::size_t i = 0; i < naux; ++i) {
+                double s = rhs[i];
+                for (std::size_t k = 0; k < i; ++k) s -= L[i * naux + k] * y[k];
+                y[i] = s / L[i * naux + i];
+            }
+            for (std::size_t ii = 0; ii < naux; ++ii) {
+                const std::size_t i = naux - 1u - ii;
+                double s = y[i];
+                for (std::size_t k = i + 1u; k < naux; ++k) s -= L[k * naux + i] * sol[k];
+                sol[i] = s / L[i * naux + i];
+            }
+        };
+
+        const std::size_t oo = nocc * nocc;
+        std::vector<double> B_oo(naux * oo, 0.0);
+        gpu::contract_3c_mo_transform(
+            ev3c_0, C_occ.data(), nocc, C_occ.data(), nocc, B_oo.data(), gpu_ws, 0.0);
+
+        std::vector<double> Gamma_oo(naux * oo, 0.0);
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+            std::vector<double> col(naux, 0.0), sol(naux, 0.0);
+            for (std::size_t p = 0; p < naux; ++p) col[p] = B_oo[p * oo + ij];
+            solve_V(col.data(), sol.data());
+            for (std::size_t p = 0; p < naux; ++p) Gamma_oo[p * oo + ij] = sol[p];
+        }
+
+        std::vector<double> D_aux_K(naux * naux, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                double s = 0.0;
+                for (std::size_t ij = 0; ij < oo; ++ij) {
+                    s += Gamma_oo[p * oo + ij] * Gamma_oo[q * oo + ij];
+                }
+                D_aux_K[p * naux + q] = s;
+            }
+        }
+
+        // Analytical RI-K nuclear gradient (`C_bra == C_ket == C_occ` aliasing!)
+        std::vector<double> g3_k(ncoords, 0.0), g2_k(ncoords, 0.0), g_rik(ncoords, 0.0);
+        gpu::contract_3c_mo_deriv1(
+            ev3c_1, C_occ.data(), nocc, C_occ.data(), nocc, Gamma_oo.data(), g3_k.data(), gpu_ws, 0.0);
+        gpu::contract_2c_deriv1(ev2c_1, D_aux_K.data(), g2_k.data(), gpu_ws, 0.0);
+        for (std::size_t x = 0; x < ncoords; ++x) g_rik[x] = -g3_k[x] + 0.5 * g2_k[x];
+        for (int ax = 0; ax < 3; ++ax) {
+            st.check(g_rik[0 + ax] + g_rik[3 + ax] + g_rik[6 + ax], 0.0, 1e-11, 1e-11,
+                     "Analytical RI-K nuclear gradient translational invariance");
+        }
+
+        // Fixed-orbital Analytical RI-K nuclear Hessian (`H = -H3c + 0.5*H2c - R^T V^{-1} R`)
+        std::vector<double> h3_k(nhess, 0.0), h2_k(nhess, 0.0);
+        gpu::contract_3c_mo_deriv2(
+            ev3c_2, C_occ.data(), nocc, C_occ.data(), nocc, Gamma_oo.data(), h3_k.data(), gpu_ws, 0.0);
+        gpu::contract_2c_deriv2(ev2c_2, D_aux_K.data(), h2_k.data(), gpu_ws, 0.0);
+
+        std::vector<double> B_oo_d1(ncoords * naux * oo, 0.0);
+        gpu::contract_3c_mo_transform_deriv1(
+            ev3c_1, C_occ.data(), nocc, C_occ.data(), nocc, B_oo_d1.data(), gpu_ws, 0.0);
+
+        std::vector<double> R_d1 = B_oo_d1;
+        for (std::size_t ij = 0; ij < oo; ++ij) {
+            std::vector<double> g_col(naux, 0.0), w_d1(ncoords * naux, 0.0);
+            for (std::size_t p = 0; p < naux; ++p) g_col[p] = Gamma_oo[p * oo + ij];
+            gpu::contract_2c_deriv1_to_aux(ev2c_1, g_col.data(), w_d1.data(), gpu_ws, 0.0);
+            for (std::size_t x = 0; x < ncoords; ++x) {
+                for (std::size_t p = 0; p < naux; ++p) {
+                    R_d1[(x * naux + p) * oo + ij] -= w_d1[x * naux + p];
+                }
+            }
+        }
+        std::vector<double> Vinv_R(ncoords * naux * oo, 0.0);
+        for (std::size_t x = 0; x < ncoords; ++x) {
+            for (std::size_t ij = 0; ij < oo; ++ij) {
+                std::vector<double> col(naux, 0.0), sol(naux, 0.0);
+                for (std::size_t p = 0; p < naux; ++p) col[p] = R_d1[(x * naux + p) * oo + ij];
+                solve_V(col.data(), sol.data());
+                for (std::size_t p = 0; p < naux; ++p) Vinv_R[(x * naux + p) * oo + ij] = sol[p];
+            }
+        }
+        std::vector<double> h_rik(nhess, 0.0);
+        for (std::size_t x = 0; x < ncoords; ++x) {
+            for (std::size_t y = 0; y < ncoords; ++y) {
+                double cross = 0.0;
+                for (std::size_t idx = 0; idx < naux * oo; ++idx) {
+                    cross += R_d1[x * naux * oo + idx] * Vinv_R[y * naux * oo + idx];
+                }
+                h_rik[x * ncoords + y] = -h3_k[x * ncoords + y] + 0.5 * h2_k[x * ncoords + y] - cross;
+            }
+        }
+        for (std::size_t y = 0; y < ncoords; ++y) {
+            for (int ax = 0; ax < 3; ++ax) {
+                st.check(h_rik[(0 + ax) * ncoords + y] +
+                         h_rik[(3 + ax) * ncoords + y] +
+                         h_rik[(6 + ax) * ncoords + y],
+                         0.0, 1e-10, 1e-10,
+                         "Analytical fixed-orbital RI-K Hessian translational invariance");
+            }
+        }
+    }
+
+    // 3. Non-Coulomb (`Operator::cgtg`) FallbackPolicy verification
+    {
+        const BasisContext b_obs(std::vector<Shell>{obs_sh_d2[0], obs_sh_d2[2]}, std::vector<int>{0, 1});
+        const BasisContext b_aux(std::vector<Shell>{aux_sh_d2[0], aux_sh_d2[2]}, std::vector<int>{0, 1});
+        const ContractedGaussianGeminal cgtg_p{{1.0, 0.5}, {0.6, -0.2}};
+        Evaluator ev1_nc(b_aux, b_obs, Operator::cgtg, 1, 0.0, cgtg_p, BraKet::xs_xx);
+        Evaluator ev2_nc(b_aux, b_obs, Operator::cgtg, 2, 0.0, cgtg_p, BraKet::xs_xx);
+
+        const std::size_t nbf = b_obs.nbf();
+        const std::size_t naux = b_aux.nbf();
+        const std::size_t nc = 6u;
+        std::vector<double> C_b(nbf * 2u, 0.25);
+        std::vector<double> C_k(nbf * 3u, 0.20);
+        std::vector<double> G_m(naux * 6u, 0.15);
+        std::vector<double> g_fb(nc, 0.0);
+        std::vector<double> h_fb(nc * nc, 0.0);
+        std::vector<double> B_fb(nc * naux * 6u, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_mo_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), g_fb.data(), gpu_ws); },
+            "contract_3c_mo_deriv1 throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_mo_deriv2(ev2_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), h_fb.data(), gpu_ws); },
+            "contract_3c_mo_deriv2 throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_mo_transform_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, B_fb.data(), gpu_ws); },
+            "contract_3c_mo_transform_deriv1 throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_3c_mo_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), g_fb.data(), fb_ws, 0.0);
+        gpu::contract_3c_mo_deriv2(ev2_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), h_fb.data(), fb_ws, 0.0);
+        gpu::contract_3c_mo_transform_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, B_fb.data(), fb_ws, 0.0);
+
+        for (std::size_t x = 0; x < nc; ++x) {
+            double dot = 0.0;
+            for (std::size_t idx = 0; idx < naux * 6u; ++idx) dot += G_m[idx] * B_fb[x * naux * 6u + idx];
+            st.check(g_fb[x], dot, 1e-13, 1e-12,
+                     "Phase 16 CPU fallback <Gamma, B^{(x)}> == g_mo[x]");
+        }
+        for (int ax = 0; ax < 3; ++ax) {
+            st.check(h_fb[static_cast<std::size_t>(ax) * nc + 0] +
+                     h_fb[static_cast<std::size_t>(3 + ax) * nc + 0],
+                     0.0, 1e-13, 1e-12,
+                     "contract_3c_mo_deriv2 CPU fallback translational invariance");
+        }
+    }
+
+    st.report("GPU Phase 16: 3c DF MO-space d1/d2 contractions & d1 2-index MO transformation");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -3783,6 +4214,7 @@ int main()
     test_phase13_3c_mo_transform_and_ri_exchange_gpu();
     test_phase14_cphf_deriv1_matrices_gpu();
     test_phase15_df_cphf_deriv1_gpu();
+    test_phase16_3c_mo_deriv_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

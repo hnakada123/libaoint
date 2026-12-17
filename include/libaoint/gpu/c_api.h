@@ -1064,6 +1064,124 @@ int libaoint_gpu_contract_3c_deriv1_from_aux_coord_range(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* -------------------------------------------------------------------------
+ * 3-center DF MO-space 1st / 2nd nuclear derivative contractions &
+ * 1st nuclear derivative 2-index MO transformations
+ * (RI-K / RI-MP2 / double-hybrid DFT / RI-TDDFT / RI-CPHF & RI-Hessian)
+ * ------------------------------------------------------------------------- */
+
+/* Contract 1st nuclear derivatives of 3-center DF integrals (`deriv_order == 1`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`,
+ * `natoms = max(0, max(obs_natoms, aux_natoms))`) directly on the GPU in
+ * bounded VRAM with `nbf x nmo_bra` row-major `C_bra_mo`, `nbf x nmo_ket`
+ * row-major `C_ket_mo` (may alias `C_bra_mo`), and row-major `Gamma_mo` of
+ * shape `[naux, nmo_bra, nmo_ket]`, writing zero-initialized host `grad_out`
+ * (`3 * natoms` elements):
+ *   `grad_out[x] = sum_{P, mu, nu} (sum_{p, q} C_bra_mo[mu, p] * Gamma_mo[P, p, q] * C_ket_mo[nu, q]) * (d(P | mu nu)/dR_x)`.
+ */
+int libaoint_gpu_contract_3c_mo_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Auxiliary-shell-slice partitioned `libaoint_gpu_contract_3c_mo_deriv1` over
+ * `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= nshells(aux_basis)`),
+ * contracting `Gamma_mo` of shape `[naux_sub, nmo_bra, nmo_ket]` into
+ * zero-initialized host `grad_out` (`3 * natoms` elements).
+ */
+int libaoint_gpu_contract_3c_mo_deriv1_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Contract 2nd nuclear derivatives of 3-center DF integrals (`deriv_order == 2`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`,
+ * `natoms = max(0, max(obs_natoms, aux_natoms))`) directly on the GPU in
+ * bounded VRAM with `nbf x nmo_bra` row-major `C_bra_mo`, `nbf x nmo_ket`
+ * row-major `C_ket_mo` (may alias `C_bra_mo`), and row-major `Gamma_mo` of
+ * shape `[naux, nmo_bra, nmo_ket]`, writing zero-initialized symmetric
+ * row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements).
+ */
+int libaoint_gpu_contract_3c_mo_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Auxiliary-shell-slice partitioned `libaoint_gpu_contract_3c_mo_deriv2` over
+ * `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= nshells(aux_basis)`),
+ * contracting `Gamma_mo` of shape `[naux_sub, nmo_bra, nmo_ket]` into
+ * zero-initialized symmetric row-major host `hess_out`
+ * (`(3 * natoms) x (3 * natoms)` elements).
+ */
+int libaoint_gpu_contract_3c_mo_deriv2_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Transform both orbital indices of 1st nuclear derivatives of 3-center DF
+ * integrals (`deriv_order == 1`, `braket == LIBAOINT_BRAKET_XS_XX` or
+ * `LIBAOINT_BRAKET_XX_XS`, `natoms = max(0, max(obs_natoms, aux_natoms))`)
+ * directly on the GPU in a single fused pass with `nbf x nmo_bra` row-major
+ * `C_bra_mo` and `nbf x nmo_ket` row-major `C_ket_mo` (may alias `C_bra_mo`)
+ * into zero-initialized row-major host `B_mo_deriv_out` of shape
+ * `[3 * natoms, naux, nmo_bra, nmo_ket]`:
+ *   `B_mo_deriv_out[((x * naux + P) * nmo_bra + p) * nmo_ket + q] = sum_{mu, nu} (d(P | mu nu)/dR_x) * C_bra_mo[mu, p] * C_ket_mo[nu, q]`.
+ */
+int libaoint_gpu_contract_3c_mo_transform_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_3c_mo_transform_deriv1`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `B_mo_deriv_out` of shape
+ * `[coord_end - coord_begin, naux, nmo_bra, nmo_ket]`.
+ */
+int libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 #ifdef __cplusplus
 }
 #endif

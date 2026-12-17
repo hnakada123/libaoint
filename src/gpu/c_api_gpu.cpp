@@ -1523,4 +1523,143 @@ int libaoint_gpu_contract_3c_deriv1_from_aux_coord_range(
     });
 }
 
+int libaoint_gpu_contract_3c_mo_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_deriv1: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_deriv1(
+            ev->impl, C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            Gamma_mo, grad_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_deriv1_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_deriv1_aux_range: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_deriv1_aux_range(
+            ev->impl, aux_sh_begin, aux_sh_end,
+            C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            Gamma_mo, grad_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_deriv2: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_deriv2(
+            ev->impl, C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            Gamma_mo, hess_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_deriv2_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_deriv2_aux_range: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_deriv2_aux_range(
+            ev->impl, aux_sh_begin, aux_sh_end,
+            C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            Gamma_mo, hess_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_transform_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_transform_deriv1: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_transform_deriv1(
+            ev->impl, C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            B_mo_deriv_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    const double* C_bra_mo,
+    size_t nmo_bra,
+    const double* C_ket_mo,
+    size_t nmo_ket,
+    double* B_mo_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range: null argument");
+        }
+        libaoint::gpu::contract_3c_mo_transform_deriv1_coord_range(
+            ev->impl, coord_begin, coord_end,
+            C_bra_mo, nmo_bra, C_ket_mo, nmo_ket,
+            B_mo_deriv_out, ws->impl, cutoff);
+    });
+}
+
 }  // extern "C"

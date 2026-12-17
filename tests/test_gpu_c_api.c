@@ -3092,6 +3092,252 @@ static void test_phase15_df_cphf_deriv1(
     free(c_aux);
 }
 
+static void test_phase16_3c_mo_deriv(
+    libaoint_gpu_workspace_t* gws,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t naux = libaoint_basis_nbf(aux_basis);
+    const size_t naux_0 = libaoint_basis_shell_size(aux_basis, 0);
+    const int natoms_aux = libaoint_basis_natoms(aux_basis);
+    const int natoms_obs = libaoint_basis_natoms(obs_basis);
+    const int natoms = (natoms_obs > natoms_aux) ? natoms_obs : natoms_aux;
+    const size_t ncoords = (size_t)(3 * natoms);
+    const size_t nhess = ncoords * ncoords;
+    const size_t nocc = 3u;
+    const size_t nvir = 5u;
+    const size_t mo_pair = nocc * nvir;
+
+    double* C_occ = (double*)calloc(nbf * nocc, sizeof(double));
+    double* C_vir = (double*)calloc(nbf * nvir, sizeof(double));
+    double* Gamma_gen = (double*)calloc(naux * mo_pair, sizeof(double));
+    double* Gamma_r1 = (double*)calloc(naux * mo_pair, sizeof(double));
+    double* c_vec = (double*)calloc(naux, sizeof(double));
+    double* M_ia = (double*)calloc(mo_pair, sizeof(double));
+    double* D_ao_r1 = (double*)calloc(nbf * nbf, sizeof(double));
+    size_t mu, nu, i, a, p, idx, x;
+    int bk_idx;
+
+    for (mu = 0; mu < nbf; ++mu) {
+        for (i = 0; i < nocc; ++i) {
+            C_occ[mu * nocc + i] = 0.21 * cos(0.50 * (double)(mu + 1) + 0.65 * (double)(i + 1));
+        }
+        for (a = 0; a < nvir; ++a) {
+            C_vir[mu * nvir + a] = 0.17 * sin(0.60 * (double)(mu + 2) - 0.35 * (double)(a + 1));
+        }
+    }
+    for (idx = 0; idx < naux * mo_pair; ++idx) {
+        Gamma_gen[idx] = 0.15 * sin(0.41 * (double)(idx + 1));
+    }
+    for (p = 0; p < naux; ++p) {
+        c_vec[p] = 0.23 * cos(0.45 * (double)(p + 1));
+    }
+    for (idx = 0; idx < mo_pair; ++idx) {
+        M_ia[idx] = 0.18 * sin(0.55 * (double)(idx + 2));
+    }
+    for (p = 0; p < naux; ++p) {
+        for (idx = 0; idx < mo_pair; ++idx) {
+            Gamma_r1[p * mo_pair + idx] = c_vec[p] * M_ia[idx];
+        }
+    }
+    for (mu = 0; mu < nbf; ++mu) {
+        for (nu = 0; nu < nbf; ++nu) {
+            double s = 0.0;
+            for (i = 0; i < nocc; ++i) {
+                for (a = 0; a < nvir; ++a) {
+                    s += C_occ[mu * nocc + i] * M_ia[i * nvir + a] * C_vir[nu * nvir + a];
+                }
+            }
+            D_ao_r1[mu * nbf + nu] = s;
+        }
+    }
+
+    for (bk_idx = 0; bk_idx < 2; ++bk_idx) {
+        const int is_xs_xx = (bk_idx == 0);
+        const int braket = is_xs_xx ? LIBAOINT_BRAKET_XS_XX : LIBAOINT_BRAKET_XX_XS;
+        const libaoint_basis_t* bra = is_xs_xx ? aux_basis : obs_basis;
+        const libaoint_basis_t* ket = is_xs_xx ? obs_basis : aux_basis;
+        libaoint_evaluator_t* ev0 = libaoint_evaluator_create(
+            bra, ket, LIBAOINT_OP_ERFX_COULOMB, braket, 0, 0.0);
+        libaoint_evaluator_t* ev1 = libaoint_evaluator_create(
+            bra, ket, LIBAOINT_OP_ERFX_COULOMB, braket, 1, 0.0);
+        libaoint_evaluator_t* ev2 = libaoint_evaluator_create(
+            bra, ket, LIBAOINT_OP_ERFX_COULOMB, braket, 2, 0.0);
+
+        double* B_d1 = (double*)calloc(ncoords * naux * mo_pair, sizeof(double));
+        double* B_sub = (double*)calloc(4u * naux * mo_pair, sizeof(double));
+        double* g_mo = (double*)calloc(ncoords, sizeof(double));
+        double* g_dual = (double*)calloc(ncoords, sizeof(double));
+        double* g_r0 = (double*)calloc(ncoords, sizeof(double));
+        double* g_r1 = (double*)calloc(ncoords, sizeof(double));
+        double* g_rank1_mo = (double*)calloc(ncoords, sizeof(double));
+        double* g_rank1_ao = (double*)calloc(ncoords, sizeof(double));
+        double* h_rank1_mo = (double*)calloc(nhess, sizeof(double));
+        double* h_rank1_ao = (double*)calloc(nhess, sizeof(double));
+        double* h_r0 = (double*)calloc(nhess, sizeof(double));
+        double* h_r1 = (double*)calloc(nhess, sizeof(double));
+
+        expect(ev0 != NULL && ev1 != NULL && ev2 != NULL &&
+               libaoint_evaluator_set_erfx(ev1, 0.55, 0.85, 0.30) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev1, 1.15) == LIBAOINT_OK &&
+               libaoint_evaluator_set_erfx(ev2, 0.55, 0.85, 0.30) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev2, 1.10) == LIBAOINT_OK,
+               "configure Phase 16 3c d1/d2 Evaluators");
+
+        if (bk_idx == 0) {
+            expect(libaoint_gpu_contract_3c_mo_deriv1(
+                       NULL, C_occ, nocc, C_vir, nvir, Gamma_gen, g_mo, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_mo_deriv1(
+                       ev0, C_occ, nocc, C_vir, nvir, Gamma_gen, g_mo, gws, 0.0) ==
+                       LIBAOINT_ERR_LOGIC &&
+                   libaoint_gpu_contract_3c_mo_deriv1_aux_range(
+                       ev1, -1, 1, C_occ, nocc, C_vir, nvir, Gamma_gen, g_mo, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_mo_deriv2(
+                       ev1, C_occ, nocc, C_vir, nvir, Gamma_r1, h_rank1_mo, gws, 0.0) ==
+                       LIBAOINT_ERR_LOGIC &&
+                   libaoint_gpu_contract_3c_mo_transform_deriv1(
+                       NULL, C_occ, nocc, C_vir, nvir, B_d1, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range(
+                       ev1, 5u, 2u, C_occ, nocc, C_vir, nvir, B_sub, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG,
+                   "validate error handling in Phase 16 C99 functions");
+        }
+
+        expect(libaoint_gpu_contract_3c_mo_transform_deriv1(
+                   ev1, C_occ, nocc, C_vir, nvir, B_d1, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_transform_deriv1_coord_range(
+                   ev1, 2u, 6u, C_occ, nocc, C_vir, nvir, B_sub, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv1(
+                   ev1, C_occ, nocc, C_vir, nvir, Gamma_gen, g_mo, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv1_aux_range(
+                   ev1, 0, 1, C_occ, nocc, C_vir, nvir, Gamma_gen, g_r0, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv1_aux_range(
+                   ev1, 1, 2, C_occ, nocc, C_vir, nvir,
+                   Gamma_gen + naux_0 * mo_pair, g_r1, gws, 0.0) == LIBAOINT_OK,
+               "run Phase 16 C99 d1 MO transform and d1 MO contraction calls");
+
+        arrays_close(B_sub, B_d1 + 2u * naux * mo_pair, 4u * naux * mo_pair, 1e-13, 1e-12,
+                     "C99 contract_3c_mo_transform_deriv1_coord_range [2,6)");
+
+        for (x = 0; x < ncoords; ++x) {
+            double dot = 0.0;
+            const double* Bx = B_d1 + x * naux * mo_pair;
+            for (idx = 0; idx < naux * mo_pair; ++idx) dot += Gamma_gen[idx] * Bx[idx];
+            g_dual[x] = dot;
+            g_r0[x] += g_r1[x];
+        }
+        arrays_close(g_mo, g_dual, ncoords, 1e-12, 1e-11,
+                     "C99 contract_3c_mo_deriv1 == <Gamma, contract_3c_mo_transform_deriv1>");
+        arrays_close(g_r0, g_mo, ncoords, 1e-13, 1e-12,
+                     "C99 contract_3c_mo_deriv1_aux_range additivity");
+
+        expect(libaoint_gpu_contract_3c_mo_deriv1(
+                   ev1, C_occ, nocc, C_vir, nvir, Gamma_r1, g_rank1_mo, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_deriv1(
+                   ev1, c_vec, D_ao_r1, g_rank1_ao, gws, 0.0, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv2(
+                   ev2, C_occ, nocc, C_vir, nvir, Gamma_r1, h_rank1_mo, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv2_aux_range(
+                   ev2, 0, 1, C_occ, nocc, C_vir, nvir, Gamma_r1, h_r0, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv2_aux_range(
+                   ev2, 1, 2, C_occ, nocc, C_vir, nvir,
+                   Gamma_r1 + naux_0 * mo_pair, h_r1, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_deriv2(
+                   ev2, c_vec, D_ao_r1, h_rank1_ao, gws, 0.0, NULL) == LIBAOINT_OK,
+               "run Phase 16 C99 rank-1 d1/d2 consistency calls");
+
+        for (idx = 0; idx < nhess; ++idx) h_r0[idx] += h_r1[idx];
+        arrays_close(g_rank1_mo, g_rank1_ao, ncoords, 1e-12, 1e-11,
+                     "C99 contract_3c_mo_deriv1 rank-1 matches contract_3c_deriv1");
+        arrays_close(h_rank1_mo, h_rank1_ao, nhess, 1e-12, 1e-11,
+                     "C99 contract_3c_mo_deriv2 rank-1 matches contract_3c_deriv2");
+        arrays_close(h_r0, h_rank1_mo, nhess, 1e-13, 1e-12,
+                     "C99 contract_3c_mo_deriv2_aux_range additivity");
+
+        free(h_r1);
+        free(h_r0);
+        free(h_rank1_ao);
+        free(h_rank1_mo);
+        free(g_rank1_ao);
+        free(g_rank1_mo);
+        free(g_r1);
+        free(g_r0);
+        free(g_dual);
+        free(g_mo);
+        free(B_sub);
+        free(B_d1);
+        libaoint_evaluator_destroy(ev2);
+        libaoint_evaluator_destroy(ev1);
+        libaoint_evaluator_destroy(ev0);
+    }
+
+    /* Non-Coulomb (`LIBAOINT_OP_CGTG`) FallbackPolicy verification */
+    {
+        const double gem_exp[1] = {0.75};
+        const double gem_cf[1] = {1.0};
+        libaoint_evaluator_t* ev1_nc = libaoint_evaluator_create(
+            aux_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XS_XX, 1, 0.0);
+        libaoint_evaluator_t* ev2_nc = libaoint_evaluator_create(
+            aux_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XS_XX, 2, 0.0);
+        double* g_fb = (double*)calloc(ncoords, sizeof(double));
+        double* h_fb = (double*)calloc(nhess, sizeof(double));
+        double* B_fb = (double*)calloc(ncoords * naux * mo_pair, sizeof(double));
+
+        expect(ev1_nc != NULL && ev2_nc != NULL &&
+               libaoint_evaluator_set_geminal(ev1_nc, 1, gem_exp, gem_cf) == LIBAOINT_OK &&
+               libaoint_evaluator_set_geminal(ev2_nc, 1, gem_exp, gem_cf) == LIBAOINT_OK,
+               "create Phase 16 3c cgtg d1/d2 Evaluators");
+        expect(libaoint_gpu_contract_3c_mo_deriv1(
+                   ev1_nc, C_occ, nocc, C_vir, nvir, Gamma_gen, g_fb, gws, 0.0) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED &&
+               libaoint_gpu_contract_3c_mo_deriv2(
+                   ev2_nc, C_occ, nocc, C_vir, nvir, Gamma_gen, h_fb, gws, 0.0) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED &&
+               libaoint_gpu_contract_3c_mo_transform_deriv1(
+                   ev1_nc, C_occ, nocc, C_vir, nvir, B_fb, gws, 0.0) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED,
+               "Phase 16 C99 functions return LIBAOINT_GPU_ERR_UNSUPPORTED on FALLBACK_ERROR");
+        expect(libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_CPU) ==
+                   LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv1(
+                   ev1_nc, C_occ, nocc, C_vir, nvir, Gamma_gen, g_fb, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_deriv2(
+                   ev2_nc, C_occ, nocc, C_vir, nvir, Gamma_gen, h_fb, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_mo_transform_deriv1(
+                   ev1_nc, C_occ, nocc, C_vir, nvir, B_fb, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_ERROR) ==
+                   LIBAOINT_OK,
+               "Phase 16 C99 functions delegate cleanly to CPU on FALLBACK_CPU");
+
+        for (x = 0; x < ncoords; ++x) {
+            double dot = 0.0;
+            for (idx = 0; idx < naux * mo_pair; ++idx) {
+                dot += Gamma_gen[idx] * B_fb[x * naux * mo_pair + idx];
+            }
+            arrays_close(&g_fb[x], &dot, 1u, 1e-13, 1e-12,
+                         "C99 Phase 16 FALLBACK_CPU <Gamma, B^{(x)}> == g_mo[x]");
+        }
+
+        free(B_fb);
+        free(h_fb);
+        free(g_fb);
+        libaoint_evaluator_destroy(ev2_nc);
+        libaoint_evaluator_destroy(ev1_nc);
+    }
+
+    free(D_ao_r1);
+    free(M_ia);
+    free(c_vec);
+    free(Gamma_r1);
+    free(Gamma_gen);
+    free(C_vir);
+    free(C_occ);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -3163,6 +3409,7 @@ int main(void)
         test_phase13_3c_mo_transform_and_ri_exchange(gws, cws, obs_basis, aux_basis);
         test_phase14_cphf_deriv1_matrices(gws, cws, obs_basis);
         test_phase15_df_cphf_deriv1(gws, cws, obs_basis, aux_basis);
+        test_phase16_3c_mo_deriv(gws, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);
