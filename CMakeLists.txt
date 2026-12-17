@@ -399,6 +399,7 @@ if(LIBAOINT_ENABLE_CUDA)
   find_package(CUDAToolkit REQUIRED)
 
   add_library(libaoint_gpu
+    src/gpu/c_api_gpu.cpp
     src/gpu/deriv1.cu
     src/gpu/deriv2.cu
     src/gpu/device_tables.cu

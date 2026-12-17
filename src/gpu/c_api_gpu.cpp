@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// C99-compatible GPU C ABI implementation for `libaoint::gpu` (`libaoint_gpu`).
+//
+// Compiled as a standard host C++20 translation unit (`.cpp`, free of
+// `<cuda_runtime.h>`) with its own thread-local diagnostic buffer so
+// `libaoint_gpu` never depends on hidden internal symbols of `libaoint`
+// under `BUILD_SHARED_LIBS=ON`.
+
+#include "libaoint/gpu/c_api.h"
+
+#include "c_api_internal.hpp"
+#include "libaoint/gpu.hpp"
+
+#include <array>
+#include <cstddef>
+#include <exception>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility push(hidden)
+#endif
+
+struct libaoint_gpu_workspace {
+    libaoint::gpu::Workspace impl;
+    explicit libaoint_gpu_workspace(libaoint::gpu::Workspace&& w) noexcept
+        : impl(std::move(w))
+    {
+    }
+};
+
+struct libaoint_shell_block_norms {
+    libaoint::ShellBlockNorms impl;
+    explicit libaoint_shell_block_norms(libaoint::ShellBlockNorms&& n) noexcept
+        : impl(std::move(n))
+    {
+    }
+};
+
+namespace {
+
+thread_local std::string g_gpu_last_error;
+
+void clear_gpu_last_error() noexcept
+{
+    g_gpu_last_error.clear();
+}
+
+int record_gpu_last_error(int code, const char* msg) noexcept
+{
+    try {
+        g_gpu_last_error =
+            (msg != nullptr && msg[0] != '\0') ? msg : "libaoint_gpu error";
+    } catch (...) {
+        // Keep previous buffer if memory allocation fails while formatting an OOM error.
+    }
+    return code;
+}
+
+const char* gpu_last_error_cstr() noexcept
+{
+    return g_gpu_last_error.c_str();
+}
+
+template <class Fn>
+int gpu_guard(Fn&& fn) noexcept
+{
+    try {
+        clear_gpu_last_error();
+        fn();
+        return LIBAOINT_OK;
+    } catch (const libaoint::gpu::unsupported_operation& e) {
+        return record_gpu_last_error(LIBAOINT_GPU_ERR_UNSUPPORTED, e.what());
+    } catch (const libaoint::lmax_exceeded& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_LMAX, e.what());
+    } catch (const libaoint::bad_params& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_BAD_PARAMS, e.what());
+    } catch (const std::invalid_argument& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_INVALID_ARG, e.what());
+    } catch (const std::out_of_range& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_INVALID_ARG, e.what());
+    } catch (const std::overflow_error& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_OVERFLOW, e.what());
+    } catch (const std::length_error& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_OVERFLOW, e.what());
+    } catch (const std::logic_error& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_LOGIC, e.what());
+    } catch (const std::bad_alloc& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_OOM, e.what());
+    } catch (const std::exception& e) {
+        return record_gpu_last_error(LIBAOINT_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return record_gpu_last_error(LIBAOINT_ERR_RUNTIME, "unknown C++ exception");
+    }
+}
+
+libaoint::gpu::FallbackPolicy parse_gpu_fallback_policy(int policy, const char* caller)
+{
+    if (policy == LIBAOINT_GPU_FALLBACK_ERROR) {
+        return libaoint::gpu::FallbackPolicy::error;
+    }
+    if (policy == LIBAOINT_GPU_FALLBACK_CPU) {
+        return libaoint::gpu::FallbackPolicy::cpu_fallback;
+    }
+    throw std::invalid_argument(
+        std::string(caller) + ": invalid GPU fallback policy code");
+}
+
+const std::array<double, 3>* validate_grid_points_ptr(
+    size_t ngrids,
+    const double* grids_xyz,
+    const char* caller)
+{
+    if (ngrids > 0 && grids_xyz == nullptr) {
+        throw std::invalid_argument(
+            std::string(caller) + ": grids_xyz must not be null when ngrids > 0");
+    }
+    if (ngrids > std::numeric_limits<size_t>::max() / 3u) {
+        throw std::overflow_error(std::string(caller) + ": size overflow");
+    }
+    static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double),
+                  "std::array<double, 3> must be tightly packed");
+    return reinterpret_cast<const std::array<double, 3>*>(grids_xyz);
+}
+
+}  // namespace
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC visibility pop
+#endif
+
+extern "C" {
+
+const char* libaoint_gpu_last_error(void)
+{
+    return gpu_last_error_cstr();
+}
+
+int libaoint_gpu_is_available(void)
+{
+    return libaoint::gpu::is_available() ? 1 : 0;
+}
+
+int libaoint_gpu_device_count(void)
+{
+    return libaoint::gpu::device_count();
+}
+
+libaoint_gpu_workspace_t* libaoint_gpu_workspace_create(
+    int device_id,
+    int fallback_policy)
+{
+    libaoint_gpu_workspace_t* result = nullptr;
+    const int status = gpu_guard([&] {
+        const auto pol = parse_gpu_fallback_policy(
+            fallback_policy, "libaoint_gpu_workspace_create");
+        libaoint::gpu::Workspace ws(device_id, pol);
+        result = new libaoint_gpu_workspace(std::move(ws));
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+libaoint_gpu_workspace_t* libaoint_gpu_workspace_create_with_stream(
+    int device_id,
+    void* cuda_stream,
+    int fallback_policy)
+{
+    libaoint_gpu_workspace_t* result = nullptr;
+    const int status = gpu_guard([&] {
+        const auto pol = parse_gpu_fallback_policy(
+            fallback_policy, "libaoint_gpu_workspace_create_with_stream");
+        libaoint::gpu::Workspace ws =
+            libaoint::gpu::Workspace::from_cuda_stream(device_id, cuda_stream, pol);
+        result = new libaoint_gpu_workspace(std::move(ws));
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_gpu_workspace_destroy(libaoint_gpu_workspace_t* ws)
+{
+    delete ws;
+}
+
+int libaoint_gpu_workspace_device_id(
+    const libaoint_gpu_workspace_t* ws,
+    int* out_device_id)
+{
+    return gpu_guard([&] {
+        if (!ws || !out_device_id) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_device_id: null argument");
+        }
+        *out_device_id = ws->impl.device_id();
+    });
+}
+
+int libaoint_gpu_workspace_cuda_stream(
+    const libaoint_gpu_workspace_t* ws,
+    void** out_cuda_stream)
+{
+    return gpu_guard([&] {
+        if (!ws || !out_cuda_stream) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_cuda_stream: null argument");
+        }
+        *out_cuda_stream = ws->impl.cuda_stream();
+    });
+}
+
+int libaoint_gpu_workspace_set_fallback_policy(
+    libaoint_gpu_workspace_t* ws,
+    int fallback_policy)
+{
+    return gpu_guard([&] {
+        if (!ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_set_fallback_policy: null argument");
+        }
+        const auto pol = parse_gpu_fallback_policy(
+            fallback_policy, "libaoint_gpu_workspace_set_fallback_policy");
+        ws->impl.set_fallback_policy(pol);
+    });
+}
+
+int libaoint_gpu_workspace_fallback_policy(
+    const libaoint_gpu_workspace_t* ws,
+    int* out_fallback_policy)
+{
+    return gpu_guard([&] {
+        if (!ws || !out_fallback_policy) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_fallback_policy: null argument");
+        }
+        *out_fallback_policy = static_cast<int>(ws->impl.fallback_policy());
+    });
+}
+
+int libaoint_gpu_workspace_synchronize(libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_synchronize: null argument");
+        }
+        ws->impl.synchronize();
+    });
+}
+
+int libaoint_gpu_workspace_release(libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_workspace_release: null argument");
+        }
+        ws->impl.release();
+    });
+}
+
+int libaoint_gpu_grid_engine_compute(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_shell_t* s1,
+    const libaoint_shell_t* s2,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !s1 || !s2 || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_grid_engine_compute: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_grid_engine_compute");
+        libaoint::gpu::compute_grid_potential(
+            eng->impl, s1->impl, s2->impl, grid_pts, ngrids, out, ws->impl);
+    });
+}
+
+int libaoint_gpu_grid_engine_compute_basis(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    int i,
+    int j,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_grid_engine_compute_basis: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_grid_engine_compute_basis");
+        libaoint::gpu::compute_grid_potential(
+            eng->impl, basis->impl, i, j, grid_pts, ngrids, out, ws->impl);
+    });
+}
+
+int libaoint_gpu_grid_engine_compute_dual_basis(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* bra_basis,
+    int i,
+    const libaoint_basis_t* ket_basis,
+    int j,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !bra_basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_grid_engine_compute_dual_basis: null argument");
+        }
+        const auto& ket_ctx = ket_basis ? ket_basis->impl : bra_basis->impl;
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_grid_engine_compute_dual_basis");
+        libaoint::gpu::compute_grid_potential(
+            eng->impl, bra_basis->impl, i, ket_ctx, j, grid_pts, ngrids, out, ws->impl);
+    });
+}
+
+int libaoint_gpu_overlap3c_compute_block(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* basis,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_overlap3c_compute_block: null argument");
+        }
+        libaoint::gpu::compute_overlap_3c_block(
+            eng->impl, basis->impl,
+            s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
+            out, ws->impl);
+    });
+}
+
+int libaoint_gpu_overlap3c_compute_block_multi(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* basis1, int s1_begin, int s1_end,
+    const libaoint_basis_t* basis2, int s2_begin, int s2_end,
+    const libaoint_basis_t* basis3, int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis1 || !basis2 || !basis3 || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_overlap3c_compute_block_multi: null argument");
+        }
+        libaoint::gpu::compute_overlap_3c_block(
+            eng->impl,
+            basis1->impl, s1_begin, s1_end,
+            basis2->impl, s2_begin, s2_end,
+            basis3->impl, s3_begin, s3_end,
+            out, ws->impl);
+    });
+}
+
+int libaoint_gpu_evaluator_num_bra_pairs(
+    const libaoint_evaluator_t* ev,
+    size_t* out_num_pairs)
+{
+    return gpu_guard([&] {
+        if (!ev || !out_num_pairs) {
+            throw std::invalid_argument(
+                "libaoint_gpu_evaluator_num_bra_pairs: null argument");
+        }
+        *out_num_pairs = ev->impl.num_bra_pairs();
+    });
+}
+
+int libaoint_gpu_evaluator_compute_matrix(
+    const libaoint_evaluator_t* ev,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_evaluator_compute_matrix: null argument");
+        }
+        libaoint::gpu::compute_matrix(ev->impl, out, ws->impl);
+    });
+}
+
+int libaoint_gpu_evaluator_compute_matrix_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_evaluator_compute_matrix_block: null argument");
+        }
+        libaoint::gpu::compute_matrix_block(
+            ev->impl,
+            bra_sh_begin, bra_sh_end,
+            ket_sh_begin, ket_sh_end,
+            out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_evaluator_compute3c_block(
+    const libaoint_evaluator_t* ev,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_evaluator_compute3c_block: null argument");
+        }
+        libaoint::gpu::compute3c_block(
+            ev->impl,
+            s1_begin, s1_end,
+            s2_begin, s2_end,
+            s3_begin, s3_end,
+            out, ws->impl, cutoff);
+    });
+}
+
+libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create(
+    const libaoint_basis_t* basis,
+    const double* D)
+{
+    libaoint_shell_block_norms_t* result = nullptr;
+    const int status = gpu_guard([&] {
+        if (!basis) {
+            throw std::invalid_argument(
+                "libaoint_gpu_shell_block_norms_create: null basis");
+        }
+        if (basis->impl.nbf() > 0 && D == nullptr) {
+            throw std::invalid_argument(
+                "libaoint_gpu_shell_block_norms_create: D must not be null when nbf > 0");
+        }
+        libaoint::ShellBlockNorms norms =
+            libaoint::compute_shell_block_norms(basis->impl, D);
+        result = new libaoint_shell_block_norms(std::move(norms));
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
+void libaoint_gpu_shell_block_norms_destroy(
+    libaoint_shell_block_norms_t* norms)
+{
+    delete norms;
+}
+
+int libaoint_gpu_contract_fock(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_fock: null argument");
+        }
+        libaoint::gpu::contract_fock(
+            ev->impl, D, J, K, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_fock_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_fock_range: null argument");
+        }
+        libaoint::gpu::contract_fock_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            D, J, K, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv1: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv1(
+            ev->impl, D, grad_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv1_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv1_range: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv1_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            D, grad_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv2: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv2(
+            ev->impl, D, hess_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv2_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv2_range: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv2_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            D, hess_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+}  // extern "C"

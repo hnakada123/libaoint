@@ -1,0 +1,361 @@
+/* SPDX-License-Identifier: Apache-2.0
+ *
+ * Pure ISO C99-compatible C ABI for the optional CUDA GPU backend
+ * (libaoint::gpu / libaoint_gpu).
+ *
+ * Exposes:
+ *   - runtime CUDA availability, device count, and thread-local diagnostics,
+ *   - GPU execution workspace lifecycle, caller-owned CUDA stream binding
+ *     (passed as `void*` so `<cuda_runtime.h>` is never required), and
+ *     CPU fallback policy control,
+ *   - arbitrary-grid 1-electron electrostatic potential (d0..d2),
+ *   - 3-center 1-electron overlap block evaluation (d0..d2),
+ *   - whole-matrix and shell-slice block Evaluator drivers (all 11 1-electron
+ *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF),
+ *   - reusable density-matrix ShellBlockNorms and 4-center 2-electron direct
+ *     contraction drivers (J/K Fock d0, nuclear gradient d1, nuclear Hessian d2,
+ *     plus range-partitioned multi-GPU / multi-stream entry points).
+ *
+ * Error handling:
+ *   All functions catch C++ exceptions internally and never unwind across C.
+ *   Functions returning `int` (except `libaoint_gpu_is_available` and
+ *   `libaoint_gpu_device_count`) yield a `libaoint_status_t` code (`0` = OK)
+ *   or `LIBAOINT_GPU_ERR_UNSUPPORTED` (`8`) when `LIBAOINT_GPU_FALLBACK_ERROR`
+ *   is active and an operation has no native GPU kernel.  Constructor functions
+ *   return NULL on error.  Thread-local error diagnostics for `libaoint_gpu`
+ *   calls are retrievable via `libaoint_gpu_last_error()`.
+ */
+
+#ifndef LIBAOINT_GPU_C_API_H
+#define LIBAOINT_GPU_C_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "libaoint/c_api.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Extended GPU status code (0..7 are defined by libaoint_status_t in c_api.h) */
+typedef enum libaoint_gpu_status {
+    LIBAOINT_GPU_ERR_UNSUPPORTED = 8
+} libaoint_gpu_status_t;
+
+/* Behaviour when a GPU entry point receives an operator or configuration
+ * without a native GPU kernel (values match libaoint::gpu::FallbackPolicy).
+ */
+typedef enum libaoint_gpu_fallback_policy {
+    LIBAOINT_GPU_FALLBACK_ERROR = 0,
+    LIBAOINT_GPU_FALLBACK_CPU = 1
+} libaoint_gpu_fallback_policy_t;
+
+/* Opaque GPU handle types */
+typedef struct libaoint_gpu_workspace libaoint_gpu_workspace_t;
+typedef struct libaoint_shell_block_norms libaoint_shell_block_norms_t;
+
+/* -------------------------------------------------------------------------
+ * Runtime capability queries and thread-local error reporting
+ * ------------------------------------------------------------------------- */
+
+/* Thread-local diagnostic string for the most recent failed `libaoint_gpu_*`
+ * call ("" if the most recent guarded GPU call succeeded).
+ */
+const char* libaoint_gpu_last_error(void);
+
+/* Returns 1 if at least one usable CUDA GPU device is available, 0 otherwise. */
+int libaoint_gpu_is_available(void);
+
+/* Returns the number of visible CUDA GPU devices (0 if none). */
+int libaoint_gpu_device_count(void);
+
+/* -------------------------------------------------------------------------
+ * GPU execution workspace lifecycle, stream binding, and fallback policy
+ * ------------------------------------------------------------------------- */
+
+/* Create a per-thread / per-stream GPU workspace on `device_id` (>= 0) with
+ * `fallback_policy` in {LIBAOINT_GPU_FALLBACK_ERROR, LIBAOINT_GPU_FALLBACK_CPU}.
+ * Not thread-safe for concurrent calls sharing the same workspace handle;
+ * create one workspace per host worker thread or CUDA stream.
+ * Returns NULL on error (see `libaoint_gpu_last_error()`).
+ */
+libaoint_gpu_workspace_t* libaoint_gpu_workspace_create(
+    int device_id,
+    int fallback_policy);
+
+/* Create a GPU workspace bound to a caller-owned `cudaStream_t` passed as
+ * `void* cuda_stream` (NULL binds the default stream on `device_id`).
+ * The caller retains ownership of `cuda_stream`, which must belong to
+ * `device_id` and outlive the returned workspace.
+ * Returns NULL on error (see `libaoint_gpu_last_error()`).
+ */
+libaoint_gpu_workspace_t* libaoint_gpu_workspace_create_with_stream(
+    int device_id,
+    void* cuda_stream,
+    int fallback_policy);
+
+void libaoint_gpu_workspace_destroy(libaoint_gpu_workspace_t* ws);
+
+int libaoint_gpu_workspace_device_id(
+    const libaoint_gpu_workspace_t* ws,
+    int* out_device_id);
+
+int libaoint_gpu_workspace_cuda_stream(
+    const libaoint_gpu_workspace_t* ws,
+    void** out_cuda_stream);
+
+int libaoint_gpu_workspace_set_fallback_policy(
+    libaoint_gpu_workspace_t* ws,
+    int fallback_policy);
+
+int libaoint_gpu_workspace_fallback_policy(
+    const libaoint_gpu_workspace_t* ws,
+    int* out_fallback_policy);
+
+/* Block the calling host thread until all work queued on `ws`'s CUDA stream
+ * has completed.
+ */
+int libaoint_gpu_workspace_synchronize(libaoint_gpu_workspace_t* ws);
+
+/* Synchronize `ws`'s stream and free all dynamically allocated device scratch
+ * buffers and cached basis data held by `ws`.
+ */
+int libaoint_gpu_workspace_release(libaoint_gpu_workspace_t* ws);
+
+/* -------------------------------------------------------------------------
+ * Arbitrary-grid 1-electron electrostatic potential (int1e_grids, d0..d2)
+ * ------------------------------------------------------------------------- */
+
+/* Evaluate <s1| v(|r - R_g|) |s2> (and optional 1st or 2nd derivatives
+ * configured on `eng`) on the GPU for `ngrids` points (`grids_xyz` holds
+ * `3 * ngrids` doubles) into caller-allocated host `out` of size
+ * `nderiv_sets * ngrids * size(s1) * size(s2)` in row-major order
+ * `out[(d * ngrids + g) * (n1 * n2) + ia * n2 + ib]`.
+ */
+int libaoint_gpu_grid_engine_compute(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_shell_t* s1,
+    const libaoint_shell_t* s2,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Index-based overload evaluating shells `(i, j)` of `basis`. */
+int libaoint_gpu_grid_engine_compute_basis(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    int i,
+    int j,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Dual-basis index-based overload evaluating shell `i` of `bra_basis` and
+ * shell `j` of `ket_basis` (`ket_basis` may be NULL to alias `bra_basis`).
+ */
+int libaoint_gpu_grid_engine_compute_dual_basis(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* bra_basis,
+    int i,
+    const libaoint_basis_t* ket_basis,
+    int j,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* -------------------------------------------------------------------------
+ * 3-center 1-electron overlap block evaluation (int3c1e, d0..d2)
+ * ------------------------------------------------------------------------- */
+
+/* Evaluate <s1 s2 s3> (and optional 1st or 2nd derivatives configured on `eng`)
+ * over shell slices `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)`
+ * of a single `basis` into row-major host buffer `out` of shape
+ * `[nderiv_sets, n1, n2, n3]`.
+ */
+int libaoint_gpu_overlap3c_compute_block(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* basis,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Three-basis overload where the three shell slices index into
+ * `(basis1, basis2, basis3)` respectively.
+ */
+int libaoint_gpu_overlap3c_compute_block_multi(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* basis1, int s1_begin, int s1_end,
+    const libaoint_basis_t* basis2, int s2_begin, int s2_end,
+    const libaoint_basis_t* basis3, int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* -------------------------------------------------------------------------
+ * Whole-matrix and shell-slice block Evaluator drivers (1e x_x & 2c/3c DF)
+ * ------------------------------------------------------------------------- */
+
+/* Query the number of symmetry-unique triangular bra shell pairs `N*(N+1)/2`
+ * (`N = nshells(bra_basis)`), defining `[0, *out_num_pairs)` for
+ * `libaoint_gpu_contract_*_range`.
+ */
+int libaoint_gpu_evaluator_num_bra_pairs(
+    const libaoint_evaluator_t* ev,
+    size_t* out_num_pairs);
+
+/* Evaluate the full `[nshellsets, bra_nbf, ket_nbf]` row-major matrix of `ev`
+ * (`deriv_order == 0`, `braket` in {LIBAOINT_BRAKET_X_X, LIBAOINT_BRAKET_XS_XS})
+ * into host buffer `out`.
+ */
+int libaoint_gpu_evaluator_compute_matrix(
+    const libaoint_evaluator_t* ev,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Evaluate the shell-slice sub-block
+ * `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)` of `ev`
+ * (`deriv_order == 0`, `braket` in {LIBAOINT_BRAKET_X_X, LIBAOINT_BRAKET_XS_XS})
+ * into row-major host buffer `out` (`[nshellsets, nbf_sub_bra, nbf_sub_ket]`),
+ * zero-filling any 2-center DF pairs rejected by `cutoff` (pass `cutoff < 0`
+ * to use `ev`'s configured precision).
+ */
+int libaoint_gpu_evaluator_compute_matrix_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Evaluate the 3-center DF shell-slice block
+ * `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)` of `ev`
+ * (`braket` in {LIBAOINT_BRAKET_XS_XX, LIBAOINT_BRAKET_XX_XS}, `deriv_order`
+ * in {0, 1, 2}) into row-major host buffer `out` (`[nshellsets, n1, n2, n3]`),
+ * zero-filling any triplets rejected by `cutoff` (pass `cutoff < 0` to use
+ * `ev`'s configured precision).
+ */
+int libaoint_gpu_evaluator_compute3c_block(
+    const libaoint_evaluator_t* ev,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* -------------------------------------------------------------------------
+ * Reusable density-matrix ShellBlockNorms and 4-center 2-body contractions
+ * ------------------------------------------------------------------------- */
+
+/* Precompute shell-pair block norms of an `nbf x nbf` row-major host density
+ * matrix `D` on `basis` for density-weighted Schwarz screening.  Optional:
+ * pass NULL for `dnorms` in `libaoint_gpu_contract_*` to compute automatically,
+ * or precompute once and share across multi-GPU / multi-stream `*_range` calls.
+ */
+libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create(
+    const libaoint_basis_t* basis,
+    const double* D);
+
+void libaoint_gpu_shell_block_norms_destroy(
+    libaoint_shell_block_norms_t* norms);
+
+/* Contract 4-center 2-body integrals (`braket == LIBAOINT_BRAKET_XX_XX`,
+ * `deriv_order == 0`, matching bra and ket basis) on the GPU with `nbf x nbf`
+ * row-major host density matrix `D` into host Coulomb matrix `J` and/or
+ * Exchange matrix `K` (either `J` or `K` may be NULL if not requested; both
+ * non-NULL outputs are zero-initialized by this call).  Pass `cutoff < 0` to
+ * use `ev`'s precision and `dnorms == NULL` to compute density norms internally.
+ */
+int libaoint_gpu_contract_fock(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Range-partitioned GPU Fock build over canonical bra shell-pair indices
+ * `[bra_pair_begin, bra_pair_end)` (`0 <= bra_pair_begin <= bra_pair_end <= num_bra_pairs`).
+ */
+int libaoint_gpu_contract_fock_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Contract 1st nuclear derivatives of 4-center 2-body integrals
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`) on the GPU with
+ * `nbf x nbf` row-major host density matrix `D` into host `grad_out`
+ * (`3 * natoms` elements, zero-initialized by this call).
+ */
+int libaoint_gpu_contract_2body_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Range-partitioned GPU 1st-derivative contraction over canonical bra
+ * shell-pair indices `[bra_pair_begin, bra_pair_end)`.
+ */
+int libaoint_gpu_contract_2body_deriv1_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Contract 2nd nuclear derivatives of 4-center 2-body integrals
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 2`) on the GPU with
+ * `nbf x nbf` row-major host density matrix `D` into symmetric row-major host
+ * `hess_out` (`(3 * natoms) x (3 * natoms)` elements, zero-initialized by this call).
+ */
+int libaoint_gpu_contract_2body_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Range-partitioned GPU 2nd-derivative contraction over canonical bra
+ * shell-pair indices `[bra_pair_begin, bra_pair_end)`.
+ */
+int libaoint_gpu_contract_2body_deriv2_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* LIBAOINT_GPU_C_API_H */

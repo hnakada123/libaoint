@@ -27,6 +27,7 @@
 #include <libaoint/gpu/overlap_3c.h>
 #include <libaoint/gpu/evaluator.h>
 #include <libaoint/gpu/contraction.h>
+#include <libaoint/gpu/c_api.h>
 #include <libaoint/gpu.hpp>
 #include <libaoint.hpp>
 
@@ -297,6 +298,31 @@ void test_per_call_enforce_unit_norm()
     Ovlp3cSingleFn fn_ovlp3c_single = &libaoint::gpu::compute_overlap_3c_block;
     expect(fn_ovlp3c_multi != nullptr && fn_ovlp3c_single != nullptr,
            "gpu::compute_overlap_3c_block overload signatures");
+
+    static_assert(
+        static_cast<int>(LIBAOINT_GPU_FALLBACK_ERROR) ==
+            static_cast<int>(libaoint::gpu::FallbackPolicy::error) &&
+        static_cast<int>(LIBAOINT_GPU_FALLBACK_CPU) ==
+            static_cast<int>(libaoint::gpu::FallbackPolicy::cpu_fallback) &&
+        static_cast<int>(LIBAOINT_GPU_ERR_UNSUPPORTED) == 8,
+        "GPU C ABI enum values match libaoint::gpu::FallbackPolicy");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_overlap3c_compute_block_multi),
+            int (*)(const libaoint_overlap3c_engine_t*,
+                    const libaoint_basis_t*, int, int,
+                    const libaoint_basis_t*, int, int,
+                    const libaoint_basis_t*, int, int,
+                    double*, libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_overlap3c_compute_block_multi C ABI signature");
 }
 
 }  // namespace
