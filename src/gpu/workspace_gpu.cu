@@ -113,21 +113,28 @@ void DeviceBasisCache::prepare(
     double rsh_erf,
     double rsh_omega,
     cudaStream_t stream,
-    bool want_deriv1_schwarz)
+    int required_schwarz_deriv_order)
 {
     const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
     const double eff_prec = (precision > 0.0 && std::isfinite(precision)) ? precision : 0.0;
     const bool definite_rsh = rsh_is_definite_sign(rsh_full, rsh_erf, rsh_omega);
+    const bool want_d1 = (required_schwarz_deriv_order >= 1);
+    const bool want_d2 = (required_schwarz_deriv_order >= 2);
     const bool can_auto_sb =
         (ext_sb == nullptr) && want_auto_schwarz && definite_rsh;
     const bool can_auto_d1 =
-        want_deriv1_schwarz && want_auto_schwarz && definite_rsh &&
+        want_d1 && want_auto_schwarz && definite_rsh &&
         (basis.max_l() <= max_am(1)) &&
         (ext_sb == nullptr || !ext_sb->has_deriv1());
+    const bool can_auto_d2 =
+        want_d2 && want_auto_schwarz && definite_rsh &&
+        (basis.max_l() <= max_am(2)) &&
+        (ext_sb == nullptr || !ext_sb->has_deriv2());
     const bool use_schwarz = (ext_sb != nullptr) || can_auto_sb;
     const bool expect_d1 =
-        want_deriv1_schwarz &&
-        ((ext_sb != nullptr && ext_sb->has_deriv1()) || can_auto_d1);
+        want_d1 && ((ext_sb != nullptr && ext_sb->has_deriv1()) || can_auto_d1);
+    const bool expect_d2 =
+        want_d2 && ((ext_sb != nullptr && ext_sb->has_deriv2()) || can_auto_d2);
 
     if (!cached_basis.empty() &&
         cached_basis.same_shells(basis) &&
@@ -137,8 +144,12 @@ void DeviceBasisCache::prepare(
         cached_gaussian_shg == gaussian_shg &&
         cached_has_schwarz == use_schwarz &&
         (!expect_d1 || cached_has_deriv1_schwarz) &&
+        (!expect_d2 || cached_has_deriv2_schwarz) &&
         cached_ext_sb == ext_sb &&
-        (!use_schwarz || (ext_sb != nullptr && (!expect_d1 || ext_sb->has_deriv1())) ||
+        (!use_schwarz ||
+         (ext_sb != nullptr &&
+          (!expect_d1 || ext_sb->has_deriv1()) &&
+          (!expect_d2 || ext_sb->has_deriv2())) ||
          (cached_rsh_full == rsh_full &&
           cached_rsh_erf == rsh_erf &&
           cached_rsh_omega == rsh_omega))) {
@@ -151,9 +162,17 @@ void DeviceBasisCache::prepare(
     const SchwarzBounds* sb_d1 =
         (ext_sb != nullptr && ext_sb->has_deriv1()) ? ext_sb : nullptr;
     double d1_scale = 1.0;
+    const SchwarzBounds* sb_d2 =
+        (ext_sb != nullptr && ext_sb->has_deriv2()) ? ext_sb : nullptr;
+    double d2_scale = 1.0;
 
-    if (can_auto_sb || can_auto_d1) {
-        const int auto_order = (want_deriv1_schwarz && basis.max_l() <= max_am(1)) ? 1 : 0;
+    if (can_auto_sb || can_auto_d1 || can_auto_d2) {
+        int auto_order = 0;
+        if (want_d2 && basis.max_l() <= max_am(2)) {
+            auto_order = 2;
+        } else if (want_d1 && basis.max_l() <= max_am(1)) {
+            auto_order = 1;
+        }
         double auto_scale = 1.0;
         auto_sb = build_auto_rsh_schwarz_bounds(
             basis, rsh_full, rsh_erf, rsh_omega, auto_order,
@@ -165,6 +184,10 @@ void DeviceBasisCache::prepare(
         if (sb_d1 == nullptr && auto_sb->has_deriv1()) {
             sb_d1 = auto_sb.get();
             d1_scale = auto_scale;
+        }
+        if (sb_d2 == nullptr && auto_sb->has_deriv2()) {
+            sb_d2 = auto_sb.get();
+            d2_scale = auto_scale;
         }
     }
 
@@ -276,8 +299,20 @@ void DeviceBasisCache::prepare(
                 d1norm = m1 * d1_scale;
             }
 
+            double d2norm = std::numeric_limits<double>::infinity();
+            if (sb_d2 != nullptr) {
+                double m2 = 0.0;
+                for (int p = 0; p < 6; ++p) {
+                    for (int q = p; q < 6; ++q) {
+                        m2 = std::max(m2, sb_d2->deriv2_pair_norm(i, j, p, q));
+                    }
+                }
+                d2norm = m2 * d2_scale;
+            }
+
             if (sb_d0 != nullptr && !(snorm > 0.0) &&
-                (sb_d1 == nullptr || !(d1norm > 0.0))) {
+                (sb_d1 == nullptr || !(d1norm > 0.0)) &&
+                (sb_d2 == nullptr || !(d2norm > 0.0))) {
                 continue;
             }
 
@@ -292,6 +327,7 @@ void DeviceBasisCache::prepare(
             entry.ab[2] = dz;
             entry.schwarz_norm = snorm;
             entry.max_d1_norm = d1norm;
+            entry.max_d2_norm = d2norm;
 
             buckets[static_cast<std::size_t>(li * (kGpuMaxL + 1) + lj)].push_back(entry);
         }
@@ -301,6 +337,7 @@ void DeviceBasisCache::prepare(
     host_tri_to_pair_idx.assign(npair_tri, -1);
     host_bucket_max_norm.assign(kNumAmBuckets, 0.0);
     host_bucket_max_d1_norm.assign(kNumAmBuckets, 0.0);
+    host_bucket_max_d2_norm.assign(kNumAmBuckets, 0.0);
 
     for (int b = 0; b < kNumAmBuckets; ++b) {
         auto& vec = buckets[static_cast<std::size_t>(b)];
@@ -317,14 +354,17 @@ void DeviceBasisCache::prepare(
         if (!vec.empty()) {
             double max_s0 = 0.0;
             double max_s1 = 0.0;
+            double max_s2 = 0.0;
             for (std::size_t idx = 0; idx < vec.size(); ++idx) {
                 const auto& e = vec[idx];
                 max_s0 = std::max(max_s0, e.schwarz_norm);
                 max_s1 = std::max(max_s1, e.max_d1_norm);
+                max_s2 = std::max(max_s2, e.max_d2_norm);
                 host_tri_to_pair_idx[e.tri_idx] = off + static_cast<int>(idx);
             }
             host_bucket_max_norm[static_cast<std::size_t>(b)] = max_s0;
             host_bucket_max_d1_norm[static_cast<std::size_t>(b)] = max_s1;
+            host_bucket_max_d2_norm[static_cast<std::size_t>(b)] = max_s2;
             host_shell_pairs.insert(host_shell_pairs.end(), vec.begin(), vec.end());
         }
     }
@@ -339,6 +379,7 @@ void DeviceBasisCache::prepare(
     cached_gaussian_shg = gaussian_shg;
     cached_has_schwarz = use_schwarz;
     cached_has_deriv1_schwarz = (sb_d1 != nullptr);
+    cached_has_deriv2_schwarz = (sb_d2 != nullptr);
     cached_ext_sb = ext_sb;
     cached_rsh_full = rsh_full;
     cached_rsh_erf = rsh_erf;
@@ -451,6 +492,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_J(dev_id),
       d_K(dev_id),
       d_grad(dev_id),
+      d_hess(dev_id),
       d_pair_max(dev_id),
       d_row_max(dev_id),
       d_fock_bra_bound(dev_id),
@@ -534,6 +576,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_J.release();
     d_K.release();
     d_grad.release();
+    d_hess.release();
     d_pair_max.release();
     d_row_max.release();
     d_fock_bra_bound.release();

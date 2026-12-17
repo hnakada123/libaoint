@@ -32,6 +32,7 @@ struct DeviceBasisCache {
     bool cached_gaussian_shg = false;
     bool cached_has_schwarz = false;
     bool cached_has_deriv1_schwarz = false;
+    bool cached_has_deriv2_schwarz = false;
     const SchwarzBounds* cached_ext_sb = nullptr;
     double cached_rsh_full = 0.0;
     double cached_rsh_erf = 0.0;
@@ -45,6 +46,7 @@ struct DeviceBasisCache {
     std::array<int, kNumAmBuckets> bucket_counts{};
     std::vector<double> host_bucket_max_norm;     // [kNumAmBuckets]
     std::vector<double> host_bucket_max_d1_norm;  // [kNumAmBuckets]
+    std::vector<double> host_bucket_max_d2_norm;  // [kNumAmBuckets]
     std::vector<int> host_tri_to_pair_idx;        // [nshells*(nshells+1)/2] -> flat index or -1
     std::vector<GpuShellPairEntry> host_shell_pairs;
 
@@ -65,6 +67,7 @@ struct DeviceBasisCache {
         cached_precision = -1.0;
         cached_has_schwarz = false;
         cached_has_deriv1_schwarz = false;
+        cached_has_deriv2_schwarz = false;
         cached_ext_sb = nullptr;
         nshells = 0;
         nbf = 0;
@@ -73,6 +76,7 @@ struct DeviceBasisCache {
         bucket_counts.fill(0);
         host_bucket_max_norm.clear();
         host_bucket_max_d1_norm.clear();
+        host_bucket_max_d2_norm.clear();
         host_tri_to_pair_idx.clear();
         host_shell_pairs.clear();
         d_shells.release();
@@ -91,7 +95,7 @@ struct DeviceBasisCache {
         double rsh_erf,
         double rsh_omega,
         cudaStream_t stream,
-        bool want_deriv1_schwarz = false);
+        int required_schwarz_deriv_order = 0);
 };
 
 struct DeviceAuxBasisCache {
@@ -161,11 +165,12 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_grid_cart;
     detail::DeviceBuffer<double> d_grid_out;
 
-    // Reusable scratch buffers for `contract_fock` and `contract_2body_deriv1`
+    // Reusable scratch buffers for `contract_fock` and `contract_2body_deriv{1,2}`
     detail::DeviceBuffer<double> d_D;
     detail::DeviceBuffer<double> d_J;
     detail::DeviceBuffer<double> d_K;
     detail::DeviceBuffer<double> d_grad;
+    detail::DeviceBuffer<double> d_hess;
     detail::DeviceBuffer<double> d_pair_max;
     detail::DeviceBuffer<double> d_row_max;
     detail::DeviceBuffer<double> d_fock_bra_bound;

@@ -676,6 +676,161 @@ void test_contract_2body_deriv1_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_contract_2body_deriv2_gpu()
+{
+    using namespace libaoint;
+
+    std::mt19937 rng(20261218);
+    std::uniform_real_distribution<double> ud(-0.4, 0.4);
+    gpu::Workspace gpu_ws(0);
+    Workspace cpu_ws;
+    libaoint_test::Stats st;
+
+    // 1. Multi-atom basis (`s..g` shells, `l = 0..4`, coincident same-atom shells -> 1..4-atom quartets)
+    std::vector<Shell> shells;
+    shells.push_back(Shell{{1.7, 0.5}, {{0, false, {0.6, 0.5}}}, {0.0, 0.0, 0.0}});
+    shells.push_back(Shell{{0.95, 0.3}, {{1, false, {0.7, 0.4}}}, {0.0, 0.0, 0.0}});
+    shells.push_back(Shell{{0.85}, {{2, true, {1.0}}}, {1.15, -0.35, 0.25}});
+    shells.push_back(Shell{{0.70}, {{3, false, {1.0}}}, {-0.55, 1.10, -0.45}});
+    shells.push_back(Shell{{0.60}, {{4, true, {1.0}}}, {0.35, 0.75, 1.30}});
+    const std::vector<int> atoms{0, 0, 1, 2, 3};
+    const BasisContext ctx(shells, atoms);
+    const std::size_t nbf = ctx.nbf();
+    const int natoms = ctx.natoms();
+    const std::size_t ncoord = 3u * static_cast<std::size_t>(natoms);
+
+    std::vector<double> D_sym(nbf * nbf, 0.0);
+    std::vector<double> D_gen(nbf * nbf, 0.0);
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = 0; q < nbf; ++q) {
+            D_gen[p * nbf + q] = ud(rng);
+        }
+    }
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = p; q < nbf; ++q) {
+            const double v = 0.5 * (D_gen[p * nbf + q] + D_gen[q * nbf + p]);
+            D_sym[p * nbf + q] = v;
+            D_sym[q * nbf + p] = v;
+        }
+    }
+
+    for (int op_case = 0; op_case < 3; ++op_case) {
+        Evaluator ev = [&]() {
+            if (op_case == 0) return Evaluator(ctx, Operator::coulomb, 2, 0.0);
+            if (op_case == 1) return Evaluator(ctx, Operator::erf_coulomb, 2, 1e-13, 0.5);
+            return Evaluator(ctx, Operator::erfx_coulomb, 2, 0.0,
+                             std::array<double, 3>{{0.45, 0.80, -0.25}});
+        }();
+
+        if (op_case == 1) {
+            ev.set(CartesianShellNormalization::uniform);
+            ev.set(SHGShellOrdering_Gaussian);
+            ev.prescale_by(0.85);
+            SchwarzBounds sb2(ctx, Operator::erf_coulomb, 2, 0.5,
+                              CartesianShellNormalization::uniform,
+                              SHGShellOrdering_Gaussian);
+            ev.set_schwarz_bounds(&sb2);
+        }
+
+        const std::array<std::pair<double, double>, 3> jk_scales{{
+            {1.0, 0.0},
+            {0.0, 1.0},
+            {1.0, 0.45},
+        }};
+        for (const auto& [js, ks] : jk_scales) {
+            for (int sym_case = 0; sym_case < 2; ++sym_case) {
+                const double* D = (sym_case == 0) ? D_sym.data() : D_gen.data();
+                const double cut = (op_case == 1) ? 1e-11 : 0.0;
+
+                std::vector<double> h_ref(ncoord * ncoord, -1.0);
+                std::vector<double> h_got(ncoord * ncoord, -2.0);
+                contract_2body_deriv2(ev, D, h_ref.data(), cpu_ws, js, ks, cut);
+                gpu::contract_2body_deriv2(ev, D, h_got.data(), gpu_ws, js, ks, cut);
+
+                for (std::size_t r = 0; r < ncoord; ++r) {
+                    for (std::size_t c = 0; c < ncoord; ++c) {
+                        st.check(h_got[r * ncoord + c], h_ref[r * ncoord + c],
+                                 1e-10, 1e-10, "contract_2body_deriv2");
+                        st.check(h_got[r * ncoord + c], h_got[c * ncoord + r],
+                                 1e-13, 1e-13, "deriv2 Hessian symmetry");
+                    }
+                    if (cut == 0.0) {
+                        double row_sum[3]{0.0, 0.0, 0.0};
+                        for (int b = 0; b < natoms; ++b) {
+                            for (int ax = 0; ax < 3; ++ax) {
+                                row_sum[ax] +=
+                                    h_got[r * ncoord + static_cast<std::size_t>(3 * b + ax)];
+                            }
+                        }
+                        for (int ax = 0; ax < 3; ++ax) {
+                            st.check(row_sum[ax], 0.0, 1e-11, 1e-11,
+                                     "deriv2 translational invariance");
+                        }
+                    }
+                }
+            }
+        }
+
+        // Range-partitioned sum check (`contract_2body_deriv2_range`)
+        if (op_case == 0) {
+            const std::size_t np = ev.num_bra_pairs();
+            const std::size_t c1 = np / 3u;
+            const std::size_t c2 = (2u * np) / 3u;
+            std::vector<double> h_full(ncoord * ncoord, 0.0);
+            std::vector<double> h_p0(ncoord * ncoord, 0.0);
+            std::vector<double> h_p1(ncoord * ncoord, 0.0);
+            std::vector<double> h_p2(ncoord * ncoord, 0.0);
+            gpu::contract_2body_deriv2(ev, D_gen.data(), h_full.data(), gpu_ws, 1.0, 0.4, 1e-11);
+            gpu::contract_2body_deriv2_range(
+                ev, 0u, c1, D_gen.data(), h_p0.data(), gpu_ws, 1.0, 0.4, 1e-11);
+            gpu::contract_2body_deriv2_range(
+                ev, c1, c2, D_gen.data(), h_p1.data(), gpu_ws, 1.0, 0.4, 1e-11);
+            gpu::contract_2body_deriv2_range(
+                ev, c2, np, D_gen.data(), h_p2.data(), gpu_ws, 1.0, 0.4, 1e-11);
+            for (std::size_t idx = 0; idx < ncoord * ncoord; ++idx) {
+                st.check(h_p0[idx] + h_p1[idx] + h_p2[idx], h_full[idx],
+                         1e-10, 1e-10, "deriv2 range sum");
+            }
+        }
+    }
+
+    // 2. High-L `(gg|gg)` + floating center (`atom = -1`) + FallbackPolicy test
+    {
+        const std::vector<Shell> g_shells{
+            Shell{{0.72}, {{4, true, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{0.58}, {{4, true, {1.0}}}, {0.5, -0.4, 0.7}},
+            Shell{{0.90}, {{1, false, {1.0}}}, {-0.6, 0.5, -0.3}},
+        };
+        const std::vector<int> g_atoms{0, 1, -1};
+        const BasisContext g_ctx(g_shells, g_atoms);
+        const std::size_t g_nbf = g_ctx.nbf();
+        std::vector<double> g_D(g_nbf * g_nbf);
+        for (std::size_t p = 0; p < g_nbf; ++p) {
+            for (std::size_t q = 0; q < g_nbf; ++q) {
+                g_D[p * g_nbf + q] = ud(rng);
+            }
+        }
+        Evaluator g_ev(g_ctx, Operator::coulomb, 2, 0.0);
+        std::vector<double> h_ref(36, 0.0), h_got(36, 0.0);
+        contract_2body_deriv2(g_ev, g_D.data(), h_ref.data(), cpu_ws, 1.0, 0.35, 0.0);
+        gpu::contract_2body_deriv2(g_ev, g_D.data(), h_got.data(), gpu_ws, 1.0, 0.35, 0.0);
+        for (std::size_t idx = 0; idx < 36; ++idx) {
+            st.check(h_got[idx], h_ref[idx], 1e-10, 1e-10, "deriv2 high-L (g) + floating center");
+        }
+
+        Evaluator yuk_ev(g_ctx, Operator::yukawa, 2, 0.0, 0.5);
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_2body_deriv2(yuk_ev, g_D.data(), h_got.data(), gpu_ws); },
+            "deriv2 FallbackPolicy::error throws unsupported_operation on Operator::yukawa");
+        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_2body_deriv2(yuk_ev, g_D.data(), h_got.data(), gpu_ws);
+        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::error);
+    }
+
+    st.report("GPU contract_2body_deriv2 (s..g shells, RSH, sym/gen, floating)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -693,6 +848,7 @@ int main()
     test_fock_contraction_gpu();
     test_df_2c_and_3c_gpu();
     test_contract_2body_deriv1_gpu();
+    test_contract_2body_deriv2_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

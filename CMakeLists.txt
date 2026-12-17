@@ -400,6 +400,7 @@ if(LIBAOINT_ENABLE_CUDA)
 
   add_library(libaoint_gpu
     src/gpu/deriv1.cu
+    src/gpu/deriv2.cu
     src/gpu/device_tables.cu
     src/gpu/df.cu
     src/gpu/fock.cu

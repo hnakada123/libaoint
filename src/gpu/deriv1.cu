@@ -732,7 +732,7 @@ void contract_2body_deriv1_range(
         ext_sb, want_auto_schwarz,
         rsh_full, rsh_erf, rsh_omega,
         stream,
-        /*want_deriv1_schwarz=*/(eff_cutoff > 0.0));
+        /*required_schwarz_deriv_order=*/((eff_cutoff > 0.0) ? 1 : 0));
 
     ws_impl.d_D.upload(D, mat_elems, stream);
     ws_impl.d_pair_max.upload(dn.pair_l1.data(), dn.pair_l1.size(), stream);

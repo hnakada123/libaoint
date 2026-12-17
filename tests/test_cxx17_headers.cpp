@@ -234,6 +234,20 @@ void test_per_call_enforce_unit_norm()
                      const double*, double*, libaoint::gpu::Workspace&,
                      double, double, double, const libaoint::ShellBlockNorms*)>::value,
         "gpu::contract_2body_deriv1_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv2),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv2 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv2_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, double*, libaoint::gpu::Workspace&,
+                     double, double, double, const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv2_range signature");
 }
 
 }  // namespace

@@ -45,6 +45,7 @@ struct GpuShellPairEntry {
     double ab[3]{};               // A - B
     double schwarz_norm = 0.0;    // sqrt(E_{ij})
     double max_d1_norm = 0.0;     // max_{slot,ax} sqrt(D_{ij}) when d1 bounds available
+    double max_d2_norm = 0.0;     // max_{0<=p<=q<6} sqrt(H_{ij,pq}) when d2 bounds available
 };
 
 struct GpuAuxShellEntry {

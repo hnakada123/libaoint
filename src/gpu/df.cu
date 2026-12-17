@@ -1257,7 +1257,7 @@ void compute3c_block(
         sb, /*want_auto_schwarz=*/false,
         rsh_full, rsh_erf, rsh_omega,
         stream,
-        /*want_deriv1_schwarz=*/(deriv == 1 && sb != nullptr && sb->has_deriv1()));
+        /*required_schwarz_deriv_order=*/((deriv == 1 && sb != nullptr && sb->has_deriv1()) ? 1 : 0));
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
     const ScreeningMethod scr_method = ev.screening_method();
