@@ -441,6 +441,114 @@ void test_per_call_enforce_unit_norm()
                     libaoint_gpu_workspace_t*, double,
                     const libaoint_shell_block_norms_t*)>::value,
         "libaoint_gpu_contract_3c_deriv2 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_batch_shell_block_norms),
+            libaoint::ShellBlockNorms (*)(
+                const libaoint::BasisContext&, std::size_t, const double*)>::value,
+        "gpu::compute_batch_shell_block_norms signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_batch),
+            void (*)(const libaoint::Evaluator&, std::size_t, const double*, double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_batch signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_batch_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t, std::size_t,
+                     const double*, double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_batch_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv1_uhf),
+            void (*)(const libaoint::Evaluator&, const double*, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv1_uhf signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv1_uhf_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv1_uhf_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv2_uhf),
+            void (*)(const libaoint::Evaluator&, const double*, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv2_uhf signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2body_deriv2_uhf_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, const double*, double*,
+                     libaoint::gpu::Workspace&, double, double, double,
+                     const libaoint::ShellBlockNorms*,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2body_deriv2_uhf_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_shell_block_norms_create_batch),
+            libaoint_shell_block_norms_t* (*)(
+                const libaoint_basis_t*, std::size_t, const double*)>::value,
+        "libaoint_gpu_shell_block_norms_create_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_batch),
+            int (*)(const libaoint_evaluator_t*, std::size_t, const double*, double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_batch_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t, std::size_t,
+                    const double*, double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_batch_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2body_deriv1_uhf),
+            int (*)(const libaoint_evaluator_t*, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double, double, double,
+                    const libaoint_shell_block_norms_t*,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2body_deriv1_uhf C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2body_deriv1_uhf_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double, double, double,
+                    const libaoint_shell_block_norms_t*,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2body_deriv1_uhf_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2body_deriv2_uhf),
+            int (*)(const libaoint_evaluator_t*, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double, double, double,
+                    const libaoint_shell_block_norms_t*,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2body_deriv2_uhf C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2body_deriv2_uhf_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double, double, double,
+                    const libaoint_shell_block_norms_t*,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2body_deriv2_uhf_range C ABI signature");
 }
 
 }  // namespace

@@ -369,8 +369,10 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_contract_deriv2_serial_device(
     const GpuMathTablesView& tables,
     std::size_t nbf,
     int natoms,
-    const double* __restrict__ D,
-    bool d_is_sym,
+    const double* __restrict__ D_alpha,
+    bool da_is_sym,
+    const double* __restrict__ D_beta,
+    bool db_is_sym,
     double j_scale,
     double k_scale,
     double* __restrict__ w_buf0,
@@ -406,7 +408,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_contract_deriv2_serial_device(
         static_cast<std::size_t>(sj.bf_offset),
         static_cast<std::size_t>(sk.bf_offset),
         static_cast<std::size_t>(sl.bf_offset),
-        mult, D, d_is_sym, j_scale, k_scale, w_buf0);
+        mult, D_alpha, da_is_sym, D_beta, db_is_sym, j_scale, k_scale, w_buf0);
     if (!(w_l1 > 0.0)) return;
 
     const double* w_cart = transform_quartet_4axis_transpose_serial_device(
@@ -544,6 +546,31 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_contract_deriv2_serial_device(
     }
 
     finalize_and_scatter_quartet_deriv2_device(plan, kept_hess, natoms, hess_out);
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_contract_deriv2_serial_device(
+    const GpuShellPairEntry& bp_entry,
+    const GpuShellPairEntry& kp_entry,
+    const GpuShellData* __restrict__ shells,
+    const GpuRysPreparedPair* __restrict__ prim_pairs,
+    const GpuRshParams& rsh,
+    double prescale,
+    const GpuMathTablesView& tables,
+    std::size_t nbf,
+    int natoms,
+    const double* __restrict__ D,
+    bool d_is_sym,
+    double j_scale,
+    double k_scale,
+    double* __restrict__ w_buf0,
+    double* __restrict__ w_buf1,
+    double* __restrict__ vrr_buf,
+    double* __restrict__ hess_out) noexcept
+{
+    evaluate_and_contract_deriv2_serial_device(
+        bp_entry, kp_entry, shells, prim_pairs, rsh, prescale, tables,
+        nbf, natoms, D, d_is_sym, nullptr, true, j_scale, k_scale,
+        w_buf0, w_buf1, vrr_buf, hess_out);
 }
 
 }  // namespace libaoint::gpu::detail

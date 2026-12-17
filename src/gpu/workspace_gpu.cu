@@ -620,6 +620,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_pair_max(dev_id),
       d_row_max(dev_id),
       d_fock_bra_bound(dev_id),
+      d_sym_flags(dev_id),
       d_tasks(dev_id),
       d_task_count(dev_id),
       d_block_cart_scratch(dev_id),
@@ -713,6 +714,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_pair_max.release();
     d_row_max.release();
     d_fock_bra_bound.release();
+    d_sym_flags.release();
     d_tasks.release();
     d_task_count.release();
     d_block_cart_scratch.release();

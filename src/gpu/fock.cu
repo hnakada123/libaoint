@@ -142,10 +142,12 @@ __global__ void fock_tier1_kernel(
     double prescale,
     GpuMathTablesView tables,
     std::size_t nbf,
-    const double* __restrict__ D,
-    bool d_is_sym,
-    double* __restrict__ J,
-    double* __restrict__ K)
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
+    double* __restrict__ J_batch,
+    double* __restrict__ K_batch)
 {
     const unsigned int tid = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int n_tasks = *d_num_tasks;
@@ -156,7 +158,7 @@ __global__ void fock_tier1_kernel(
         shell_pairs[task.bra_pair_idx],
         shell_pairs[task.ket_pair_idx],
         shells, prim_pairs, rsh, prescale, tables,
-        nbf, D, d_is_sym, J, K);
+        nbf, ndens, D_batch, d_sym_flags, single_d_is_sym, J_batch, K_batch);
 }
 
 template <int La, int Lb, int Lc, int Ld>
@@ -173,10 +175,12 @@ void launch_tier1_if_match(
     double prescale,
     const GpuMathTablesView& tables,
     std::size_t nbf,
-    const double* d_D,
-    bool d_is_sym,
-    double* d_J,
-    double* d_K)
+    std::size_t ndens,
+    const double* d_D_batch,
+    const std::uint8_t* d_sym_flags,
+    bool single_d_is_sym,
+    double* d_J_batch,
+    double* d_K_batch)
 {
     if (la == La && lb == Lb && lc == Lc && ld == Ld) {
         constexpr unsigned int kThreads = 128u;
@@ -184,7 +188,8 @@ void launch_tier1_if_match(
         if (blocks > 0) {
             fock_tier1_kernel<La, Lb, Lc, Ld><<<blocks, kThreads, 0, stream>>>(
                 d_tasks, d_num_tasks, d_shell_pairs, d_shells, d_prim_pairs,
-                rsh, prescale, tables, nbf, d_D, d_is_sym, d_J, d_K);
+                rsh, prescale, tables, nbf, ndens, d_D_batch, d_sym_flags,
+                single_d_is_sym, d_J_batch, d_K_batch);
         }
     }
 }
@@ -202,16 +207,18 @@ void dispatch_fock_tier1_kernel(
     double prescale,
     const GpuMathTablesView& tables,
     std::size_t nbf,
-    const double* d_D,
-    bool d_is_sym,
-    double* d_J,
-    double* d_K)
+    std::size_t ndens,
+    const double* d_D_batch,
+    const std::uint8_t* d_sym_flags,
+    bool single_d_is_sym,
+    double* d_J_batch,
+    double* d_K_batch)
 {
 #define LIBAOINT_TRY_T1(A, B, C, D_AM) \
     launch_tier1_if_match<A, B, C, D_AM>( \
         la, lb, lc, ld, max_tasks, stream, d_tasks, d_num_tasks, \
         d_shell_pairs, d_shells, d_prim_pairs, rsh, prescale, tables, \
-        nbf, d_D, d_is_sym, d_J, d_K)
+        nbf, ndens, d_D_batch, d_sym_flags, single_d_is_sym, d_J_batch, d_K_batch)
 
     // All (La, Lb, Lc, Ld) combinations with La + Lb + Lc + Ld <= 4 (0 <= L <= 4)
     // Sum == 0 (1)
@@ -312,10 +319,12 @@ __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel
     double prescale,
     GpuMathTablesView tables,
     std::size_t nbf,
-    const double* __restrict__ D,
-    bool d_is_sym,
-    double* __restrict__ J,
-    double* __restrict__ K,
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
+    double* __restrict__ J_batch,
+    double* __restrict__ K_batch,
     std::size_t block_cart_stride,
     double* __restrict__ global_cart_scratch,
     double* __restrict__ global_xform_scratch,
@@ -518,65 +527,77 @@ __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel
         const int out_cd = d2 * d3;
         const int total_out = out_ab * out_cd;
 
-        double* s_j_ab = s_vrr;  // max out_ab == 28 * 28 = 784 <= 3 * 1365
-        if (J != nullptr) {
-            for (int ab = static_cast<int>(threadIdx.x); ab < out_ab; ab += kTier2FockThreads) {
-                s_j_ab[ab] = 0.0;
-            }
-            __syncthreads();
-        }
-
         const auto off_i = static_cast<std::size_t>(si.bf_offset);
         const auto off_j = static_cast<std::size_t>(sj.bf_offset);
         const auto off_k = static_cast<std::size_t>(sk.bf_offset);
         const auto off_l = static_cast<std::size_t>(sl.bf_offset);
+        const std::size_t mat_elems = nbf * nbf;
 
-        for (int idx = static_cast<int>(threadIdx.x); idx < total_out; idx += kTier2FockThreads) {
-            const double g = scale * cur[idx];
-            if (g == 0.0) continue;
-
-            const int ab = idx / out_cd;
-            const int cd = idx % out_cd;
-            const std::size_t mu = off_i + static_cast<std::size_t>(ab / d1);
-            const std::size_t nu = off_j + static_cast<std::size_t>(ab % d1);
-            const std::size_t kap = off_k + static_cast<std::size_t>(cd / d3);
-            const std::size_t lam = off_l + static_cast<std::size_t>(cd % d3);
+        double* s_j_ab = s_vrr;  // max out_ab == 28 * 28 = 784 <= 3 * 1365
+        for (std::size_t dm = 0; dm < ndens; ++dm) {
+            const double* D = D_batch + dm * mat_elems;
+            const bool d_is_sym =
+                (d_sym_flags != nullptr) ? (gpu_ldg(d_sym_flags + dm) != 0u) : single_d_is_sym;
+            double* J = (J_batch != nullptr) ? (J_batch + dm * mat_elems) : nullptr;
+            double* K = (K_batch != nullptr) ? (K_batch + dm * mat_elems) : nullptr;
 
             if (J != nullptr) {
-                const double d_ij_sum =
-                    d_is_sym ? (2.0 * gpu_ldg(D + mu * nbf + nu))
-                             : (gpu_ldg(D + mu * nbf + nu) + gpu_ldg(D + nu * nbf + mu));
-                const double d_kl_sum =
-                    d_is_sym ? (2.0 * gpu_ldg(D + kap * nbf + lam))
-                             : (gpu_ldg(D + kap * nbf + lam) + gpu_ldg(D + lam * nbf + kap));
-                gpu_atomic_add_f64(s_j_ab + ab, g * d_kl_sum);
-                gpu_atomic_add_f64(J + kap * nbf + lam, g * d_ij_sum);
+                for (int ab = static_cast<int>(threadIdx.x); ab < out_ab; ab += kTier2FockThreads) {
+                    s_j_ab[ab] = 0.0;
+                }
+                __syncthreads();
             }
 
-            if (K != nullptr) {
-                gpu_atomic_add_f64(K + mu * nbf + kap, g * gpu_ldg(D + nu * nbf + lam));
-                gpu_atomic_add_f64(K + nu * nbf + kap, g * gpu_ldg(D + mu * nbf + lam));
-                gpu_atomic_add_f64(K + mu * nbf + lam, g * gpu_ldg(D + nu * nbf + kap));
-                gpu_atomic_add_f64(K + nu * nbf + lam, g * gpu_ldg(D + mu * nbf + kap));
-                if (!d_is_sym) {
-                    gpu_atomic_add_f64(K + kap * nbf + mu, g * gpu_ldg(D + lam * nbf + nu));
-                    gpu_atomic_add_f64(K + lam * nbf + mu, g * gpu_ldg(D + kap * nbf + nu));
-                    gpu_atomic_add_f64(K + kap * nbf + nu, g * gpu_ldg(D + lam * nbf + mu));
-                    gpu_atomic_add_f64(K + lam * nbf + nu, g * gpu_ldg(D + kap * nbf + mu));
+            for (int idx = static_cast<int>(threadIdx.x); idx < total_out; idx += kTier2FockThreads) {
+                const double g = scale * cur[idx];
+                if (g == 0.0) continue;
+
+                const int ab = idx / out_cd;
+                const int cd = idx % out_cd;
+                const std::size_t mu = off_i + static_cast<std::size_t>(ab / d1);
+                const std::size_t nu = off_j + static_cast<std::size_t>(ab % d1);
+                const std::size_t kap = off_k + static_cast<std::size_t>(cd / d3);
+                const std::size_t lam = off_l + static_cast<std::size_t>(cd % d3);
+
+                if (J != nullptr) {
+                    const double d_ij_sum =
+                        d_is_sym ? (2.0 * gpu_ldg(D + mu * nbf + nu))
+                                 : (gpu_ldg(D + mu * nbf + nu) + gpu_ldg(D + nu * nbf + mu));
+                    const double d_kl_sum =
+                        d_is_sym ? (2.0 * gpu_ldg(D + kap * nbf + lam))
+                                 : (gpu_ldg(D + kap * nbf + lam) + gpu_ldg(D + lam * nbf + kap));
+                    gpu_atomic_add_f64(s_j_ab + ab, g * d_kl_sum);
+                    gpu_atomic_add_f64(J + kap * nbf + lam, g * d_ij_sum);
                 }
+
+                if (K != nullptr) {
+                    gpu_atomic_add_f64(K + mu * nbf + kap, g * gpu_ldg(D + nu * nbf + lam));
+                    gpu_atomic_add_f64(K + nu * nbf + kap, g * gpu_ldg(D + mu * nbf + lam));
+                    gpu_atomic_add_f64(K + mu * nbf + lam, g * gpu_ldg(D + nu * nbf + kap));
+                    gpu_atomic_add_f64(K + nu * nbf + lam, g * gpu_ldg(D + mu * nbf + kap));
+                    if (!d_is_sym) {
+                        gpu_atomic_add_f64(K + kap * nbf + mu, g * gpu_ldg(D + lam * nbf + nu));
+                        gpu_atomic_add_f64(K + lam * nbf + mu, g * gpu_ldg(D + kap * nbf + nu));
+                        gpu_atomic_add_f64(K + kap * nbf + nu, g * gpu_ldg(D + lam * nbf + mu));
+                        gpu_atomic_add_f64(K + lam * nbf + nu, g * gpu_ldg(D + kap * nbf + mu));
+                    }
+                }
+            }
+
+            if (J != nullptr) {
+                __syncthreads();
+                for (int ab = static_cast<int>(threadIdx.x); ab < out_ab; ab += kTier2FockThreads) {
+                    const double v = s_j_ab[ab];
+                    if (v != 0.0) {
+                        const std::size_t mu = off_i + static_cast<std::size_t>(ab / d1);
+                        const std::size_t nu = off_j + static_cast<std::size_t>(ab % d1);
+                        gpu_atomic_add_f64(J + mu * nbf + nu, v);
+                    }
+                }
+                __syncthreads();
             }
         }
-        __syncthreads();
-
-        if (J != nullptr) {
-            for (int ab = static_cast<int>(threadIdx.x); ab < out_ab; ab += kTier2FockThreads) {
-                const double v = s_j_ab[ab];
-                if (v != 0.0) {
-                    const std::size_t mu = off_i + static_cast<std::size_t>(ab / d1);
-                    const std::size_t nu = off_j + static_cast<std::size_t>(ab % d1);
-                    gpu_atomic_add_f64(J + mu * nbf + nu, v);
-                }
-            }
+        if (J_batch == nullptr) {
             __syncthreads();
         }
     }
@@ -849,7 +870,7 @@ void contract_fock_range(
                             bcache.d_shells.data(),
                             bcache.d_prim_pairs.data(),
                             rsh, prescale, tables_view,
-                            nbf, ws_impl.d_D.data(), d_is_sym,
+                            nbf, 1u, ws_impl.d_D.data(), nullptr, d_is_sym,
                             want_J ? ws_impl.d_J.data() : nullptr,
                             want_K ? ws_impl.d_K.data() : nullptr);
                         LIBAOINT_CUDA_CHECK(cudaGetLastError());
@@ -865,7 +886,7 @@ void contract_fock_range(
                                 bcache.d_shells.data(),
                                 bcache.d_prim_pairs.data(),
                                 rsh, prescale, tables_view,
-                                nbf, ws_impl.d_D.data(), d_is_sym,
+                                nbf, 1u, ws_impl.d_D.data(), nullptr, d_is_sym,
                                 want_J ? ws_impl.d_J.data() : nullptr,
                                 want_K ? ws_impl.d_K.data() : nullptr,
                                 tier2_cart_stride,
@@ -901,6 +922,399 @@ void contract_fock_range(
     }
 
     LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+}
+
+ShellBlockNorms compute_batch_shell_block_norms(
+    const BasisContext& basis,
+    std::size_t ndens,
+    const double* D_batch)
+{
+    const int nsh = basis.nshells();
+    const auto n = static_cast<std::size_t>(nsh);
+    const std::size_t nbf = basis.nbf();
+    if (nbf != 0 && nbf > std::numeric_limits<std::size_t>::max() / nbf) {
+        throw std::overflow_error(
+            "libaoint::gpu::compute_batch_shell_block_norms: matrix size overflow");
+    }
+    const std::size_t mat_elems = nbf * nbf;
+    if (ndens != 0 && mat_elems != 0 &&
+        ndens > std::numeric_limits<std::size_t>::max() / mat_elems) {
+        throw std::overflow_error(
+            "libaoint::gpu::compute_batch_shell_block_norms: batch size overflow");
+    }
+    if (ndens > 0 && mat_elems > 0 && D_batch == nullptr) {
+        throw std::invalid_argument(
+            "libaoint::gpu::compute_batch_shell_block_norms: null density batch pointer");
+    }
+
+    ShellBlockNorms env;
+    env.nshells = nsh;
+    env.nbf = nbf;
+    env.pair_max.assign(n * n, 0.0);
+    env.pair_l1.assign(n * n, 0.0);
+    env.row_max.assign(n, 0.0);
+    env.row_l1_max.assign(n, 0.0);
+    env.global_max = 0.0;
+    env.global_l1_max = 0.0;
+    if (ndens == 0 || n == 0 || mat_elems == 0) return env;
+
+    for (std::size_t m = 0; m < ndens; ++m) {
+        const ShellBlockNorms dn_m =
+            compute_shell_block_norms(basis, D_batch + m * mat_elems);
+        for (std::size_t idx = 0; idx < n * n; ++idx) {
+            env.pair_max[idx] = std::max(env.pair_max[idx], dn_m.pair_max[idx]);
+            env.pair_l1[idx] = std::max(env.pair_l1[idx], dn_m.pair_l1[idx]);
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        double rmax = 0.0;
+        double rl1 = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            rmax = std::max(rmax, env.pair_max[i * n + j]);
+            rl1 = std::max(rl1, env.pair_l1[i * n + j]);
+        }
+        env.row_max[i] = rmax;
+        env.row_l1_max[i] = rl1;
+        env.global_max = std::max(env.global_max, rmax);
+        env.global_l1_max = std::max(env.global_l1_max, rl1);
+    }
+    return env;
+}
+
+void contract_fock_batch(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope)
+{
+    contract_fock_batch_range(
+        ev, 0u, ev.num_bra_pairs(), ndens, D_batch, J_batch, K_batch,
+        ws, cutoff, dnorms_envelope);
+}
+
+void contract_fock_batch_range(
+    const Evaluator& ev,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    std::size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope)
+{
+    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
+    const bool zero_op = ev.is_zero_operator();
+    if (ev.braket() != BraKet::xx_xx || ev.deriv_order() != 0) {
+        throw std::logic_error(
+            "libaoint::gpu::contract_fock_batch: requires BraKet::xx_xx and deriv_order == 0");
+    }
+    const BasisContext& basis = ev.bra_basis();
+    if (!basis.same_shells(ev.ket_basis())) {
+        throw std::logic_error(
+            "libaoint::gpu::contract_fock_batch: bra_basis and ket_basis must match");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument(
+            "libaoint::gpu::contract_fock_batch: cutoff must be finite");
+    }
+    const std::size_t total_bra_pairs = ev.num_bra_pairs();
+    if (bra_pair_begin > bra_pair_end || bra_pair_end > total_bra_pairs) {
+        throw std::out_of_range(
+            "libaoint::gpu::contract_fock_batch: bra pair range exceeds [0, num_bra_pairs()]");
+    }
+
+    const std::size_t nbf = basis.nbf();
+    if (nbf != 0 && nbf > std::numeric_limits<std::size_t>::max() / nbf) {
+        throw std::overflow_error(
+            "libaoint::gpu::contract_fock_batch: matrix size overflow");
+    }
+    const std::size_t mat_elems = nbf * nbf;
+    if (ndens != 0 && mat_elems != 0 &&
+        ndens > std::numeric_limits<std::size_t>::max() / mat_elems) {
+        throw std::overflow_error(
+            "libaoint::gpu::contract_fock_batch: batch size overflow");
+    }
+    const std::size_t batch_elems = ndens * mat_elems;
+
+    if (dnorms_envelope != nullptr) {
+        const int nsh = basis.nshells();
+        const auto n = static_cast<std::size_t>(nsh);
+        if (dnorms_envelope->nshells != nsh ||
+            dnorms_envelope->nbf != nbf ||
+            dnorms_envelope->pair_max.size() != n * n ||
+            dnorms_envelope->pair_l1.size() != n * n ||
+            dnorms_envelope->row_max.size() != n ||
+            dnorms_envelope->row_l1_max.size() != n) {
+            throw std::invalid_argument(
+                "libaoint::gpu::contract_fock_batch: ShellBlockNorms dimension mismatch");
+        }
+        detail::validate_shell_block_norms_gpu(*dnorms_envelope);
+    }
+
+    const bool want_J = (J_batch != nullptr);
+    const bool want_K = (K_batch != nullptr);
+    if (batch_elems > 0 && (want_J || want_K)) {
+        if (D_batch == nullptr) {
+            throw std::invalid_argument(
+                "libaoint::gpu::contract_fock_batch: null density batch pointer");
+        }
+        if ((want_J && detail::host_buffers_overlap(D_batch, batch_elems, J_batch, batch_elems)) ||
+            (want_K && detail::host_buffers_overlap(D_batch, batch_elems, K_batch, batch_elems)) ||
+            (want_J && want_K &&
+             detail::host_buffers_overlap(J_batch, batch_elems, K_batch, batch_elems))) {
+            throw std::invalid_argument(
+                "libaoint::gpu::contract_fock_batch: D_batch, J_batch, and K_batch must not overlap");
+        }
+    }
+
+    double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
+            if (batch_elems == 0 || (!want_J && !want_K)) return;
+            for (std::size_t m = 0; m < ndens; ++m) {
+                ::libaoint::contract_fock_range(
+                    ev, bra_pair_begin, bra_pair_end,
+                    D_batch + m * mat_elems,
+                    want_J ? (J_batch + m * mat_elems) : nullptr,
+                    want_K ? (K_batch + m * mat_elems) : nullptr,
+                    ws_impl.cpu_fallback_ws, cutoff, nullptr);
+            }
+            return;
+        }
+        throw unsupported_operation(
+            "libaoint::gpu::contract_fock_batch: only Coulomb and range-separated Coulomb operators "
+            "(coulomb, erf_coulomb, erfc_coulomb, erfx_coulomb) are supported on GPU "
+            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    }
+
+    if (batch_elems == 0 || (!want_J && !want_K)) return;
+
+    if (want_J) std::fill_n(J_batch, batch_elems, 0.0);
+    if (want_K) std::fill_n(K_batch, batch_elems, 0.0);
+    if (zero_op || bra_pair_begin == bra_pair_end) return;
+
+    const double prescale = ev.prescaled_by();
+    const double abs_ps = std::abs(prescale);
+    if (!(abs_ps > 0.0)) return;
+
+    const detail::GpuRshParams rsh =
+        detail::GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
+    if (rsh.is_zero()) return;
+
+    const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    const SchwarzBounds* ext_sb = ev.schwarz_bounds();
+    const bool want_auto_schwarz =
+        (ext_sb == nullptr) && (eff_cutoff > 0.0) &&
+        (ev.screening_method() != ScreeningMethod::Invalid);
+
+    constexpr std::size_t kMaxFockBatchChunk = 16u;
+    constexpr std::size_t kMaxDeviceDoublesCap = 64u * 1024u * 1024u;  // 512 MB cap
+    const std::size_t matrices_per_dens =
+        1u + (want_J ? 1u : 0u) + (want_K ? 1u : 0u);
+    const std::size_t elems_per_dens = mat_elems * matrices_per_dens;
+    const std::size_t mem_chunk_cap =
+        std::max<std::size_t>(1u, kMaxDeviceDoublesCap / std::max<std::size_t>(1u, elems_per_dens));
+    const std::size_t chunk_cap = std::min(kMaxFockBatchChunk, mem_chunk_cap);
+
+    std::vector<std::uint8_t> host_sym_flags(ndens, 0u);
+    for (std::size_t m = 0; m < ndens; ++m) {
+        host_sym_flags[m] =
+            detail::is_exact_symmetric_host_matrix(D_batch + m * mat_elems, nbf) ? 1u : 0u;
+    }
+
+    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
+    cudaStream_t stream = ws_impl.stream;
+
+    auto& bcache = ws_impl.basis_cache;
+    bcache.prepare(
+        basis, ev.precision(),
+        ev.cartesian_shell_normalization(),
+        ev.solid_harmonics_ordering(),
+        ext_sb, want_auto_schwarz,
+        rsh_full, rsh_erf, rsh_omega,
+        stream);
+
+    constexpr int kMaxTaskChunk = 262144;
+    ws_impl.d_tasks.ensure(static_cast<std::size_t>(kMaxTaskChunk));
+    ws_impl.d_task_count.ensure(1u);
+
+    const unsigned int max_tier2_blocks =
+        static_cast<unsigned int>(std::max(1, 2 * ws_impl.multi_processor_count));
+
+    std::size_t tier2_cart_stride = 0;
+    bool need_global_vrr = false;
+    if (bcache.max_l >= 2 && (4 * bcache.max_l) > 4) {
+        const int max_nc = detail::gpu_ncart(bcache.max_l);
+        tier2_cart_stride =
+            static_cast<std::size_t>(max_nc) * max_nc * max_nc * max_nc;
+        ws_impl.d_block_cart_scratch.ensure(max_tier2_blocks * tier2_cart_stride);
+        ws_impl.d_block_xform_scratch.ensure(max_tier2_blocks * tier2_cart_stride);
+        const int max_l1 = bcache.max_l + 1;
+        if (max_l1 * max_l1 * max_l1 * max_l1 > detail::kTier2SharedVrrMaxAxis) {
+            need_global_vrr = true;
+            ws_impl.d_block_vrr_scratch.ensure(max_tier2_blocks * 3u * 2401u);
+        }
+    }
+
+    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+    const bool use_schwarz = bcache.cached_has_schwarz && (eff_cutoff > 0.0);
+
+    const std::size_t total_tri = nbf * (nbf + 1u) / 2u;
+    constexpr unsigned int kSymThreads = 256u;
+    const auto sym_blocks =
+        static_cast<unsigned int>((total_tri + kSymThreads - 1u) / kSymThreads);
+
+    for (std::size_t chunk_start = 0; chunk_start < ndens; chunk_start += chunk_cap) {
+        const std::size_t chunk_ndens = std::min(chunk_cap, ndens - chunk_start);
+        const std::size_t chunk_elems = chunk_ndens * mat_elems;
+
+        ShellBlockNorms local_dn;
+        const ShellBlockNorms* dn_ptr = dnorms_envelope;
+        if (dn_ptr == nullptr) {
+            local_dn = compute_batch_shell_block_norms(
+                basis, chunk_ndens, D_batch + chunk_start * mat_elems);
+            dn_ptr = &local_dn;
+        }
+        const ShellBlockNorms& dn = *dn_ptr;
+        if (!(dn.global_l1_max > 0.0)) continue;
+
+        ws_impl.d_D.upload(D_batch + chunk_start * mat_elems, chunk_elems, stream);
+        ws_impl.d_sym_flags.upload(host_sym_flags.data() + chunk_start, chunk_ndens, stream);
+        ws_impl.d_pair_max.upload(dn.pair_l1.data(), dn.pair_l1.size(), stream);
+        ws_impl.d_row_max.upload(dn.row_l1_max.data(), dn.row_l1_max.size(), stream);
+
+        if (want_J) ws_impl.d_J.zero(chunk_elems, stream);
+        if (want_K) ws_impl.d_K.zero(chunk_elems, stream);
+
+        const double max_global_dfac = 4.0 * dn.global_l1_max;
+
+        for (int b_bra = 0; b_bra < detail::kNumAmBuckets; ++b_bra) {
+            const int n_bra = bcache.bucket_counts[static_cast<std::size_t>(b_bra)];
+            if (n_bra <= 0) continue;
+            const int la = b_bra / (detail::kGpuMaxL + 1);
+            const int lb = b_bra % (detail::kGpuMaxL + 1);
+            const double max_bra_norm = bcache.host_bucket_max_norm[static_cast<std::size_t>(b_bra)];
+
+            for (int b_ket = 0; b_ket < detail::kNumAmBuckets; ++b_ket) {
+                const int n_ket = bcache.bucket_counts[static_cast<std::size_t>(b_ket)];
+                if (n_ket <= 0) continue;
+                const double max_ket_norm =
+                    bcache.host_bucket_max_norm[static_cast<std::size_t>(b_ket)];
+
+                if (use_schwarz &&
+                    (max_bra_norm * max_ket_norm * abs_ps * max_global_dfac < eff_cutoff)) {
+                    continue;
+                }
+
+                const int lc = b_ket / (detail::kGpuMaxL + 1);
+                const int ld = b_ket % (detail::kGpuMaxL + 1);
+                const int l_total = la + lb + lc + ld;
+
+                const int bra_off = bcache.bucket_offsets[static_cast<std::size_t>(b_bra)];
+                const int ket_off = bcache.bucket_offsets[static_cast<std::size_t>(b_ket)];
+
+                const int ket_step = std::min(n_ket, kMaxTaskChunk);
+                for (int k_win = 0; k_win < n_ket; k_win += ket_step) {
+                    const int k_cnt = std::min(ket_step, n_ket - k_win);
+                    const int bra_step = std::max(1, kMaxTaskChunk / std::max(1, k_cnt));
+
+                    for (int b_win = 0; b_win < n_bra; b_win += bra_step) {
+                        const int b_cnt = std::min(bra_step, n_bra - b_win);
+                        const auto window_pairs = static_cast<unsigned int>(b_cnt * k_cnt);
+
+                        ws_impl.d_task_count.zero(1u, stream);
+                        {
+                            constexpr unsigned int kScrThreads = 256u;
+                            const unsigned int scr_blocks =
+                                (window_pairs + kScrThreads - 1u) / kScrThreads;
+                            detail::fock_screen_bucket_window_kernel<<<
+                                scr_blocks, kScrThreads, 0, stream>>>(
+                                bcache.d_shell_pairs.data(),
+                                bra_off, b_win, b_cnt,
+                                ket_off, k_win, k_cnt,
+                                bra_pair_begin, bra_pair_end,
+                                bcache.nshells,
+                                ws_impl.d_pair_max.data(),
+                                ws_impl.d_row_max.data(),
+                                dn.global_l1_max,
+                                want_J, want_K,
+                                use_schwarz, eff_cutoff, abs_ps,
+                                ws_impl.d_tasks.data(),
+                                ws_impl.d_task_count.data());
+                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                        }
+
+                        if (l_total <= 4) {
+                            detail::dispatch_fock_tier1_kernel(
+                                la, lb, lc, ld,
+                                window_pairs,
+                                stream,
+                                ws_impl.d_tasks.data(),
+                                ws_impl.d_task_count.data(),
+                                bcache.d_shell_pairs.data(),
+                                bcache.d_shells.data(),
+                                bcache.d_prim_pairs.data(),
+                                rsh, prescale, tables_view,
+                                nbf, chunk_ndens, ws_impl.d_D.data(),
+                                ws_impl.d_sym_flags.data(), false,
+                                want_J ? ws_impl.d_J.data() : nullptr,
+                                want_K ? ws_impl.d_K.data() : nullptr);
+                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                        } else {
+                            const unsigned int blocks = std::min(window_pairs, max_tier2_blocks);
+                            if (blocks > 0) {
+                                detail::fock_tier2_block_rys_kernel<<<
+                                    blocks, detail::kTier2FockThreads, 0, stream>>>(
+                                    la, lb, lc, ld,
+                                    ws_impl.d_tasks.data(),
+                                    ws_impl.d_task_count.data(),
+                                    bcache.d_shell_pairs.data(),
+                                    bcache.d_shells.data(),
+                                    bcache.d_prim_pairs.data(),
+                                    rsh, prescale, tables_view,
+                                    nbf, chunk_ndens, ws_impl.d_D.data(),
+                                    ws_impl.d_sym_flags.data(), false,
+                                    want_J ? ws_impl.d_J.data() : nullptr,
+                                    want_K ? ws_impl.d_K.data() : nullptr,
+                                    tier2_cart_stride,
+                                    ws_impl.d_block_cart_scratch.data(),
+                                    ws_impl.d_block_xform_scratch.data(),
+                                    need_global_vrr ? ws_impl.d_block_vrr_scratch.data() : nullptr);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (want_J) {
+            for (std::size_t dm = 0; dm < chunk_ndens; ++dm) {
+                detail::symmetrize_folded_fock_kernel<<<sym_blocks, kSymThreads, 0, stream>>>(
+                    nbf, ws_impl.d_J.data() + dm * mat_elems);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
+            ws_impl.d_J.download(J_batch + chunk_start * mat_elems, chunk_elems, stream);
+        }
+        if (want_K) {
+            for (std::size_t dm = 0; dm < chunk_ndens; ++dm) {
+                if (host_sym_flags[chunk_start + dm] != 0u) {
+                    detail::symmetrize_folded_fock_kernel<<<sym_blocks, kSymThreads, 0, stream>>>(
+                        nbf, ws_impl.d_K.data() + dm * mat_elems);
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                }
+            }
+            ws_impl.d_K.download(K_batch + chunk_start * mat_elems, chunk_elems, stream);
+        }
+
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
 }
 
 }  // namespace libaoint::gpu

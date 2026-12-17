@@ -1219,6 +1219,285 @@ static void test_phase8_3c_contractions(
     free(D);
 }
 
+static void test_phase9_batch_fock_and_uhf_deriv(
+    libaoint_gpu_workspace_t* gws,
+    libaoint_workspace_t* cws,
+    const libaoint_basis_t* obs_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t mat_elems = nbf * nbf;
+    const int natoms = libaoint_basis_natoms(obs_basis);
+    const size_t ncoords = (size_t)(3 * natoms);
+    const size_t nhess = ncoords * ncoords;
+    const size_t ndens = 3u;
+
+    double* D_batch = (double*)calloc(ndens * mat_elems, sizeof(double));
+    double* Da = D_batch;
+    double* Db = D_batch + mat_elems;
+    double* Dtot = (double*)calloc(mat_elems, sizeof(double));
+    libaoint_shell_block_norms_t* env_norms = NULL;
+    libaoint_shell_block_norms_t* dna = NULL;
+    libaoint_shell_block_norms_t* dnb = NULL;
+    size_t p, q;
+
+    for (p = 0; p < nbf; ++p) {
+        for (q = 0; q < nbf; ++q) {
+            /* m = 0 (Da): symmetric */
+            D_batch[0 * mat_elems + p * nbf + q] =
+                0.15 * cos(0.6 * (double)(p + q + 1));
+            /* m = 1 (Db): non-symmetric */
+            D_batch[1 * mat_elems + p * nbf + q] =
+                0.11 * sin(0.8 * (double)(p + 1) - 0.35 * (double)(q + 2));
+            /* m = 2: symmetric */
+            D_batch[2 * mat_elems + p * nbf + q] =
+                0.08 * sin(0.4 * (double)((p + 1) * (q + 1)));
+            Dtot[p * nbf + q] = Da[p * nbf + q] + Db[p * nbf + q];
+        }
+    }
+
+    expect(libaoint_gpu_shell_block_norms_create_batch(NULL, ndens, D_batch) == NULL &&
+           libaoint_gpu_shell_block_norms_create_batch(obs_basis, ndens, NULL) == NULL,
+           "validate null arguments in shell_block_norms_create_batch");
+    env_norms = libaoint_gpu_shell_block_norms_create_batch(obs_basis, ndens, D_batch);
+    dna = libaoint_gpu_shell_block_norms_create(obs_basis, Da);
+    dnb = libaoint_gpu_shell_block_norms_create(obs_basis, Db);
+    expect(env_norms != NULL && dna != NULL && dnb != NULL,
+           "create batch envelope and spin ShellBlockNorms");
+
+    /* 1. Multi-density batch Fock (`contract_fock_batch` & `contract_fock_batch_range`) */
+    {
+        libaoint_evaluator_t* ev0 = libaoint_evaluator_create(
+            obs_basis, obs_basis, LIBAOINT_OP_ERFX_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+        double* J_gpu = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* K_gpu = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* J_r0 = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* K_r0 = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* J_r1 = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* K_r1 = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* J_ref = (double*)calloc(mat_elems, sizeof(double));
+        double* K_ref = (double*)calloc(mat_elems, sizeof(double));
+        size_t npairs = 0, split = 0, m, idx;
+
+        expect(ev0 != NULL &&
+               libaoint_evaluator_set_erfx(ev0, 0.55, 0.85, 0.30) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev0, 1.15) == LIBAOINT_OK &&
+               libaoint_gpu_evaluator_num_bra_pairs(ev0, &npairs) == LIBAOINT_OK,
+               "configure 4c batch Fock erfx Evaluator");
+        split = npairs / 2u;
+
+        expect(libaoint_gpu_contract_fock_batch(
+                   NULL, ndens, D_batch, J_gpu, K_gpu, gws, 0.0, NULL) ==
+                   LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_fock_batch(
+                   ev0, ndens, NULL, J_gpu, K_gpu, gws, 0.0, NULL) ==
+                   LIBAOINT_ERR_INVALID_ARG,
+               "validate null arguments in contract_fock_batch");
+
+        expect(libaoint_gpu_contract_fock_batch(
+                   ev0, ndens, D_batch, J_gpu, K_gpu, gws, 0.0, env_norms) == LIBAOINT_OK &&
+               libaoint_gpu_contract_fock_batch_range(
+                   ev0, 0u, split, ndens, D_batch, J_r0, K_r0, gws, 0.0, env_norms) ==
+                   LIBAOINT_OK &&
+               libaoint_gpu_contract_fock_batch_range(
+                   ev0, split, npairs, ndens, D_batch, J_r1, K_r1, gws, 0.0, env_norms) ==
+                   LIBAOINT_OK,
+               "GPU contract_fock_batch and contract_fock_batch_range");
+
+        for (m = 0; m < ndens; ++m) {
+            expect(libaoint_contract_fock(
+                       ev0, D_batch + m * mat_elems, J_ref, K_ref, cws, 0.0) == LIBAOINT_OK,
+                   "CPU libaoint_contract_fock reference");
+            for (idx = 0; idx < mat_elems; ++idx) {
+                J_r0[m * mat_elems + idx] += J_r1[m * mat_elems + idx];
+                K_r0[m * mat_elems + idx] += K_r1[m * mat_elems + idx];
+            }
+            arrays_close(J_gpu + m * mat_elems, J_ref, mat_elems, 1e-12, 1e-11,
+                         "C99 GPU contract_fock_batch J vs CPU");
+            arrays_close(K_gpu + m * mat_elems, K_ref, mat_elems, 1e-12, 1e-11,
+                         "C99 GPU contract_fock_batch K vs CPU");
+            arrays_close(J_r0 + m * mat_elems, J_ref, mat_elems, 1e-12, 1e-11,
+                         "C99 GPU contract_fock_batch_range J additivity");
+            arrays_close(K_r0 + m * mat_elems, K_ref, mat_elems, 1e-12, 1e-11,
+                         "C99 GPU contract_fock_batch_range K additivity");
+        }
+
+        free(J_gpu);
+        free(K_gpu);
+        free(J_r0);
+        free(K_r0);
+        free(J_r1);
+        free(K_r1);
+        free(J_ref);
+        free(K_ref);
+        libaoint_evaluator_destroy(ev0);
+    }
+
+    /* 2. Open-shell UHF d1 (`contract_2body_deriv1_uhf` & `*_range`) */
+    {
+        libaoint_evaluator_t* ev1 = libaoint_evaluator_create(
+            obs_basis, obs_basis, LIBAOINT_OP_ERFX_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+        const double js = 1.15;
+        const double ks = 0.85;
+        double* g_gpu = (double*)calloc(ncoords, sizeof(double));
+        double* g_r0 = (double*)calloc(ncoords, sizeof(double));
+        double* g_r1 = (double*)calloc(ncoords, sizeof(double));
+        double* g_ref = (double*)calloc(ncoords, sizeof(double));
+        double* g_tmp = (double*)calloc(ncoords, sizeof(double));
+        size_t npairs = 0, split = 0, c;
+
+        expect(ev1 != NULL &&
+               libaoint_evaluator_set_erfx(ev1, 0.50, 0.80, 0.25) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev1, 1.10) == LIBAOINT_OK &&
+               libaoint_gpu_evaluator_num_bra_pairs(ev1, &npairs) == LIBAOINT_OK,
+               "configure 4c UHF d1 erfx Evaluator");
+        split = npairs / 2u;
+
+        expect(libaoint_gpu_contract_2body_deriv1_uhf(
+                   ev1, Da, Db, g_gpu, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK &&
+               libaoint_gpu_contract_2body_deriv1_uhf_range(
+                   ev1, 0u, split, Da, Db, g_r0, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK &&
+               libaoint_gpu_contract_2body_deriv1_uhf_range(
+                   ev1, split, npairs, Da, Db, g_r1, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK,
+               "GPU contract_2body_deriv1_uhf and range");
+
+        expect(libaoint_contract_2body_deriv1(ev1, Dtot, g_ref, cws, js, 0.0, 0.0) ==
+               LIBAOINT_OK &&
+               libaoint_contract_2body_deriv1(ev1, Da, g_tmp, cws, 0.0, ks, 0.0) ==
+               LIBAOINT_OK,
+               "CPU 3-pass UHF d1 J + Ka");
+        for (c = 0; c < ncoords; ++c) g_ref[c] += g_tmp[c];
+        expect(libaoint_contract_2body_deriv1(ev1, Db, g_tmp, cws, 0.0, ks, 0.0) ==
+               LIBAOINT_OK,
+               "CPU 3-pass UHF d1 Kb");
+        for (c = 0; c < ncoords; ++c) {
+            g_ref[c] += g_tmp[c];
+            g_r0[c] += g_r1[c];
+        }
+        arrays_close(g_gpu, g_ref, ncoords, 1e-11, 1e-11,
+                     "C99 GPU contract_2body_deriv1_uhf vs 3-pass CPU");
+        arrays_close(g_r0, g_ref, ncoords, 1e-11, 1e-11,
+                     "C99 GPU contract_2body_deriv1_uhf_range additivity");
+
+        free(g_gpu);
+        free(g_r0);
+        free(g_r1);
+        free(g_ref);
+        free(g_tmp);
+        libaoint_evaluator_destroy(ev1);
+    }
+
+    /* 3. Open-shell UHF d2 (`contract_2body_deriv2_uhf` & `*_range`) + non-Coulomb fallback */
+    {
+        libaoint_evaluator_t* ev2 = libaoint_evaluator_create(
+            obs_basis, obs_basis, LIBAOINT_OP_ERFX_COULOMB, LIBAOINT_BRAKET_XX_XX, 2, 0.0);
+        const double js = 1.15;
+        const double ks = 0.85;
+        double* h_gpu = (double*)calloc(nhess, sizeof(double));
+        double* h_r0 = (double*)calloc(nhess, sizeof(double));
+        double* h_r1 = (double*)calloc(nhess, sizeof(double));
+        double* h_ref = (double*)calloc(nhess, sizeof(double));
+        double* h_tmp = (double*)calloc(nhess, sizeof(double));
+        size_t npairs = 0, split = 0, idx;
+
+        expect(ev2 != NULL &&
+               libaoint_evaluator_set_erfx(ev2, 0.50, 0.80, 0.25) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev2, 1.10) == LIBAOINT_OK &&
+               libaoint_gpu_evaluator_num_bra_pairs(ev2, &npairs) == LIBAOINT_OK,
+               "configure 4c UHF d2 erfx Evaluator");
+        split = npairs / 2u;
+
+        expect(libaoint_gpu_contract_2body_deriv2_uhf(
+                   ev2, Da, Db, h_gpu, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK &&
+               libaoint_gpu_contract_2body_deriv2_uhf_range(
+                   ev2, 0u, split, Da, Db, h_r0, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK &&
+               libaoint_gpu_contract_2body_deriv2_uhf_range(
+                   ev2, split, npairs, Da, Db, h_r1, gws, js, ks, 0.0, dna, dnb) == LIBAOINT_OK,
+               "GPU contract_2body_deriv2_uhf and range");
+
+        expect(libaoint_contract_2body_deriv2(ev2, Dtot, h_ref, cws, js, 0.0, 0.0) ==
+               LIBAOINT_OK &&
+               libaoint_contract_2body_deriv2(ev2, Da, h_tmp, cws, 0.0, ks, 0.0) ==
+               LIBAOINT_OK,
+               "CPU 3-pass UHF d2 J + Ka");
+        for (idx = 0; idx < nhess; ++idx) h_ref[idx] += h_tmp[idx];
+        expect(libaoint_contract_2body_deriv2(ev2, Db, h_tmp, cws, 0.0, ks, 0.0) ==
+               LIBAOINT_OK,
+               "CPU 3-pass UHF d2 Kb");
+        for (idx = 0; idx < nhess; ++idx) {
+            h_ref[idx] += h_tmp[idx];
+            h_r0[idx] += h_r1[idx];
+        }
+        arrays_close(h_gpu, h_ref, nhess, 1e-10, 1e-10,
+                     "C99 GPU contract_2body_deriv2_uhf vs 3-pass CPU");
+        arrays_close(h_r0, h_ref, nhess, 1e-10, 1e-10,
+                     "C99 GPU contract_2body_deriv2_uhf_range additivity");
+
+        /* Non-Coulomb (`LIBAOINT_OP_CGTG`) error vs CPU fallback */
+        {
+            const double gem_exp[1] = {0.75};
+            const double gem_cf[1] = {1.0};
+            libaoint_evaluator_t* ev_nc0 = libaoint_evaluator_create(
+                obs_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+            libaoint_evaluator_t* ev_nc1 = libaoint_evaluator_create(
+                obs_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+            libaoint_evaluator_t* ev_nc2 = libaoint_evaluator_create(
+                obs_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 2, 0.0);
+            double* J_fb = (double*)calloc(2u * mat_elems, sizeof(double));
+            double* g_fb = (double*)calloc(ncoords, sizeof(double));
+            double* h_fb = (double*)calloc(nhess, sizeof(double));
+
+            expect(ev_nc0 != NULL && ev_nc1 != NULL && ev_nc2 != NULL &&
+                   libaoint_evaluator_set_geminal(ev_nc0, 1, gem_exp, gem_cf) == LIBAOINT_OK &&
+                   libaoint_evaluator_set_geminal(ev_nc1, 1, gem_exp, gem_cf) == LIBAOINT_OK &&
+                   libaoint_evaluator_set_geminal(ev_nc2, 1, gem_exp, gem_cf) == LIBAOINT_OK,
+                   "create 4c cgtg d0/d1/d2 Evaluators");
+
+            expect(libaoint_gpu_contract_fock_batch(
+                       ev_nc0, 2u, D_batch, J_fb, NULL, gws, 0.0, NULL) ==
+                       LIBAOINT_GPU_ERR_UNSUPPORTED &&
+                   libaoint_gpu_contract_2body_deriv1_uhf(
+                       ev_nc1, Da, Db, g_fb, gws, 1.0, 1.0, 0.0, NULL, NULL) ==
+                       LIBAOINT_GPU_ERR_UNSUPPORTED &&
+                   libaoint_gpu_contract_2body_deriv2_uhf(
+                       ev_nc2, Da, Db, h_fb, gws, 1.0, 1.0, 0.0, NULL, NULL) ==
+                       LIBAOINT_GPU_ERR_UNSUPPORTED,
+                   "Phase 9 functions return LIBAOINT_GPU_ERR_UNSUPPORTED on FALLBACK_ERROR");
+
+            expect(libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_CPU) ==
+                       LIBAOINT_OK &&
+                   libaoint_gpu_contract_fock_batch(
+                       ev_nc0, 2u, D_batch, J_fb, NULL, gws, 0.0, NULL) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_2body_deriv1_uhf(
+                       ev_nc1, Da, Db, g_fb, gws, 1.0, 1.0, 0.0, NULL, NULL) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_2body_deriv2_uhf(
+                       ev_nc2, Da, Db, h_fb, gws, 1.0, 1.0, 0.0, NULL, NULL) == LIBAOINT_OK &&
+                   libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_ERROR) ==
+                       LIBAOINT_OK,
+                   "Phase 9 functions delegate cleanly to CPU on FALLBACK_CPU");
+
+            free(J_fb);
+            free(g_fb);
+            free(h_fb);
+            libaoint_evaluator_destroy(ev_nc2);
+            libaoint_evaluator_destroy(ev_nc1);
+            libaoint_evaluator_destroy(ev_nc0);
+        }
+
+        free(h_gpu);
+        free(h_r0);
+        free(h_r1);
+        free(h_ref);
+        free(h_tmp);
+        libaoint_evaluator_destroy(ev2);
+    }
+
+    libaoint_gpu_shell_block_norms_destroy(dnb);
+    libaoint_gpu_shell_block_norms_destroy(dna);
+    libaoint_gpu_shell_block_norms_destroy(env_norms);
+    free(Dtot);
+    free(D_batch);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -1283,6 +1562,7 @@ int main(void)
         test_contractions_and_fallback(gws, cws, obs_basis);
         test_phase7_1body_and_2c_deriv(gws, cws, obs_basis, aux_basis);
         test_phase8_3c_contractions(gws, cws, obs_basis, aux_basis);
+        test_phase9_batch_fock_and_uhf_deriv(gws, cws, obs_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

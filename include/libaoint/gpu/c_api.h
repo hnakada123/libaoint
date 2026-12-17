@@ -12,9 +12,11 @@
  *   - 3-center 1-electron overlap block evaluation (d0..d2),
  *   - whole-matrix and shell-slice block Evaluator drivers (all 11 1-electron
  *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF),
- *   - reusable density-matrix ShellBlockNorms and 4-center 2-electron direct
- *     contraction drivers (J/K Fock d0, nuclear gradient d1, nuclear Hessian d2,
- *     plus range-partitioned multi-GPU / multi-stream entry points).
+ *   - reusable density-matrix ShellBlockNorms (single & multi-density batch)
+ *     and 4-center 2-electron direct contraction drivers (single & multi-density
+ *     batch J/K Fock d0, closed-shell / general & open-shell UHF nuclear
+ *     gradient d1 and nuclear Hessian d2, plus range-partitioned multi-GPU /
+ *     multi-stream entry points).
  *
  * Error handling:
  *   All functions catch C++ exceptions internally and never unwind across C.
@@ -276,6 +278,18 @@ libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create(
     const libaoint_basis_t* basis,
     const double* D);
 
+/* Precompute elementwise-maximum envelope shell-pair block norms across
+ * `ndens` packed `nbf x nbf` row-major host density matrices `D_batch`
+ * (`[ndens, nbf, nbf]`) on `basis`, for reuse across
+ * `libaoint_gpu_contract_fock_batch` and `libaoint_gpu_contract_fock_batch_range`.
+ * Destroy the returned handle with `libaoint_gpu_shell_block_norms_destroy`.
+ * Returns NULL on error (see `libaoint_gpu_last_error()`).
+ */
+libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create_batch(
+    const libaoint_basis_t* basis,
+    size_t ndens,
+    const double* D_batch);
+
 void libaoint_gpu_shell_block_norms_destroy(
     libaoint_shell_block_norms_t* norms);
 
@@ -308,6 +322,40 @@ int libaoint_gpu_contract_fock_range(
     libaoint_gpu_workspace_t* ws,
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
+
+/* Multi-density batch 4-center 2-body Fock build (`braket == LIBAOINT_BRAKET_XX_XX`,
+ * `deriv_order == 0`, matching bra and ket basis) on the GPU across `ndens`
+ * packed `nbf x nbf` row-major host density matrices `D_batch` (`[ndens, nbf, nbf]`)
+ * into optional host `J_batch` (`[ndens, nbf, nbf]`, may be NULL) and/or
+ * `K_batch` (`[ndens, nbf, nbf]`, may be NULL) in a single 4-center Rys pass.
+ * Non-NULL outputs are zero-initialized by this call.  Pass `cutoff < 0` to use
+ * `ev`'s precision and `dnorms_envelope == NULL` to build envelope norms
+ * internally (or pass a handle from `libaoint_gpu_shell_block_norms_create_batch`).
+ */
+int libaoint_gpu_contract_fock_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Range-partitioned multi-density batch GPU Fock build over canonical bra
+ * shell-pair indices `[bra_pair_begin, bra_pair_end)`.
+ */
+int libaoint_gpu_contract_fock_batch_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
 
 /* Contract 1st nuclear derivatives of 4-center 2-body integrals
  * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`) on the GPU with
@@ -368,6 +416,81 @@ int libaoint_gpu_contract_2body_deriv2_range(
     double k_scale,
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
+
+/* Single-pass open-shell UHF / UKS 1st nuclear derivative contraction of
+ * 4-center 2-body integrals (`braket == LIBAOINT_BRAKET_XX_XX`,
+ * `deriv_order == 1`) on the GPU with spin-resolved `nbf x nbf` row-major host
+ * density matrices `D_alpha` and `D_beta` (`D_tot = D_alpha + D_beta`) into
+ * host `grad_out` (`3 * natoms` elements, zero-initialized by this call) for:
+ *   `E_2e^UHF = 0.5 * j_scale * Tr[D_tot J(D_tot)]`
+ *   `         - 0.5 * k_scale * (Tr[D_alpha K(D_alpha)] + Tr[D_beta K(D_beta)])`.
+ * Standard pure UHF uses `j_scale = 1.0, k_scale = 1.0`.  `dnorms_alpha` and
+ * `dnorms_beta` may each be NULL to compute automatically.
+ */
+int libaoint_gpu_contract_2body_deriv1_uhf(
+    const libaoint_evaluator_t* ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta);
+
+/* Range-partitioned open-shell UHF / UKS 1st-derivative contraction over
+ * canonical bra shell-pair indices `[bra_pair_begin, bra_pair_end)`.
+ */
+int libaoint_gpu_contract_2body_deriv1_uhf_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D_alpha,
+    const double* D_beta,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta);
+
+/* Single-pass open-shell UHF / UKS 2nd nuclear derivative contraction of
+ * 4-center 2-body integrals (`braket == LIBAOINT_BRAKET_XX_XX`,
+ * `deriv_order == 2`) on the GPU with spin-resolved `nbf x nbf` row-major host
+ * density matrices `D_alpha` and `D_beta` into symmetric row-major host
+ * `hess_out` (`(3 * natoms) x (3 * natoms)` elements, zero-initialized by this
+ * call) for `E_2e^UHF`.
+ */
+int libaoint_gpu_contract_2body_deriv2_uhf(
+    const libaoint_evaluator_t* ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta);
+
+/* Range-partitioned open-shell UHF / UKS 2nd-derivative contraction over
+ * canonical bra shell-pair indices `[bra_pair_begin, bra_pair_end)`.
+ */
+int libaoint_gpu_contract_2body_deriv2_uhf_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D_alpha,
+    const double* D_beta,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta);
 
 /* -------------------------------------------------------------------------
  * 1-electron (x_x) and 2-center DF (xs_xs) nuclear derivative contractions

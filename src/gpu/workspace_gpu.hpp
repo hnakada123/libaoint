@@ -238,6 +238,7 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_pair_max;
     detail::DeviceBuffer<double> d_row_max;
     detail::DeviceBuffer<double> d_fock_bra_bound;
+    detail::DeviceBuffer<std::uint8_t> d_sym_flags;
     detail::DeviceBuffer<detail::QuartetTask> d_tasks;
     detail::DeviceBuffer<unsigned int> d_task_count;
     detail::DeviceBuffer<double> d_block_cart_scratch;

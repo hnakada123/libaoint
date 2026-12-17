@@ -1644,6 +1644,305 @@ void test_phase8_3c_df_contractions_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase9_batch_fock_and_uhf_deriv_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    const std::vector<Shell> shells{
+        Shell({1.7, 0.45}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.7, -0.3, 0.4}}),
+        Shell({0.85}, {{2, true, {1.0}}}, {{-0.5, 0.6, -0.2}}),
+        Shell({0.65}, {{3, true, {1.0}}}, {{0.3, 0.8, -0.7}}),
+    };
+    const std::vector<int> sh_atoms{0, 1, 2, 1};
+    const BasisContext ctx(shells, sh_atoms);
+    const std::size_t nbf = ctx.nbf();
+    const std::size_t mat_elems = nbf * nbf;
+    const int natoms = ctx.natoms();
+    const std::size_t ncoords = static_cast<std::size_t>(3 * natoms);
+    const std::size_t nhess = ncoords * ncoords;
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws;
+    cpu_ws.reserve(8192);
+
+    // 1. Multi-density batch Fock (`ndens = 4` mixed symmetric/general/zero + `ndens = 18` chunked)
+    {
+        const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+        Evaluator ev0(ctx, Operator::erfx_coulomb, 0, 0.0, erfx_p);
+        ev0.prescale_by(1.15);
+
+        constexpr std::size_t kNdens = 4;
+        std::vector<double> D_batch(kNdens * mat_elems, 0.0);
+        for (std::size_t p = 0; p < nbf; ++p) {
+            for (std::size_t q = 0; q < nbf; ++q) {
+                // m = 0: exact symmetric
+                const double s0 = 0.16 * std::cos(0.7 * static_cast<double>(p + q + 1));
+                D_batch[0 * mat_elems + p * nbf + q] = s0;
+                // m = 1: non-symmetric response density
+                D_batch[1 * mat_elems + p * nbf + q] =
+                    0.13 * std::sin(0.9 * static_cast<double>(p + 1) -
+                                    0.4 * static_cast<double>(q + 2));
+                // m = 2: all-zero density
+                D_batch[2 * mat_elems + p * nbf + q] = 0.0;
+                // m = 3: exact symmetric
+                const double s3 =
+                    0.11 * std::sin(0.5 * static_cast<double>((p + 1) * (q + 1)));
+                D_batch[3 * mat_elems + p * nbf + q] = s3;
+            }
+        }
+
+        const ShellBlockNorms env =
+            gpu::compute_batch_shell_block_norms(ctx, kNdens, D_batch.data());
+        expect(env.nshells == ctx.nshells() && env.nbf == nbf,
+               "compute_batch_shell_block_norms dimensions");
+
+        std::vector<double> J_gpu(kNdens * mat_elems, -1.0);
+        std::vector<double> K_gpu(kNdens * mat_elems, -1.0);
+        gpu::contract_fock_batch(
+            ev0, kNdens, D_batch.data(), J_gpu.data(), K_gpu.data(),
+            gpu_ws, 0.0, &env);
+
+        std::vector<double> J_only(kNdens * mat_elems, -1.0);
+        std::vector<double> K_only(kNdens * mat_elems, -1.0);
+        gpu::contract_fock_batch(
+            ev0, kNdens, D_batch.data(), J_only.data(), nullptr, gpu_ws, 0.0);
+        gpu::contract_fock_batch(
+            ev0, kNdens, D_batch.data(), nullptr, K_only.data(), gpu_ws, 0.0);
+
+        // Range additivity `[0, split) + [split, npairs)`
+        const std::size_t npairs = ev0.num_bra_pairs();
+        const std::size_t split = npairs / 2u;
+        std::vector<double> J_r0(kNdens * mat_elems), K_r0(kNdens * mat_elems);
+        std::vector<double> J_r1(kNdens * mat_elems), K_r1(kNdens * mat_elems);
+        gpu::contract_fock_batch_range(
+            ev0, 0u, split, kNdens, D_batch.data(),
+            J_r0.data(), K_r0.data(), gpu_ws, 0.0, &env);
+        gpu::contract_fock_batch_range(
+            ev0, split, npairs, kNdens, D_batch.data(),
+            J_r1.data(), K_r1.data(), gpu_ws, 0.0, &env);
+
+        for (std::size_t m = 0; m < kNdens; ++m) {
+            std::vector<double> J_ref(mat_elems, 0.0), K_ref(mat_elems, 0.0);
+            contract_fock(
+                ev0, D_batch.data() + m * mat_elems,
+                J_ref.data(), K_ref.data(), cpu_ws, 0.0);
+            for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                const std::size_t bidx = m * mat_elems + idx;
+                st.check(J_gpu[bidx], J_ref[idx], 1e-12, 1e-12, "contract_fock_batch J vs CPU");
+                st.check(K_gpu[bidx], K_ref[idx], 1e-12, 1e-12, "contract_fock_batch K vs CPU");
+                st.check(J_only[bidx], J_ref[idx], 1e-12, 1e-12, "contract_fock_batch J-only");
+                st.check(K_only[bidx], K_ref[idx], 1e-12, 1e-12, "contract_fock_batch K-only");
+                st.check(J_r0[bidx] + J_r1[bidx], J_ref[idx], 1e-12, 1e-12,
+                         "contract_fock_batch_range J additivity");
+                st.check(K_r0[bidx] + K_r1[bidx], K_ref[idx], 1e-12, 1e-12,
+                         "contract_fock_batch_range K additivity");
+            }
+        }
+
+        // Chunk-crossing batch (`ndens = 18 > 16`) and `ndens = 0` no-op
+        gpu::contract_fock_batch(ev0, 0u, nullptr, nullptr, nullptr, gpu_ws, 0.0);
+        constexpr std::size_t kBigBatch = 18;
+        std::vector<double> D_big(kBigBatch * mat_elems, 0.0);
+        for (std::size_t m = 0; m < kBigBatch; ++m) {
+            const double scale = 0.25 + 0.05 * static_cast<double>(m);
+            const double* src = D_batch.data() + (m % 2u) * mat_elems;
+            for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                D_big[m * mat_elems + idx] = scale * src[idx];
+            }
+        }
+        std::vector<double> J_big(kBigBatch * mat_elems, 0.0);
+        std::vector<double> K_big(kBigBatch * mat_elems, 0.0);
+        gpu::contract_fock_batch(
+            ev0, kBigBatch, D_big.data(), J_big.data(), K_big.data(), gpu_ws, 0.0);
+        for (std::size_t m = 0; m < kBigBatch; ++m) {
+            const double scale = 0.25 + 0.05 * static_cast<double>(m);
+            const std::size_t base = (m % 2u) * mat_elems;
+            for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                st.check(J_big[m * mat_elems + idx], scale * J_gpu[base + idx],
+                         1e-12, 1e-12, "contract_fock_batch ndens=18 chunked J");
+                st.check(K_big[m * mat_elems + idx], scale * K_gpu[base + idx],
+                         1e-12, 1e-12, "contract_fock_batch ndens=18 chunked K");
+            }
+        }
+    }
+
+    // 2. Single-pass open-shell UHF `d1` and `d2` nuclear derivative contractions
+    {
+        std::vector<double> Da(mat_elems, 0.0), Db(mat_elems, 0.0), Dtot(mat_elems, 0.0);
+        std::vector<double> Da_gen(mat_elems, 0.0), Db_gen(mat_elems, 0.0), Dtot_gen(mat_elems, 0.0);
+        for (std::size_t p = 0; p < nbf; ++p) {
+            for (std::size_t q = 0; q < nbf; ++q) {
+                Da[p * nbf + q] = 0.14 * std::cos(0.6 * static_cast<double>(p + q + 1));
+                Db[p * nbf + q] = 0.09 * std::sin(0.5 * static_cast<double>((p + 1) * (q + 1)));
+                Dtot[p * nbf + q] = Da[p * nbf + q] + Db[p * nbf + q];
+
+                Da_gen[p * nbf + q] =
+                    0.12 * std::sin(0.8 * static_cast<double>(p + 1) - 0.3 * static_cast<double>(q + 2));
+                Db_gen[p * nbf + q] =
+                    0.10 * std::cos(0.5 * static_cast<double>(p + 2) + 0.7 * static_cast<double>(q + 1));
+                Dtot_gen[p * nbf + q] = Da_gen[p * nbf + q] + Db_gen[p * nbf + q];
+            }
+        }
+
+        const ShellBlockNorms dna = compute_shell_block_norms(ctx, Da.data());
+        const ShellBlockNorms dnb = compute_shell_block_norms(ctx, Db.data());
+
+        // 2a. UHF d1 (symmetric + general + closed-shell RHF limit + range additivity)
+        {
+            const std::array<double, 3> erfx_p{{0.50, 0.80, 0.25}};
+            Evaluator ev1(ctx, Operator::erfx_coulomb, 1, 0.0, erfx_p);
+            ev1.prescale_by(1.10);
+
+            const double js = 1.15, ks = 0.85;
+            std::vector<double> g_gpu(ncoords, 0.0);
+            gpu::contract_2body_deriv1_uhf(
+                ev1, Da.data(), Db.data(), g_gpu.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+
+            std::vector<double> g_j(ncoords, 0.0), g_ka(ncoords, 0.0), g_kb(ncoords, 0.0);
+            contract_2body_deriv1(ev1, Dtot.data(), g_j.data(), cpu_ws, js, 0.0, 0.0);
+            contract_2body_deriv1(ev1, Da.data(), g_ka.data(), cpu_ws, 0.0, ks, 0.0);
+            contract_2body_deriv1(ev1, Db.data(), g_kb.data(), cpu_ws, 0.0, ks, 0.0);
+
+            const std::size_t npairs = ev1.num_bra_pairs();
+            const std::size_t split = npairs / 2u;
+            std::vector<double> g_r0(ncoords, 0.0), g_r1(ncoords, 0.0);
+            gpu::contract_2body_deriv1_uhf_range(
+                ev1, 0u, split, Da.data(), Db.data(), g_r0.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+            gpu::contract_2body_deriv1_uhf_range(
+                ev1, split, npairs, Da.data(), Db.data(), g_r1.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+
+            double sum_axis[3]{0.0, 0.0, 0.0};
+            for (std::size_t c = 0; c < ncoords; ++c) {
+                const double ref = g_j[c] + g_ka[c] + g_kb[c];
+                st.check(g_gpu[c], ref, 1e-11, 1e-11, "contract_2body_deriv1_uhf sym vs 3-pass CPU");
+                st.check(g_r0[c] + g_r1[c], ref, 1e-11, 1e-11,
+                         "contract_2body_deriv1_uhf_range additivity");
+                sum_axis[c % 3u] += g_gpu[c];
+            }
+            for (int ax = 0; ax < 3; ++ax) {
+                st.check(sum_axis[ax], 0.0, 1e-11, 1e-11, "UHF d1 translational invariance");
+            }
+
+            // General (non-symmetric) spin densities
+            std::vector<double> g_gen_gpu(ncoords, 0.0);
+            gpu::contract_2body_deriv1_uhf(
+                ev1, Da_gen.data(), Db_gen.data(), g_gen_gpu.data(), gpu_ws, js, ks, 0.0);
+            contract_2body_deriv1(ev1, Dtot_gen.data(), g_j.data(), cpu_ws, js, 0.0, 0.0);
+            contract_2body_deriv1(ev1, Da_gen.data(), g_ka.data(), cpu_ws, 0.0, ks, 0.0);
+            contract_2body_deriv1(ev1, Db_gen.data(), g_kb.data(), cpu_ws, 0.0, ks, 0.0);
+            for (std::size_t c = 0; c < ncoords; ++c) {
+                st.check(g_gen_gpu[c], g_j[c] + g_ka[c] + g_kb[c],
+                         1e-11, 1e-11, "contract_2body_deriv1_uhf non-sym vs 3-pass CPU");
+            }
+
+            // Closed-shell RHF limit: `Da = Db = 0.5 * Dtot` (with aliased pointer)
+            std::vector<double> D_half(mat_elems, 0.0);
+            for (std::size_t p = 0; p < mat_elems; ++p) D_half[p] = 0.5 * Dtot[p];
+            std::vector<double> g_uhf_rhf(ncoords, 0.0), g_rhf_ref(ncoords, 0.0);
+            gpu::contract_2body_deriv1_uhf(
+                ev1, D_half.data(), D_half.data(), g_uhf_rhf.data(), gpu_ws);
+            contract_2body_deriv1(ev1, Dtot.data(), g_rhf_ref.data(), cpu_ws, 1.0, 0.5, 0.0);
+            for (std::size_t c = 0; c < ncoords; ++c) {
+                st.check(g_uhf_rhf[c], g_rhf_ref[c], 1e-11, 1e-11,
+                         "contract_2body_deriv1_uhf closed-shell RHF limit");
+            }
+        }
+
+        // 2b. UHF d2 (symmetric + general + closed-shell RHF limit + range additivity)
+        {
+            const std::array<double, 3> erfx_p{{0.50, 0.80, 0.25}};
+            Evaluator ev2(ctx, Operator::erfx_coulomb, 2, 0.0, erfx_p);
+            ev2.prescale_by(1.10);
+
+            const double js = 1.15, ks = 0.85;
+            std::vector<double> h_gpu(nhess, 0.0);
+            gpu::contract_2body_deriv2_uhf(
+                ev2, Da.data(), Db.data(), h_gpu.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+
+            std::vector<double> h_j(nhess, 0.0), h_ka(nhess, 0.0), h_kb(nhess, 0.0);
+            contract_2body_deriv2(ev2, Dtot.data(), h_j.data(), cpu_ws, js, 0.0, 0.0);
+            contract_2body_deriv2(ev2, Da.data(), h_ka.data(), cpu_ws, 0.0, ks, 0.0);
+            contract_2body_deriv2(ev2, Db.data(), h_kb.data(), cpu_ws, 0.0, ks, 0.0);
+
+            const std::size_t npairs = ev2.num_bra_pairs();
+            const std::size_t split = npairs / 2u;
+            std::vector<double> h_r0(nhess, 0.0), h_r1(nhess, 0.0);
+            gpu::contract_2body_deriv2_uhf_range(
+                ev2, 0u, split, Da.data(), Db.data(), h_r0.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+            gpu::contract_2body_deriv2_uhf_range(
+                ev2, split, npairs, Da.data(), Db.data(), h_r1.data(), gpu_ws,
+                js, ks, 0.0, &dna, &dnb);
+
+            for (std::size_t idx = 0; idx < nhess; ++idx) {
+                const double ref = h_j[idx] + h_ka[idx] + h_kb[idx];
+                st.check(h_gpu[idx], ref, 1e-10, 1e-10,
+                         "contract_2body_deriv2_uhf sym vs 3-pass CPU");
+                st.check(h_r0[idx] + h_r1[idx], ref, 1e-10, 1e-10,
+                         "contract_2body_deriv2_uhf_range additivity");
+            }
+
+            std::vector<double> h_gen_gpu(nhess, 0.0);
+            gpu::contract_2body_deriv2_uhf(
+                ev2, Da_gen.data(), Db_gen.data(), h_gen_gpu.data(), gpu_ws, js, ks, 0.0);
+            contract_2body_deriv2(ev2, Dtot_gen.data(), h_j.data(), cpu_ws, js, 0.0, 0.0);
+            contract_2body_deriv2(ev2, Da_gen.data(), h_ka.data(), cpu_ws, 0.0, ks, 0.0);
+            contract_2body_deriv2(ev2, Db_gen.data(), h_kb.data(), cpu_ws, 0.0, ks, 0.0);
+            for (std::size_t idx = 0; idx < nhess; ++idx) {
+                st.check(h_gen_gpu[idx], h_j[idx] + h_ka[idx] + h_kb[idx],
+                         1e-10, 1e-10, "contract_2body_deriv2_uhf non-sym vs 3-pass CPU");
+            }
+        }
+
+        // 3. Non-Coulomb (`Operator::cgtg`) FallbackPolicy::error vs cpu_fallback
+        {
+            const ContractedGaussianGeminal gem{{0.75, 1.0}};
+            Evaluator ev_nc0(ctx, Operator::cgtg, 0, 0.0, gem);
+            Evaluator ev_nc1(ctx, Operator::cgtg, 1, 0.0, gem);
+            Evaluator ev_nc2(ctx, Operator::cgtg, 2, 0.0, gem);
+
+            std::vector<double> D2(2 * mat_elems, 0.0);
+            std::copy(Da.begin(), Da.end(), D2.begin());
+            std::copy(Db.begin(), Db.end(), D2.begin() + static_cast<std::ptrdiff_t>(mat_elems));
+            std::vector<double> J2(2 * mat_elems, 0.0), K2(2 * mat_elems, 0.0);
+            std::vector<double> g_fb(ncoords, 0.0), h_fb(nhess, 0.0);
+
+            expect_throws<gpu::unsupported_operation>(
+                [&] { gpu::contract_fock_batch(ev_nc0, 2, D2.data(), J2.data(), K2.data(), gpu_ws); },
+                "contract_fock_batch throws unsupported_operation on cgtg");
+            expect_throws<gpu::unsupported_operation>(
+                [&] { gpu::contract_2body_deriv1_uhf(ev_nc1, Da.data(), Db.data(), g_fb.data(), gpu_ws); },
+                "contract_2body_deriv1_uhf throws unsupported_operation on cgtg");
+            expect_throws<gpu::unsupported_operation>(
+                [&] { gpu::contract_2body_deriv2_uhf(ev_nc2, Da.data(), Db.data(), h_fb.data(), gpu_ws); },
+                "contract_2body_deriv2_uhf throws unsupported_operation on cgtg");
+
+            gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+            gpu::contract_fock_batch(ev_nc0, 2, D2.data(), J2.data(), K2.data(), fb_ws);
+            gpu::contract_2body_deriv1_uhf(ev_nc1, Da.data(), Db.data(), g_fb.data(), fb_ws);
+            gpu::contract_2body_deriv2_uhf(ev_nc2, Da.data(), Db.data(), h_fb.data(), fb_ws);
+
+            std::vector<double> g_j(ncoords), g_ka(ncoords), g_kb(ncoords);
+            contract_2body_deriv1(ev_nc1, Dtot.data(), g_j.data(), cpu_ws, 1.0, 0.0, 0.0);
+            contract_2body_deriv1(ev_nc1, Da.data(), g_ka.data(), cpu_ws, 0.0, 1.0, 0.0);
+            contract_2body_deriv1(ev_nc1, Db.data(), g_kb.data(), cpu_ws, 0.0, 1.0, 0.0);
+            for (std::size_t c = 0; c < ncoords; ++c) {
+                st.check(g_fb[c], g_j[c] + g_ka[c] + g_kb[c], 1e-12, 1e-12,
+                         "contract_2body_deriv1_uhf CPU fallback matches 3-pass CPU");
+            }
+        }
+    }
+
+    st.report("GPU Phase 9: multi-density batch 4c Fock & open-shell UHF d1/d2 contractions");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -1666,6 +1965,7 @@ int main()
     test_overlap_3c_gpu();
     test_phase7_2c_and_1body_deriv_gpu();
     test_phase8_3c_df_contractions_gpu();
+    test_phase9_batch_fock_and_uhf_deriv_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

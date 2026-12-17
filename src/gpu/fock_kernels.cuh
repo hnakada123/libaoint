@@ -279,10 +279,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
     double prescale,
     const GpuMathTablesView& tables,
     std::size_t nbf,
-    const double* __restrict__ D,
-    bool d_is_sym,
-    double* __restrict__ J,
-    double* __restrict__ K) noexcept
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
+    double* __restrict__ J_batch,
+    double* __restrict__ K_batch) noexcept
 {
     static_assert(La + Lb + Lc + Ld <= 4, "Tier-1 kernel requires L_total <= 4");
     constexpr int kNRoots = (La + Lb + Lc + Ld) / 2 + 1;  // <= 3
@@ -421,28 +423,57 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
     const auto off_j = static_cast<std::size_t>(sj.bf_offset);
     const auto off_k = static_cast<std::size_t>(sk.bf_offset);
     const auto off_l = static_cast<std::size_t>(sl.bf_offset);
+    const std::size_t mat_elems = nbf * nbf;
 
-    int m = 0;
-    for (int a = 0; a < si.dim_out; ++a) {
-        const std::size_t mu = off_i + static_cast<std::size_t>(a);
-        for (int b = 0; b < sj.dim_out; ++b) {
-            const std::size_t nu = off_j + static_cast<std::size_t>(b);
-            double j_ij_acc = 0.0;
-            for (int c = 0; c < sk.dim_out; ++c) {
-                const std::size_t kap = off_k + static_cast<std::size_t>(c);
-                for (int d = 0; d < sl.dim_out; ++d, ++m) {
-                    const std::size_t lam = off_l + static_cast<std::size_t>(d);
-                    scatter_fock_element_atomic_device(
-                        nbf, mu, nu, kap, lam,
-                        scale * eri_out[m], D, d_is_sym, J, K,
-                        (J != nullptr) ? &j_ij_acc : nullptr);
+    for (std::size_t dm = 0; dm < ndens; ++dm) {
+        const double* D = D_batch + dm * mat_elems;
+        const bool d_is_sym =
+            (d_sym_flags != nullptr) ? (gpu_ldg(d_sym_flags + dm) != 0u) : single_d_is_sym;
+        double* J = (J_batch != nullptr) ? (J_batch + dm * mat_elems) : nullptr;
+        double* K = (K_batch != nullptr) ? (K_batch + dm * mat_elems) : nullptr;
+
+        int m = 0;
+        for (int a = 0; a < si.dim_out; ++a) {
+            const std::size_t mu = off_i + static_cast<std::size_t>(a);
+            for (int b = 0; b < sj.dim_out; ++b) {
+                const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                double j_ij_acc = 0.0;
+                for (int c = 0; c < sk.dim_out; ++c) {
+                    const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                    for (int d = 0; d < sl.dim_out; ++d, ++m) {
+                        const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                        scatter_fock_element_atomic_device(
+                            nbf, mu, nu, kap, lam,
+                            scale * eri_out[m], D, d_is_sym, J, K,
+                            (J != nullptr) ? &j_ij_acc : nullptr);
+                    }
                 }
-            }
-            if (J != nullptr && j_ij_acc != 0.0) {
-                gpu_atomic_add_f64(J + mu * nbf + nu, j_ij_acc);
+                if (J != nullptr && j_ij_acc != 0.0) {
+                    gpu_atomic_add_f64(J + mu * nbf + nu, j_ij_acc);
+                }
             }
         }
     }
+}
+
+template <int La, int Lb, int Lc, int Ld>
+LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
+    const GpuShellPairEntry& bp_entry,
+    const GpuShellPairEntry& kp_entry,
+    const GpuShellData* __restrict__ shells,
+    const GpuRysPreparedPair* __restrict__ prim_pairs,
+    const GpuRshParams& rsh,
+    double prescale,
+    const GpuMathTablesView& tables,
+    std::size_t nbf,
+    const double* __restrict__ D,
+    bool d_is_sym,
+    double* __restrict__ J,
+    double* __restrict__ K) noexcept
+{
+    evaluate_and_scatter_tier1_quartet_device<La, Lb, Lc, Ld>(
+        bp_entry, kp_entry, shells, prim_pairs, rsh, prescale, tables,
+        nbf, 1u, D, nullptr, d_is_sym, J, K);
 }
 
 }  // namespace libaoint::gpu::detail

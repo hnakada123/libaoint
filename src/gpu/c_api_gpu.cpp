@@ -517,6 +517,24 @@ libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create(
     return status == LIBAOINT_OK ? result : nullptr;
 }
 
+libaoint_shell_block_norms_t* libaoint_gpu_shell_block_norms_create_batch(
+    const libaoint_basis_t* basis,
+    size_t ndens,
+    const double* D_batch)
+{
+    libaoint_shell_block_norms_t* result = nullptr;
+    const int status = gpu_guard([&] {
+        if (!basis) {
+            throw std::invalid_argument(
+                "libaoint_gpu_shell_block_norms_create_batch: null basis");
+        }
+        libaoint::ShellBlockNorms norms =
+            libaoint::gpu::compute_batch_shell_block_norms(basis->impl, ndens, D_batch);
+        result = new libaoint_shell_block_norms(std::move(norms));
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
 void libaoint_gpu_shell_block_norms_destroy(
     libaoint_shell_block_norms_t* norms)
 {
@@ -563,6 +581,51 @@ int libaoint_gpu_contract_fock_range(
             ev->impl, bra_pair_begin, bra_pair_end,
             D, J, K, ws->impl, cutoff,
             dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_fock_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_fock_batch: null argument");
+        }
+        libaoint::gpu::contract_fock_batch(
+            ev->impl, ndens, D_batch, J_batch, K_batch, ws->impl, cutoff,
+            dnorms_envelope ? &dnorms_envelope->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_fock_batch_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    size_t ndens,
+    const double* D_batch,
+    double* J_batch,
+    double* K_batch,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_fock_batch_range: null argument");
+        }
+        libaoint::gpu::contract_fock_batch_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            ndens, D_batch, J_batch, K_batch, ws->impl, cutoff,
+            dnorms_envelope ? &dnorms_envelope->impl : nullptr);
     });
 }
 
@@ -657,6 +720,112 @@ int libaoint_gpu_contract_2body_deriv2_range(
             D, hess_out, ws->impl,
             j_scale, k_scale, cutoff,
             dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv1_uhf(
+    const libaoint_evaluator_t* ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv1_uhf: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv1_uhf(
+            ev->impl, D_alpha, D_beta, grad_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms_alpha ? &dnorms_alpha->impl : nullptr,
+            dnorms_beta ? &dnorms_beta->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv1_uhf_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D_alpha,
+    const double* D_beta,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv1_uhf_range: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv1_uhf_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            D_alpha, D_beta, grad_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms_alpha ? &dnorms_alpha->impl : nullptr,
+            dnorms_beta ? &dnorms_beta->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv2_uhf(
+    const libaoint_evaluator_t* ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv2_uhf: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv2_uhf(
+            ev->impl, D_alpha, D_beta, hess_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms_alpha ? &dnorms_alpha->impl : nullptr,
+            dnorms_beta ? &dnorms_beta->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2body_deriv2_uhf_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D_alpha,
+    const double* D_beta,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_alpha,
+    const libaoint_shell_block_norms_t* dnorms_beta)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2body_deriv2_uhf_range: null argument");
+        }
+        libaoint::gpu::contract_2body_deriv2_uhf_range(
+            ev->impl, bra_pair_begin, bra_pair_end,
+            D_alpha, D_beta, hess_out, ws->impl,
+            j_scale, k_scale, cutoff,
+            dnorms_alpha ? &dnorms_alpha->impl : nullptr,
+            dnorms_beta ? &dnorms_beta->impl : nullptr);
     });
 }
 
