@@ -22,6 +22,10 @@
 #include <libaoint/deriv_map.h>
 #include <libaoint/tensor.h>
 #include <libaoint/c_api.h>
+#include <libaoint/gpu/workspace.h>
+#include <libaoint/gpu/grid_potential.h>
+#include <libaoint/gpu/contraction.h>
+#include <libaoint/gpu.hpp>
 #include <libaoint.hpp>
 
 #include <array>
@@ -85,6 +89,13 @@ void test_per_instance_shg_ordering_and_molden_equiv()
     // Gaussian and MOLDEN orderings are identical; Standard differs on d-shell m-order.
     expect(out_gau == out_mol, "MOLDEN and Gaussian solid-harmonic orderings match bit-for-bit");
     expect(out_std != out_gau, "per-instance Gaussian ordering differs from Standard on d shells");
+    double rsh_f = 0.0, rsh_e = 0.0, rsh_w = 0.0;
+    expect(ev_std.try_get_rsh_params(rsh_f, rsh_e, rsh_w) &&
+           rsh_f == 1.0 && rsh_e == 0.0 && rsh_w == 0.0,
+           "Evaluator::try_get_rsh_params on Operator::coulomb");
+    Evaluator ev_yuk(ctx, Operator::yukawa, 0, 0.0, 0.5);
+    expect(!ev_yuk.try_get_rsh_params(rsh_f, rsh_e, rsh_w),
+           "Evaluator::try_get_rsh_params returns false on non-RSH operator");
     ws.release();
 
     // Verify per-instance SHGShellOrdering on Engine, GridPotentialEngine, ThreeCenterOverlapEngine
@@ -101,6 +112,12 @@ void test_per_instance_shg_ordering_and_molden_equiv()
 
     const std::array<double, 3> grid_pt{{0.25, -0.4, 0.6}};
     GridPotentialEngine ge_gau(2, 0), ge_mol(2, 0);
+    ge_gau.set_erfx(0.45, 0.75, 0.25);
+    expect(std::abs(ge_gau.full_scale() - 0.25) < 1e-15 &&
+           std::abs(ge_gau.erf_scale() - 0.50) < 1e-15 &&
+           std::abs(ge_gau.omega() - 0.45) < 1e-15,
+           "GridPotentialEngine attenuation const getters");
+    ge_gau.set_coulomb();
     ge_gau.set(SHGShellOrdering_Gaussian);
     ge_mol.set(SHGShellOrdering_MOLDEN);
     double g1[5]{}, g2[5]{};

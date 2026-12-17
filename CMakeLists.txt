@@ -39,6 +39,7 @@ endif()
 
 option(LIBAOINT_NATIVE "Tune for the build machine (-march=native)" ${LIBAOINT_IS_TOP_LEVEL})
 option(LIBAOINT_ENABLE_AVX512 "Enable explicit AVX-512 compiler flags (-mavx512f -mavx512dq -mavx512vl) on x86_64" OFF)
+option(LIBAOINT_ENABLE_CUDA "Build the CUDA GPU backend library (libaoint::gpu)" OFF)
 option(LIBAOINT_BUILD_TESTS "Build the test programs" ${LIBAOINT_IS_TOP_LEVEL})
 option(LIBAOINT_BUILD_EXAMPLES "Build the examples" ${LIBAOINT_IS_TOP_LEVEL})
 option(LIBAOINT_BUILD_BENCHMARKS "Build the quadruple-precision accuracy checks (need libquadmath)" OFF)
@@ -287,6 +288,7 @@ add_library(libaoint
   src/evaluator.cpp
   src/evaluator_deriv.cpp
   src/evaluator_matrix.cpp
+  src/gpu_table_bridge.cpp
   src/grid_potential.cpp
   src/initialize.cpp
   src/overlap_3c.cpp
@@ -313,6 +315,9 @@ target_include_directories(libaoint
 )
 target_compile_definitions(libaoint PRIVATE
   LIBAOINT_DATADIR="${_libaoint_datadir_escaped}")
+if(WIN32 AND BUILD_SHARED_LIBS)
+  target_compile_definitions(libaoint PRIVATE LIBAOINT_SHARED_BUILD)
+endif()
 _libaoint_apply_common_cxx_flags(libaoint)
 target_compile_features(libaoint PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 target_link_libraries(libaoint PUBLIC Threads::Threads)
@@ -359,21 +364,106 @@ target_include_directories(libaoint_libint2_compat INTERFACE
 target_link_libraries(libaoint_libint2_compat INTERFACE libaoint)
 
 # --------------------------------------------------------------------------
+# Optional CUDA GPU backend (`libaoint_gpu` / `libaoint::gpu`)
+# --------------------------------------------------------------------------
+set(_libaoint_install_targets libaoint libaoint_libint2_compat)
+if(LIBAOINT_ENABLE_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+    execute_process(
+      COMMAND nvidia-smi --query-gpu=compute_cap --format=csv,noheader
+      OUTPUT_VARIABLE _libaoint_nv_cc
+      ERROR_QUIET
+      RESULT_VARIABLE _libaoint_nv_res
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_libaoint_nv_res EQUAL 0 AND NOT _libaoint_nv_cc STREQUAL "")
+      string(REGEX REPLACE "\r?\n" ";" _libaoint_nv_cc_list "${_libaoint_nv_cc}")
+      set(_libaoint_detected_archs "")
+      foreach(_cc IN LISTS _libaoint_nv_cc_list)
+        string(STRIP "${_cc}" _cc_s)
+        string(REPLACE "." "" _arch "${_cc_s}")
+        if(_arch MATCHES "^[0-9]+$")
+          list(APPEND _libaoint_detected_archs "${_arch}")
+        endif()
+      endforeach()
+      list(REMOVE_DUPLICATES _libaoint_detected_archs)
+      if(_libaoint_detected_archs)
+        set(CMAKE_CUDA_ARCHITECTURES "${_libaoint_detected_archs}" CACHE STRING "CUDA architectures" FORCE)
+      endif()
+    endif()
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+      set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89;90" CACHE STRING "CUDA architectures" FORCE)
+    endif()
+  endif()
+
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+
+  add_library(libaoint_gpu
+    src/gpu/device_tables.cu
+    src/gpu/fock.cu
+    src/gpu/grid_potential.cu
+    src/gpu/workspace_gpu.cu
+  )
+  add_library(libaoint::gpu ALIAS libaoint_gpu)
+
+  target_include_directories(libaoint_gpu
+    PUBLIC
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu
+  )
+  target_compile_features(libaoint_gpu PUBLIC cxx_std_17)
+  set_target_properties(libaoint_gpu PROPERTIES
+    OUTPUT_NAME aoint_gpu
+    EXPORT_NAME gpu
+    CUDA_STANDARD 17
+    CUDA_STANDARD_REQUIRED ON
+    CUDA_EXTENSIONS OFF
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+    VISIBILITY_INLINES_HIDDEN ON
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR})
+  if(WIN32 AND BUILD_SHARED_LIBS)
+    target_compile_definitions(libaoint_gpu PRIVATE LIBAOINT_SHARED_CONSUME)
+  endif()
+  target_link_libraries(libaoint_gpu
+    PUBLIC libaoint
+    PRIVATE CUDA::cudart)
+  list(APPEND _libaoint_install_targets libaoint_gpu)
+endif()
+
+# --------------------------------------------------------------------------
 # Install / export
 # --------------------------------------------------------------------------
-install(TARGETS libaoint libaoint_libint2_compat EXPORT libaointTargets
+install(TARGETS ${_libaoint_install_targets} EXPORT libaointTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES include/libaoint.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(DIRECTORY include/libaoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(LIBAOINT_ENABLE_CUDA)
+  install(DIRECTORY include/libaoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+else()
+  install(DIRECTORY include/libaoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    PATTERN "gpu.hpp" EXCLUDE
+    PATTERN "gpu" EXCLUDE)
+endif()
 install(FILES LICENSE NOTICE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(EXPORT libaointTargets NAMESPACE libaoint::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libaoint)
 include(CMakePackageConfigHelpers)
+set(_libaoint_cfg_cuda_dep "")
+if(LIBAOINT_ENABLE_CUDA)
+  set(_libaoint_cfg_cuda_dep "find_dependency(CUDAToolkit)\n")
+endif()
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/libaointConfig.cmake
   "include(CMakeFindDependencyMacro)\n"
   "find_dependency(Threads)\n"
+  "${_libaoint_cfg_cuda_dep}"
   "include(\"\${CMAKE_CURRENT_LIST_DIR}/libaointTargets.cmake\")\n")
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/libaointConfigVersion.cmake
@@ -420,6 +510,14 @@ configure_file(
   @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libaoint.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+if(LIBAOINT_ENABLE_CUDA)
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libaoint_gpu.pc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/libaoint_gpu.pc
+    @ONLY)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libaoint_gpu.pc
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+endif()
 
 # --------------------------------------------------------------------------
 # Tests, examples, and benchmarks

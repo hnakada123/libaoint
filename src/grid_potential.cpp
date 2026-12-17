@@ -158,6 +158,21 @@ GridPotentialEngine& GridPotentialEngine::set_attenuation(
     return *this;
 }
 
+double GridPotentialEngine::full_scale() const noexcept
+{
+    return impl_ ? impl_->full_scale : 1.0;
+}
+
+double GridPotentialEngine::erf_scale() const noexcept
+{
+    return impl_ ? impl_->erf_scale : 0.0;
+}
+
+double GridPotentialEngine::omega() const noexcept
+{
+    return impl_ ? impl_->omega : 0.0;
+}
+
 GridPotentialEngine& GridPotentialEngine::set(CartesianShellNormalization norm)
 {
     detail::validate_cartesian_normalization(norm, "libaoint::GridPotentialEngine::set");

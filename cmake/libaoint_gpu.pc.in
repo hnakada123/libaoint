@@ -1,0 +1,12 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=@LIBAOINT_PC_LIBDIR@
+includedir=@LIBAOINT_PC_INCLUDEDIR@
+
+Name: libaoint_gpu
+Description: CUDA GPU backend for libaoint
+Version: @PROJECT_VERSION@
+Requires: libaoint = @PROJECT_VERSION@
+Libs: -L"${libdir}" -laoint_gpu
+Libs.private: -lcudart @LIBAOINT_PC_LIBS_PRIVATE@
+Cflags: -I"${includedir}"

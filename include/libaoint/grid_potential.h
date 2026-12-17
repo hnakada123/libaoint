@@ -51,6 +51,10 @@ public:
     /// Direct linear combination v(r) = full_scale / r + erf_scale * erf(omega r) / r.
     GridPotentialEngine& set_attenuation(double full_scale, double erf_scale, double omega);
 
+    double full_scale() const noexcept;
+    double erf_scale() const noexcept;
+    double omega() const noexcept;
+
     GridPotentialEngine& set(CartesianShellNormalization norm);
     CartesianShellNormalization cartesian_shell_normalization() const noexcept;
 

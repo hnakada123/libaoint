@@ -199,6 +199,13 @@ public:
     /// empty `delcgtg2` / `cgtg` geminal, or zero RSH attenuation).
     bool is_zero_operator() const;
 
+    /// Validates any pending `set_params()` update and, if `oper()` is a
+    /// two-body Coulomb or range-separated Coulomb operator (`coulomb`,
+    /// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`), writes the normalized
+    /// decomposition `full_scale / r12 + erf_scale * erf(omega * r12) / r12`
+    /// (`omega >= 0`) and returns true; otherwise returns false.
+    bool try_get_rsh_params(double& full_scale, double& erf_scale, double& omega) const;
+
     /// Number of shell sets in the full libint2-compatible layout.
     std::size_t nshellsets() const;
 

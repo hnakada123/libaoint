@@ -493,6 +493,20 @@ bool Evaluator::is_zero_operator() const
     return false;
 }
 
+bool Evaluator::try_get_rsh_params(
+    double& full_scale, double& erf_scale, double& omega) const
+{
+    const auto& ev = require_evaluator_impl(impl_);
+    ev.ensure_ready_for_compute();
+    if (detail::is_1body_operator(ev.oper) || ev.baked.use_general_two_body_kernel) {
+        return false;
+    }
+    full_scale = ev.baked.base_qconfig.full_scale;
+    erf_scale = ev.baked.base_qconfig.erf_scale;
+    omega = ev.baked.base_qconfig.omega;
+    return true;
+}
+
 Operator Evaluator::oper() const noexcept { return impl_ ? impl_->oper : Operator::invalid; }
 BraKet Evaluator::braket() const noexcept { return impl_ ? impl_->braket : BraKet::invalid; }
 int Evaluator::deriv_order() const noexcept { return impl_ ? impl_->deriv_order : 0; }
