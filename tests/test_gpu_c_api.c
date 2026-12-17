@@ -2013,6 +2013,229 @@ static void test_phase11_overlap3c_contractions(
     free(D);
 }
 
+static void test_phase12_3c_batch_and_half_transform(
+    libaoint_gpu_workspace_t* gws,
+    libaoint_workspace_t* cws,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t naux = libaoint_basis_nbf(aux_basis);
+    const size_t mat_elems = nbf * nbf;
+    const size_t ndens = 6u; /* > 4 to cross kMaxDf3cBatchSubSize = 4 */
+    const size_t nmo = 5u;
+
+    double* D_batch = (double*)calloc(ndens * mat_elems, sizeof(double));
+    double* c_aux_batch = (double*)calloc(ndens * naux, sizeof(double));
+    double* C_mo = (double*)calloc(nbf * nmo, sizeof(double));
+    libaoint_shell_block_norms_t* env_norms = NULL;
+    size_t d, mu, nu, p, m;
+    int bk_idx;
+
+    for (mu = 0; mu < nbf; ++mu) {
+        for (nu = 0; nu < nbf; ++nu) {
+            /* d=0: symmetric */
+            D_batch[0 * mat_elems + mu * nbf + nu] =
+                0.15 * cos(0.6 * (double)(mu + nu + 1));
+            /* d=1: general non-symmetric */
+            D_batch[1 * mat_elems + mu * nbf + nu] =
+                0.13 * sin(0.8 * (double)(mu + 1) - 0.35 * (double)(nu + 2));
+            /* d=2: strictly upper-triangular */
+            if (mu < nu) {
+                D_batch[2 * mat_elems + mu * nbf + nu] =
+                    0.18 * cos(0.5 * (double)(mu + 2 * nu + 1));
+            }
+            /* d=3: zero */
+            /* d=4: symmetric */
+            D_batch[4 * mat_elems + mu * nbf + nu] =
+                0.11 * sin(0.45 * (double)((mu + 1) * (nu + 1)));
+            /* d=5: strictly lower-triangular */
+            if (mu > nu) {
+                D_batch[5 * mat_elems + mu * nbf + nu] =
+                    0.16 * sin(0.7 * (double)(2 * mu + nu + 1));
+            }
+        }
+    }
+    for (d = 0; d < ndens; ++d) {
+        for (p = 0; p < naux; ++p) {
+            c_aux_batch[d * naux + p] =
+                (d == 3u) ? 0.0 : 0.21 * sin(0.75 * (double)(p + 1) + 0.4 * (double)(d + 1));
+        }
+    }
+    for (nu = 0; nu < nbf; ++nu) {
+        for (m = 0; m < nmo; ++m) {
+            C_mo[nu * nmo + m] = 0.23 * cos(0.5 * (double)(nu + 1) + 0.8 * (double)(m + 1));
+        }
+    }
+
+    env_norms = libaoint_gpu_shell_block_norms_create_batch(obs_basis, ndens, D_batch);
+    expect(env_norms != NULL, "create batch envelope norms for Phase 12 3c contractions");
+
+    for (bk_idx = 0; bk_idx < 2; ++bk_idx) {
+        const int is_xs_xx = (bk_idx == 0);
+        const int braket = is_xs_xx ? LIBAOINT_BRAKET_XS_XX : LIBAOINT_BRAKET_XX_XS;
+        const libaoint_basis_t* bra = is_xs_xx ? aux_basis : obs_basis;
+        const libaoint_basis_t* ket = is_xs_xx ? obs_basis : aux_basis;
+        libaoint_evaluator_t* ev0 = libaoint_evaluator_create(
+            bra, ket, LIBAOINT_OP_ERFX_COULOMB, braket, 0, 0.0);
+
+        const size_t naux_0 = libaoint_basis_shell_size(aux_basis, 0);
+        const size_t naux_1 = libaoint_basis_shell_size(aux_basis, 1);
+        double* blk = (double*)calloc(naux * nbf * nbf, sizeof(double));
+        double* v_gpu = (double*)calloc(ndens * naux, sizeof(double));
+        double* v_ref = (double*)calloc(ndens * naux, sizeof(double));
+        double* J_gpu = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* J_ref = (double*)calloc(ndens * mat_elems, sizeof(double));
+        double* B_gpu = (double*)calloc(naux * nbf * nmo, sizeof(double));
+        double* B_ref = (double*)calloc(naux * nbf * nmo, sizeof(double));
+        double* B_r0 = (double*)calloc(naux_0 * nbf * nmo, sizeof(double));
+        double* B_r1 = (double*)calloc(naux_1 * nbf * nmo, sizeof(double));
+
+        expect(ev0 != NULL &&
+               libaoint_evaluator_set_erfx(ev0, 0.5, 0.85, 0.35) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev0, 1.1) == LIBAOINT_OK,
+               "configure Phase 12 3c d0 erfx Evaluator");
+
+        if (bk_idx == 0) {
+            expect(libaoint_gpu_contract_3c_to_aux_batch(
+                       NULL, ndens, D_batch, v_gpu, gws, 0.0, NULL) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_to_aux_batch(
+                       ev0, ndens, NULL, v_gpu, gws, 0.0, NULL) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_from_aux_batch(
+                       ev0, ndens, NULL, J_gpu, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_half_transform(
+                       ev0, NULL, nmo, B_gpu, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_half_transform_aux_range(
+                       ev0, -1, 1, C_mo, nmo, B_r0, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_3c_half_transform_aux_range(
+                       ev0, 0, 99, C_mo, nmo, B_r0, gws, 0.0) ==
+                       LIBAOINT_ERR_INVALID_ARG,
+                   "validate null/range arguments in Phase 12 C99 entry points");
+
+            /* Zero-count no-op checks */
+            expect(libaoint_gpu_contract_3c_to_aux_batch(
+                       ev0, 0u, NULL, NULL, gws, 0.0, NULL) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_3c_from_aux_batch(
+                       ev0, 0u, NULL, NULL, gws, 0.0) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_3c_half_transform(
+                       ev0, NULL, 0u, NULL, gws, 0.0) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_3c_half_transform_aux_range(
+                       ev0, 1, 1, C_mo, nmo, NULL, gws, 0.0) == LIBAOINT_OK,
+                   "Phase 12 zero-count calls succeed cleanly");
+        }
+
+        expect(libaoint_gpu_contract_3c_to_aux_batch(
+                   ev0, ndens, D_batch, v_gpu, gws, 0.0, env_norms) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_from_aux_batch(
+                   ev0, ndens, c_aux_batch, J_gpu, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_half_transform(
+                   ev0, C_mo, nmo, B_gpu, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_half_transform_aux_range(
+                   ev0, 0, 1, C_mo, nmo, B_r0, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_half_transform_aux_range(
+                   ev0, 1, 2, C_mo, nmo, B_r1, gws, 0.0) == LIBAOINT_OK,
+               "GPU Phase 12 3c batch RI-J and MO half-transform C99 calls");
+
+        expect(libaoint_evaluator_compute3c_block(
+                   ev0,
+                   0, is_xs_xx ? 2 : 3,
+                   0, 3,
+                   0, is_xs_xx ? 3 : 2,
+                   blk, cws, 0.0) == LIBAOINT_OK,
+               "CPU compute3c_block reference for Phase 12");
+
+        for (p = 0; p < naux; ++p) {
+            for (mu = 0; mu < nbf; ++mu) {
+                for (nu = 0; nu < nbf; ++nu) {
+                    const double val = is_xs_xx
+                        ? blk[(p * nbf + mu) * nbf + nu]
+                        : blk[(mu * nbf + nu) * naux + p];
+                    for (d = 0; d < ndens; ++d) {
+                        v_ref[d * naux + p] += val * D_batch[d * mat_elems + mu * nbf + nu];
+                        J_ref[d * mat_elems + mu * nbf + nu] += c_aux_batch[d * naux + p] * val;
+                    }
+                    for (m = 0; m < nmo; ++m) {
+                        B_ref[(p * nbf + mu) * nmo + m] += val * C_mo[nu * nmo + m];
+                    }
+                }
+            }
+        }
+
+        arrays_close(v_gpu, v_ref, ndens * naux, 1e-12, 1e-11,
+                     "C99 GPU contract_3c_to_aux_batch vs CPU");
+        arrays_close(J_gpu, J_ref, ndens * mat_elems, 1e-12, 1e-11,
+                     "C99 GPU contract_3c_from_aux_batch vs CPU");
+        arrays_close(B_gpu, B_ref, naux * nbf * nmo, 1e-12, 1e-11,
+                     "C99 GPU contract_3c_half_transform vs CPU");
+        arrays_close(B_r0, B_gpu, naux_0 * nbf * nmo, 1e-14, 1e-14,
+                     "C99 GPU contract_3c_half_transform_aux_range [0,1)");
+        arrays_close(B_r1, B_gpu + naux_0 * nbf * nmo, naux_1 * nbf * nmo, 1e-14, 1e-14,
+                     "C99 GPU contract_3c_half_transform_aux_range [1,2)");
+
+        free(B_r1);
+        free(B_r0);
+        free(B_ref);
+        free(B_gpu);
+        free(J_ref);
+        free(J_gpu);
+        free(v_ref);
+        free(v_gpu);
+        free(blk);
+        libaoint_evaluator_destroy(ev0);
+    }
+
+    /* Non-Coulomb (`LIBAOINT_OP_CGTG`) error vs CPU fallback across Phase 12 entry points */
+    {
+        const double gem_exp[1] = {0.75};
+        const double gem_cf[1] = {1.0};
+        libaoint_evaluator_t* ev_nc = libaoint_evaluator_create(
+            aux_basis, obs_basis, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XS_XX, 0, 0.0);
+        double* v_fb = (double*)calloc(2u * naux, sizeof(double));
+        double* J_fb = (double*)calloc(2u * mat_elems, sizeof(double));
+        double* B_fb = (double*)calloc(naux * nbf * nmo, sizeof(double));
+
+        expect(ev_nc != NULL &&
+               libaoint_evaluator_set_geminal(ev_nc, 1, gem_exp, gem_cf) == LIBAOINT_OK,
+               "create Phase 12 3c cgtg Evaluator");
+        expect(libaoint_gpu_contract_3c_to_aux_batch(
+                   ev_nc, 2u, D_batch, v_fb, gws, 0.0, NULL) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED &&
+               libaoint_gpu_contract_3c_from_aux_batch(
+                   ev_nc, 2u, c_aux_batch, J_fb, gws, 0.0) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED &&
+               libaoint_gpu_contract_3c_half_transform(
+                   ev_nc, C_mo, nmo, B_fb, gws, 0.0) ==
+                   LIBAOINT_GPU_ERR_UNSUPPORTED,
+               "Phase 12 3c functions return LIBAOINT_GPU_ERR_UNSUPPORTED on FALLBACK_ERROR");
+        expect(libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_CPU) ==
+                   LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_to_aux_batch(
+                   ev_nc, 2u, D_batch, v_fb, gws, 0.0, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_from_aux_batch(
+                   ev_nc, 2u, c_aux_batch, J_fb, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_3c_half_transform(
+                   ev_nc, C_mo, nmo, B_fb, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_ERROR) ==
+                   LIBAOINT_OK,
+               "Phase 12 3c functions delegate cleanly to CPU on FALLBACK_CPU");
+
+        free(B_fb);
+        free(J_fb);
+        free(v_fb);
+        libaoint_evaluator_destroy(ev_nc);
+    }
+
+    libaoint_gpu_shell_block_norms_destroy(env_norms);
+    free(C_mo);
+    free(c_aux_batch);
+    free(D_batch);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -2080,6 +2303,7 @@ int main(void)
         test_phase9_batch_fock_and_uhf_deriv(gws, cws, obs_basis);
         test_phase10_grid_potential_contractions(gws, obs_shells, obs_basis);
         test_phase11_overlap3c_contractions(gws, obs_shells, obs_basis, aux_basis);
+        test_phase12_3c_batch_and_half_transform(gws, cws, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

@@ -2417,6 +2417,267 @@ void test_phase11_overlap_3c_contractions_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase12_3c_batch_and_half_transform_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(32768);
+
+    // OBS shells up to l=4 (g) and AUX shells up to l=5 (h), mixed pure/Cartesian
+    const std::vector<Shell> obs_sh = {
+        Shell({1.9, 0.55}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.05},      {{1, false, {1.0}}},      {{0.0, 0.0, 0.0}}),
+        Shell({0.85},      {{2, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.70},      {{4, false, {1.0}}},      {{-0.5, 0.6, -0.2}}),
+    };
+    const std::vector<int> obs_atoms{0, 0, 1, 2};
+    const BasisContext obs_ctx(obs_sh, obs_atoms);
+
+    const std::vector<Shell> aux_sh = {
+        Shell({1.5, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.02},      {{2, false, {1.0}}},      {{0.35, 0.15, -0.25}}),
+        Shell({0.95},      {{3, true,  {1.0}}},      {{0.7, -0.3, 0.4}}),
+        Shell({0.72},      {{5, true,  {1.0}}},      {{-0.3, -0.5, 0.8}}),
+    };
+    const std::vector<int> aux_atoms{0, 1, 1, 2};
+    const BasisContext aux_ctx(aux_sh, aux_atoms);
+
+    const std::size_t nbf = obs_ctx.nbf();
+    const std::size_t naux = aux_ctx.nbf();
+    const std::size_t mat_elems = nbf * nbf;
+
+    // 7 densities (> kMaxDf3cBatchSubSize = 4, crossing sub-batch boundary):
+    //   d=0: symmetric, d=1: general non-symmetric, d=2: strictly upper-triangular (i < j),
+    //   d=3: all-zero, d=4: symmetric, d=5: strictly lower-triangular (i > j), d=6: general
+    constexpr std::size_t kNdens = 7;
+    std::vector<double> D_batch(kNdens * mat_elems, 0.0);
+    std::vector<double> c_aux_batch(kNdens * naux, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+            D_batch[0 * mat_elems + mu * nbf + nu] =
+                0.15 * std::cos(0.6 * static_cast<double>(mu + nu + 1));
+            D_batch[1 * mat_elems + mu * nbf + nu] =
+                0.13 * std::sin(0.8 * static_cast<double>(mu + 1) -
+                                0.35 * static_cast<double>(nu + 2));
+            if (mu < nu) {
+                D_batch[2 * mat_elems + mu * nbf + nu] =
+                    0.18 * std::cos(0.5 * static_cast<double>(mu + 2 * nu + 1));
+            }
+            D_batch[4 * mat_elems + mu * nbf + nu] =
+                0.11 * std::sin(0.45 * static_cast<double>((mu + 1) * (nu + 1)));
+            if (mu > nu) {
+                D_batch[5 * mat_elems + mu * nbf + nu] =
+                    0.16 * std::sin(0.7 * static_cast<double>(2 * mu + nu + 1));
+            }
+            D_batch[6 * mat_elems + mu * nbf + nu] =
+                0.12 * std::cos(0.55 * static_cast<double>(mu + 2) -
+                                0.65 * static_cast<double>(nu + 1));
+        }
+    }
+    for (std::size_t v = 0; v < kNdens; ++v) {
+        for (std::size_t p = 0; p < naux; ++p) {
+            c_aux_batch[v * naux + p] =
+                (v == 3) ? 0.0
+                         : 0.19 * std::sin(0.75 * static_cast<double>(p + 1) +
+                                           0.4 * static_cast<double>(v + 1));
+        }
+    }
+
+    constexpr std::size_t kNmo = 6;
+    std::vector<double> C_mo(nbf * kNmo, 0.0);
+    for (std::size_t nu = 0; nu < nbf; ++nu) {
+        for (std::size_t m = 0; m < kNmo; ++m) {
+            // m = 2: localized MO nonzero only on last shell to exercise MO L1 screening
+            if (m == 2 && nu < obs_ctx.shell_bf_offset(3)) {
+                C_mo[nu * kNmo + m] = 0.0;
+            } else {
+                C_mo[nu * kNmo + m] =
+                    0.22 * std::cos(0.5 * static_cast<double>(nu + 1) +
+                                    0.8 * static_cast<double>(m + 1));
+            }
+        }
+    }
+
+    const ShellBlockNorms env_norms =
+        gpu::compute_batch_shell_block_norms(obs_ctx, kNdens, D_batch.data());
+    const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+    const SchwarzBounds sb(
+        obs_ctx, aux_ctx, Operator::erfx_coulomb, 0, erfx_p,
+        CartesianShellNormalization::uniform, SHGShellOrdering_Gaussian);
+
+    // Positive-definite symmetric synthetic V_inv for RI-K exchange check
+    std::vector<double> V_inv(naux * naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+        V_inv[p * naux + p] = 1.25 + 0.03 * static_cast<double>(p);
+        for (std::size_t q = p + 1; q < naux; ++q) {
+            const double val = 0.04 * std::cos(0.3 * static_cast<double>(p + q + 1));
+            V_inv[p * naux + q] = val;
+            V_inv[q * naux + p] = val;
+        }
+    }
+
+    for (const BraKet bk : {BraKet::xs_xx, BraKet::xx_xs}) {
+        const bool is_xs_xx = (bk == BraKet::xs_xx);
+        const BasisContext& bra = is_xs_xx ? aux_ctx : obs_ctx;
+        const BasisContext& ket = is_xs_xx ? obs_ctx : aux_ctx;
+
+        Evaluator ev0(bra, ket, Operator::erfx_coulomb, 0, 0.0, erfx_p, bk);
+        ev0.set(CartesianShellNormalization::uniform)
+           .set(SHGShellOrdering_Gaussian)
+           .set_schwarz_bounds(&sb)
+           .prescale_by(1.12);
+
+        // Zero-count no-op checks
+        gpu::contract_3c_to_aux_batch(ev0, 0u, nullptr, nullptr, gpu_ws, 0.0);
+        gpu::contract_3c_from_aux_batch(ev0, 0u, nullptr, nullptr, gpu_ws, 0.0);
+        gpu::contract_3c_half_transform(ev0, nullptr, 0u, nullptr, gpu_ws, 0.0);
+        gpu::contract_3c_half_transform_aux_range(ev0, 2, 2, C_mo.data(), kNmo, nullptr, gpu_ws, 0.0);
+
+        std::vector<double> v_batch_gpu(kNdens * naux, -1.0);
+        std::vector<double> J_batch_gpu(kNdens * mat_elems, -1.0);
+        std::vector<double> B_gpu(naux * nbf * kNmo, -1.0);
+        gpu::contract_3c_to_aux_batch(
+            ev0, kNdens, D_batch.data(), v_batch_gpu.data(), gpu_ws, 0.0, &env_norms);
+        gpu::contract_3c_from_aux_batch(
+            ev0, kNdens, c_aux_batch.data(), J_batch_gpu.data(), gpu_ws, 0.0);
+        gpu::contract_3c_half_transform(
+            ev0, C_mo.data(), kNmo, B_gpu.data(), gpu_ws, 0.0);
+
+        // Aux-range concatenation `[0, 2) + [2, 4)` must equal full `B_gpu`
+        const std::size_t naux_0 = aux_ctx.shell_range_nbf(0, 2);
+        const std::size_t naux_1 = aux_ctx.shell_range_nbf(2, aux_ctx.nshells());
+        std::vector<double> B_r0(naux_0 * nbf * kNmo, -1.0);
+        std::vector<double> B_r1(naux_1 * nbf * kNmo, -1.0);
+        gpu::contract_3c_half_transform_aux_range(
+            ev0, 0, 2, C_mo.data(), kNmo, B_r0.data(), gpu_ws, 0.0);
+        gpu::contract_3c_half_transform_aux_range(
+            ev0, 2, aux_ctx.nshells(), C_mo.data(), kNmo, B_r1.data(), gpu_ws, 0.0);
+
+        // CPU reference 3c tensor
+        std::vector<double> blk(naux * nbf * nbf, 0.0);
+        ev0.compute3c_block(
+            0, bra.nshells(),
+            0, obs_ctx.nshells(),
+            0, ket.nshells(),
+            blk.data(), cpu_ws, 0.0);
+
+        std::vector<double> v_ref(kNdens * naux, 0.0);
+        std::vector<double> J_ref(kNdens * mat_elems, 0.0);
+        std::vector<double> B_ref(naux * nbf * kNmo, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t mu = 0; mu < nbf; ++mu) {
+                for (std::size_t nu = 0; nu < nbf; ++nu) {
+                    const double eri3 = is_xs_xx
+                        ? blk[(p * nbf + mu) * nbf + nu]
+                        : blk[(mu * nbf + nu) * naux + p];
+                    for (std::size_t d = 0; d < kNdens; ++d) {
+                        v_ref[d * naux + p] += eri3 * D_batch[d * mat_elems + mu * nbf + nu];
+                        J_ref[d * mat_elems + mu * nbf + nu] += c_aux_batch[d * naux + p] * eri3;
+                    }
+                    for (std::size_t m = 0; m < kNmo; ++m) {
+                        B_ref[(p * nbf + mu) * kNmo + m] += eri3 * C_mo[nu * kNmo + m];
+                    }
+                }
+            }
+        }
+
+        for (std::size_t k = 0; k < kNdens * naux; ++k) {
+            st.check(v_batch_gpu[k], v_ref[k], 1e-12, 1e-11, "contract_3c_to_aux_batch vs CPU");
+        }
+        for (std::size_t k = 0; k < kNdens * mat_elems; ++k) {
+            st.check(J_batch_gpu[k], J_ref[k], 1e-12, 1e-11, "contract_3c_from_aux_batch vs CPU");
+        }
+        for (std::size_t k = 0; k < naux * nbf * kNmo; ++k) {
+            st.check(B_gpu[k], B_ref[k], 1e-12, 1e-11, "contract_3c_half_transform vs CPU");
+        }
+        for (std::size_t k = 0; k < B_r0.size(); ++k) {
+            st.check(B_r0[k], B_gpu[k], 1e-14, 1e-14,
+                     "contract_3c_half_transform_aux_range [0,2) slice");
+        }
+        for (std::size_t k = 0; k < B_r1.size(); ++k) {
+            st.check(B_r1[k], B_gpu[B_r0.size() + k], 1e-14, 1e-14,
+                     "contract_3c_half_transform_aux_range [2,end) slice");
+        }
+
+        // Bilinear batch duality per slot d: <c_d, v_d> == Tr[D_d^T J_d]
+        for (std::size_t d = 0; d < kNdens; ++d) {
+            double lhs = 0.0, rhs = 0.0;
+            for (std::size_t p = 0; p < naux; ++p) {
+                lhs += c_aux_batch[d * naux + p] * v_batch_gpu[d * naux + p];
+            }
+            for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+                rhs += D_batch[d * mat_elems + idx] * J_batch_gpu[d * mat_elems + idx];
+            }
+            st.check(lhs, rhs, 1e-12, 1e-11, "3c batch bilinear duality");
+        }
+
+        // RI-K exchange assembly from B_gpu vs B_ref:
+        //   K_{mu,nu} = sum_{P,Q,m} B_{P,mu,m} * V_inv_{P,Q} * B_{Q,nu,m}
+        std::vector<double> K_gpu_rik(mat_elems, 0.0), K_ref_rik(mat_elems, 0.0);
+        for (std::size_t p = 0; p < naux; ++p) {
+            for (std::size_t q = 0; q < naux; ++q) {
+                const double vpq = V_inv[p * naux + q];
+                for (std::size_t mu = 0; mu < nbf; ++mu) {
+                    for (std::size_t nu = 0; nu < nbf; ++nu) {
+                        double dot_g = 0.0, dot_r = 0.0;
+                        for (std::size_t m = 0; m < kNmo; ++m) {
+                            dot_g += B_gpu[(p * nbf + mu) * kNmo + m] *
+                                     B_gpu[(q * nbf + nu) * kNmo + m];
+                            dot_r += B_ref[(p * nbf + mu) * kNmo + m] *
+                                     B_ref[(q * nbf + nu) * kNmo + m];
+                        }
+                        K_gpu_rik[mu * nbf + nu] += vpq * dot_g;
+                        K_ref_rik[mu * nbf + nu] += vpq * dot_r;
+                    }
+                }
+            }
+        }
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+            st.check(K_gpu_rik[idx], K_ref_rik[idx], 1e-12, 1e-11, "RI-K exchange from B_gpu");
+        }
+    }
+
+    // Non-Coulomb (`Operator::cgtg`) FallbackPolicy::error vs cpu_fallback
+    {
+        const ContractedGaussianGeminal gem{{0.8, 1.0}};
+        Evaluator ev_nc(aux_ctx, obs_ctx, Operator::cgtg, 0, 0.0, gem, BraKet::xs_xx);
+        std::vector<double> v_fb(2 * naux, 0.0);
+        std::vector<double> J_fb(2 * mat_elems, 0.0);
+        std::vector<double> B_fb(naux * nbf * kNmo, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_to_aux_batch(ev_nc, 2, D_batch.data(), v_fb.data(), gpu_ws); },
+            "contract_3c_to_aux_batch throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_from_aux_batch(ev_nc, 2, c_aux_batch.data(), J_fb.data(), gpu_ws); },
+            "contract_3c_from_aux_batch throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_3c_half_transform(ev_nc, C_mo.data(), kNmo, B_fb.data(), gpu_ws); },
+            "contract_3c_half_transform throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::contract_3c_to_aux_batch(ev_nc, 2, D_batch.data(), v_fb.data(), fb_ws);
+        gpu::contract_3c_from_aux_batch(ev_nc, 2, c_aux_batch.data(), J_fb.data(), fb_ws);
+        gpu::contract_3c_half_transform(ev_nc, C_mo.data(), kNmo, B_fb.data(), fb_ws);
+
+        std::vector<double> v_single(naux, 0.0), J_single(mat_elems, 0.0);
+        gpu::contract_3c_to_aux(ev_nc, D_batch.data() + mat_elems, v_single.data(), fb_ws);
+        gpu::contract_3c_from_aux(ev_nc, c_aux_batch.data() + naux, J_single.data(), fb_ws);
+        for (std::size_t p = 0; p < naux; ++p) {
+            st.check(v_fb[naux + p], v_single[p], 1e-13, 1e-13,
+                     "contract_3c_to_aux_batch CPU fallback matches single-density");
+        }
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+            st.check(J_fb[mat_elems + idx], J_single[idx], 1e-13, 1e-13,
+                     "contract_3c_from_aux_batch CPU fallback matches single-vector");
+        }
+    }
+
+    st.report("GPU Phase 12: 3c DF multi-density batch RI-J & MO half-transformation");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -2442,6 +2703,7 @@ int main()
     test_phase9_batch_fock_and_uhf_deriv_gpu();
     test_phase10_grid_potential_contractions_gpu();
     test_phase11_overlap_3c_contractions_gpu();
+    test_phase12_3c_batch_and_half_transform_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

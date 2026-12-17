@@ -1164,4 +1164,80 @@ int libaoint_gpu_contract_3c_deriv2(
     });
 }
 
+int libaoint_gpu_contract_3c_to_aux_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    double* v_aux_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_to_aux_batch: null argument");
+        }
+        libaoint::gpu::contract_3c_to_aux_batch(
+            ev->impl, ndens, D_batch, v_aux_batch_out, ws->impl, cutoff,
+            dnorms_envelope ? &dnorms_envelope->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_3c_from_aux_batch(
+    const libaoint_evaluator_t* ev,
+    size_t nvecs,
+    const double* c_aux_batch,
+    double* J_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_from_aux_batch: null argument");
+        }
+        libaoint::gpu::contract_3c_from_aux_batch(
+            ev->impl, nvecs, c_aux_batch, J_batch_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_half_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C_mo,
+    size_t nmo,
+    double* B_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_half_transform: null argument");
+        }
+        libaoint::gpu::contract_3c_half_transform(
+            ev->impl, C_mo, nmo, B_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_3c_half_transform_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_mo,
+    size_t nmo,
+    double* B_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_3c_half_transform_aux_range: null argument");
+        }
+        libaoint::gpu::contract_3c_half_transform_aux_range(
+            ev->impl, aux_sh_begin, aux_sh_end, C_mo, nmo, B_out, ws->impl, cutoff);
+    });
+}
+
 }  // extern "C"

@@ -14,7 +14,8 @@
  *   - 3-center 1-electron overlap block evaluation and whole-basis direct
  *     contractions (`to_aux`, `from_aux`, `deriv1`, `deriv2`, d0..d2),
  *   - whole-matrix and shell-slice block Evaluator drivers (all 11 1-electron
- *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF),
+ *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF,
+ *     including multi-density batch 3c RI-J and 3c MO half-transformation),
  *   - reusable density-matrix ShellBlockNorms (single & multi-density batch)
  *     and 4-center 2-electron direct contraction drivers (single & multi-density
  *     batch J/K Fock d0, closed-shell / general & open-shell UHF nuclear
@@ -764,6 +765,70 @@ int libaoint_gpu_contract_3c_deriv2(
     libaoint_gpu_workspace_t* ws,
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
+
+/* Project `ndens` packed `nbf x nbf` row-major orbital density matrices
+ * `D_batch` (`[ndens, nbf, nbf]`, each symmetric or general) onto the
+ * auxiliary fitting basis using 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`), writing
+ * zero-initialized host `v_aux_batch_out` (`[ndens, naux]`):
+ *   `v_aux_batch_out[d * naux + P] = sum_{mu, nu} (P | mu nu) * D_batch[d * nbf^2 + mu * nbf + nu]`.
+ * Optional `dnorms_envelope` (may be NULL, e.g. from
+ * `libaoint_gpu_shell_block_norms_create_batch`) must bound all `ndens`
+ * density matrices on the orbital basis.
+ */
+int libaoint_gpu_contract_3c_to_aux_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    double* v_aux_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Assemble `nvecs` packed symmetric `nbf x nbf` row-major orbital Coulomb
+ * matrices `J_batch_out` (`[nvecs, nbf, nbf]`, zero-initialized by this call)
+ * simultaneously from `nvecs` packed length-`naux` auxiliary fitting vectors
+ * `c_aux_batch` (`[nvecs, naux]`) using 3-center DF integrals
+ * (`deriv_order == 0`, `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`):
+ *   `J_batch_out[v * nbf^2 + mu * nbf + nu] = sum_{P} c_aux_batch[v * naux + P] * (P | mu nu)`.
+ */
+int libaoint_gpu_contract_3c_from_aux_batch(
+    const libaoint_evaluator_t* ev,
+    size_t nvecs,
+    const double* c_aux_batch,
+    double* J_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Half-transform 3-center DF integrals (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XS_XX` or `LIBAOINT_BRAKET_XX_XS`) directly on
+ * the GPU with an `nbf x nmo` row-major orbital coefficient matrix `C_mo`
+ * (`C_mo[nu * nmo + m]`) into zero-initialized row-major host `B_out` of
+ * shape `[naux, nbf, nmo]`:
+ *   `B_out[(P * nbf + mu) * nmo + m] = sum_{nu = 0..nbf-1} (P | mu nu) * C_mo[nu * nmo + m]`.
+ */
+int libaoint_gpu_contract_3c_half_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C_mo,
+    size_t nmo,
+    double* B_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Auxiliary-shell-slice partitioned `libaoint_gpu_contract_3c_half_transform`
+ * over `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= nshells(aux_basis)`),
+ * writing zero-initialized row-major host `B_out` of shape `[naux_sub, nbf, nmo]`
+ * (`naux_sub = shell_range_nbf(aux_basis, aux_sh_begin, aux_sh_end)`).
+ */
+int libaoint_gpu_contract_3c_half_transform_aux_range(
+    const libaoint_evaluator_t* ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_mo,
+    size_t nmo,
+    double* B_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
 
 #ifdef __cplusplus
 }

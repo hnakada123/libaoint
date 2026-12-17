@@ -729,6 +729,57 @@ void test_per_call_enforce_unit_norm()
                     libaoint_gpu_workspace_t*, double,
                     const libaoint_shell_block_norms_t*)>::value,
         "libaoint_gpu_contract_overlap3c_deriv2 C ABI signature");
+
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_to_aux_batch),
+            void (*)(const libaoint::Evaluator&, std::size_t, const double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_3c_to_aux_batch signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_from_aux_batch),
+            void (*)(const libaoint::Evaluator&, std::size_t, const double*, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_3c_from_aux_batch signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_half_transform),
+            void (*)(const libaoint::Evaluator&, const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_3c_half_transform signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_3c_half_transform_aux_range),
+            void (*)(const libaoint::Evaluator&, int, int, const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_3c_half_transform_aux_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_to_aux_batch),
+            int (*)(const libaoint_evaluator_t*, std::size_t, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_3c_to_aux_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_from_aux_batch),
+            int (*)(const libaoint_evaluator_t*, std::size_t, const double*, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_3c_from_aux_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_half_transform),
+            int (*)(const libaoint_evaluator_t*, const double*, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_3c_half_transform C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_3c_half_transform_aux_range),
+            int (*)(const libaoint_evaluator_t*, int, int, const double*, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_3c_half_transform_aux_range C ABI signature");
 }
 
 }  // namespace

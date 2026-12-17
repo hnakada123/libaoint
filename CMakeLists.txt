@@ -404,6 +404,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/deriv2.cu
     src/gpu/device_tables.cu
     src/gpu/df.cu
+    src/gpu/df_batch_half.cu
     src/gpu/df_contraction.cu
     src/gpu/fock.cu
     src/gpu/grid_potential.cu

@@ -10,7 +10,8 @@
 //   - 2-centre density-fitting metric (`BraKet::xs_xs`, Coulomb / RSH):
 //       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
 //   - 3-centre density-fitting (`BraKet::xs_xx`, `BraKet::xx_xs`, Coulomb / RSH):
-//       RI-J auxiliary projection & Coulomb assembly (`d0`),
+//       RI-J auxiliary projection & Coulomb assembly (`d0`, single & multi-density
+//       batch), MO half-transformation (`d0`, RI-K / RI-MP2 / RI-TDDFT),
 //       nuclear gradient (`d1`), and nuclear Hessian (`d2`)
 
 #pragma once
@@ -392,5 +393,80 @@ void contract_3c_deriv2(
     Workspace& ws,
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms = nullptr);
+
+/// Projects `ndens` packed `nbf x nbf` row-major orbital density matrices
+/// `D_batch` (`[ndens, nbf, nbf]`, each individually symmetric or general)
+/// simultaneously onto the auxiliary fitting basis using 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`),
+/// writing host `v_aux_batch_out` (`[ndens, naux]`, zero-initialized by this call):
+///   `v_aux_batch_out[d * naux + P] = sum_{mu, nu} (P | mu nu) * D_batch[d * nbf^2 + mu * nbf + nu]`.
+///
+/// If `dnorms_envelope != nullptr`, it must be an envelope `ShellBlockNorms` on
+/// the orbital basis bounding all `ndens` density matrices (e.g. from
+/// `compute_batch_shell_block_norms`).
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_to_aux_batch(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_batch,
+    double* v_aux_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
+
+/// Assembles `nvecs` packed symmetric `nbf x nbf` row-major orbital Coulomb
+/// matrices `J_batch_out` (`[nvecs, nbf, nbf]`, zero-initialized by this call)
+/// simultaneously from `nvecs` packed length-`naux` auxiliary fitting vectors
+/// `c_aux_batch` (`[nvecs, naux]`) using 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`):
+///   `J_batch_out[v * nbf^2 + mu * nbf + nu] = sum_{P} c_aux_batch[v * naux + P] * (P | mu nu)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_from_aux_batch(
+    const Evaluator& ev,
+    std::size_t nvecs,
+    const double* c_aux_batch,
+    double* J_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Half-transforms 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) directly on the GPU with
+/// an `nbf x nmo` row-major orbital coefficient matrix `C_mo` (`C_mo[nu * nmo + m]`)
+/// into row-major host `B_out` of shape `[naux, nbf, nmo]` (zero-initialized by
+/// this call), for RI-K exchange, RI-MP2 / RI-RPA / GW, and RI-TDDFT:
+///   `B_out[(P * nbf + mu) * nmo + m] = sum_{nu = 0..nbf-1} (P | mu nu) * C_mo[nu * nmo + m]`.
+///
+/// Exploits `<P | mu nu> == <P | nu mu>` over canonical orbital shell pairs
+/// `(i >= j)`. Natively accelerated on the GPU for Coulomb-family operators
+/// (`l_aux <= 7`, `l_obs <= 6`); for non-Coulomb-family two-body operators,
+/// obeys `ws.fallback_policy()`.
+void contract_3c_half_transform(
+    const Evaluator& ev,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_half_transform` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// writing row-major host `B_out` of shape `[naux_sub, nbf, nmo]`
+/// (`naux_sub = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end)`,
+/// zero-initialized by this call) so large systems can stream or distribute
+/// auxiliary shell slices across GPUs in bounded memory.
+void contract_3c_half_transform_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_out,
+    Workspace& ws,
+    double cutoff = -1.0);
 
 }  // namespace libaoint::gpu
