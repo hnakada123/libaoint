@@ -2210,6 +2210,213 @@ void test_phase10_grid_potential_contractions_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase11_overlap_3c_contractions_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    const std::vector<Shell> obs_shells{
+        Shell({1.8, 0.50}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),   // s (atom 0)
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),   // p (atom 0, shared)
+        Shell({0.86},      {{2, true,  {1.0}}},        {{0.7, -0.3, 0.4}}),  // d pure (atom 1)
+        Shell({0.72},      {{3, true,  {1.0}}},        {{-0.5, 0.6, -0.2}}), // f pure (floating -1)
+        Shell({0.63},      {{4, false, {1.0}}},        {{0.3, 0.5, 0.8}}),   // g cart (atom 2)
+    };
+    const std::vector<int> obs_atoms{0, 0, 1, -1, 2};
+    const BasisContext obs_ctx(obs_shells, obs_atoms);
+
+    const std::vector<Shell> aux_shells{
+        Shell({2.1},  {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}),   // s (atom 0)
+        Shell({0.95}, {{2, true,  {1.0}}}, {{0.7, -0.3, 0.4}}),  // d pure (atom 1)
+        Shell({0.68}, {{5, true,  {1.0}}}, {{0.2, -0.4, 0.5}}),  // h pure (atom 3, l=5!)
+    };
+    const std::vector<int> aux_atoms{0, 1, 3};
+    const BasisContext aux_ctx(aux_shells, aux_atoms);
+
+    const std::size_t nbf = obs_ctx.nbf();
+    const std::size_t naux = aux_ctx.nbf();
+    const int natoms = std::max(aux_ctx.natoms(), obs_ctx.natoms());
+    const std::size_t ncoords = static_cast<std::size_t>(3 * natoms);
+
+    std::vector<double> D(nbf * nbf, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+            D[mu * nbf + nu] =
+                0.22 * std::sin(0.37 * static_cast<double>(mu + 1) -
+                                0.51 * static_cast<double>(nu + 2));
+        }
+    }
+    std::vector<double> c_aux(naux, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+        c_aux[p] = 0.29 * std::cos(0.43 * static_cast<double>(p + 1));
+    }
+
+    const ShellBlockNorms dnorms = compute_shell_block_norms(obs_ctx, D.data());
+    gpu::Workspace gws(0);
+    Workspace cws(16384);
+
+    // 1. d0: `to_aux`, `from_aux`, screening, single-basis overload, and adjoint duality
+    {
+        ThreeCenterOverlapEngine eng0(5, 0);
+        eng0.set(CartesianShellNormalization::uniform);
+        eng0.set(SHGShellOrdering_Gaussian);
+        eng0.prescale_by(1.17);
+
+        std::vector<double> s_gpu(naux, -1.0);
+        std::vector<double> s_scr(naux, -1.0);
+        std::vector<double> V_gpu(nbf * nbf, -1.0);
+        gpu::contract_overlap_3c_to_aux(
+            eng0, aux_ctx, obs_ctx, D.data(), s_gpu.data(), gws);
+        gpu::contract_overlap_3c_to_aux(
+            eng0, aux_ctx, obs_ctx, D.data(), s_scr.data(), gws, 1e-13, &dnorms);
+        gpu::contract_overlap_3c_from_aux(
+            eng0, aux_ctx, obs_ctx, c_aux.data(), V_gpu.data(), gws);
+
+        std::vector<double> s_ref(naux, 0.0);
+        std::vector<double> V_ref(nbf * nbf, 0.0);
+        std::vector<double> tile;
+        for (int p = 0; p < aux_ctx.nshells(); ++p) {
+            const std::size_t np = aux_ctx.shell_size(p), bfp = aux_ctx.shell_bf_offset(p);
+            for (int i = 0; i < obs_ctx.nshells(); ++i) {
+                const std::size_t ni = obs_ctx.shell_size(i), bfi = obs_ctx.shell_bf_offset(i);
+                for (int j = 0; j < obs_ctx.nshells(); ++j) {
+                    const std::size_t nj = obs_ctx.shell_size(j), bfj = obs_ctx.shell_bf_offset(j);
+                    tile.assign(np * ni * nj, 0.0);
+                    eng0.compute(aux_ctx, p, obs_ctx, i, obs_ctx, j, tile.data(), cws);
+                    for (std::size_t a = 0; a < np; ++a) {
+                        for (std::size_t b = 0; b < ni; ++b) {
+                            for (std::size_t c = 0; c < nj; ++c) {
+                                const double val = tile[(a * ni + b) * nj + c];
+                                s_ref[bfp + a] += val * D[(bfi + b) * nbf + (bfj + c)];
+                                V_ref[(bfi + b) * nbf + (bfj + c)] += c_aux[bfp + a] * val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (std::size_t p = 0; p < naux; ++p) {
+            st.check(s_gpu[p], s_ref[p], 1e-12, 1e-11, "contract_overlap_3c_to_aux d0");
+            st.check(s_scr[p], s_ref[p], 1e-11, 1e-10, "contract_overlap_3c_to_aux screened");
+        }
+        for (std::size_t k = 0; k < nbf * nbf; ++k) {
+            st.check(V_gpu[k], V_ref[k], 1e-12, 1e-11, "contract_overlap_3c_from_aux d0");
+        }
+
+        double lhs = 0.0, rhs = 0.0;
+        for (std::size_t k = 0; k < nbf * nbf; ++k) lhs += D[k] * V_gpu[k];
+        for (std::size_t p = 0; p < naux; ++p) rhs += c_aux[p] * s_gpu[p];
+        st.check(lhs, rhs, 1e-12, 1e-11, "overlap_3c d0 adjoint duality");
+    }
+
+    // 2. d1: `contract_overlap_3c_deriv1`
+    {
+        ThreeCenterOverlapEngine eng1(5, 1);
+        eng1.set(CartesianShellNormalization::uniform);
+        eng1.set(SHGShellOrdering_Gaussian);
+        eng1.prescale_by(1.13);
+
+        std::vector<double> g_gpu(ncoords, -1.0);
+        gpu::contract_overlap_3c_deriv1(
+            eng1, aux_ctx, obs_ctx, c_aux.data(), D.data(), g_gpu.data(), gws, 1e-14, &dnorms);
+
+        std::vector<double> g_ref(ncoords, 0.0);
+        std::vector<double> tile;
+        for (int p = 0; p < aux_ctx.nshells(); ++p) {
+            const int ap = aux_ctx.shell_atom(p);
+            const std::size_t np = aux_ctx.shell_size(p), bfp = aux_ctx.shell_bf_offset(p);
+            for (int i = 0; i < obs_ctx.nshells(); ++i) {
+                const int ai = obs_ctx.shell_atom(i);
+                const std::size_t ni = obs_ctx.shell_size(i), bfi = obs_ctx.shell_bf_offset(i);
+                for (int j = 0; j < obs_ctx.nshells(); ++j) {
+                    const int aj = obs_ctx.shell_atom(j);
+                    const std::size_t nj = obs_ctx.shell_size(j), bfj = obs_ctx.shell_bf_offset(j);
+                    const std::size_t vol = np * ni * nj;
+                    tile.assign(9u * vol, 0.0);
+                    eng1.compute(aux_ctx, p, obs_ctx, i, obs_ctx, j, tile.data(), cws);
+                    const int atoms3[3] = {ap, ai, aj};
+                    for (std::size_t a = 0; a < np; ++a)
+                        for (std::size_t b = 0; b < ni; ++b)
+                            for (std::size_t c = 0; c < nj; ++c) {
+                                const double w = c_aux[bfp + a] * D[(bfi + b) * nbf + (bfj + c)];
+                                const std::size_t idx = (a * ni + b) * nj + c;
+                                for (int slot = 0; slot < 3; ++slot) {
+                                    if (atoms3[slot] < 0) continue;
+                                    for (int ax = 0; ax < 3; ++ax) {
+                                        g_ref[static_cast<std::size_t>(3 * atoms3[slot] + ax)] +=
+                                            w * tile[static_cast<std::size_t>(3 * slot + ax) * vol + idx];
+                                    }
+                                }
+                            }
+                }
+            }
+        }
+        for (std::size_t c = 0; c < ncoords; ++c) {
+            st.check(g_gpu[c], g_ref[c], 1e-11, 1e-10, "contract_overlap_3c_deriv1");
+        }
+    }
+
+    // 3. d2: `contract_overlap_3c_deriv2`
+    {
+        ThreeCenterOverlapEngine eng2(5, 2);
+        eng2.set(CartesianShellNormalization::uniform);
+        eng2.set(SHGShellOrdering_Gaussian);
+        eng2.prescale_by(1.09);
+
+        std::vector<double> h_gpu(ncoords * ncoords, -1.0);
+        gpu::contract_overlap_3c_deriv2(
+            eng2, aux_ctx, obs_ctx, c_aux.data(), D.data(), h_gpu.data(), gws, 1e-14, &dnorms);
+
+        auto tri9 = [](int u, int v) -> std::size_t {
+            if (u > v) std::swap(u, v);
+            return static_cast<std::size_t>(u * 9 - (u * (u - 1)) / 2 + (v - u));
+        };
+
+        std::vector<double> h_ref(ncoords * ncoords, 0.0);
+        std::vector<double> tile;
+        for (int p = 0; p < aux_ctx.nshells(); ++p) {
+            const int ap = aux_ctx.shell_atom(p);
+            const std::size_t np = aux_ctx.shell_size(p), bfp = aux_ctx.shell_bf_offset(p);
+            for (int i = 0; i < obs_ctx.nshells(); ++i) {
+                const int ai = obs_ctx.shell_atom(i);
+                const std::size_t ni = obs_ctx.shell_size(i), bfi = obs_ctx.shell_bf_offset(i);
+                for (int j = 0; j < obs_ctx.nshells(); ++j) {
+                    const int aj = obs_ctx.shell_atom(j);
+                    const std::size_t nj = obs_ctx.shell_size(j), bfj = obs_ctx.shell_bf_offset(j);
+                    const std::size_t vol = np * ni * nj;
+                    tile.assign(45u * vol, 0.0);
+                    eng2.compute(aux_ctx, p, obs_ctx, i, obs_ctx, j, tile.data(), cws);
+                    const int atoms3[3] = {ap, ai, aj};
+                    for (std::size_t a = 0; a < np; ++a)
+                        for (std::size_t b = 0; b < ni; ++b)
+                            for (std::size_t c = 0; c < nj; ++c) {
+                                const double w = c_aux[bfp + a] * D[(bfi + b) * nbf + (bfj + c)];
+                                const std::size_t idx = (a * ni + b) * nj + c;
+                                for (int c1 = 0; c1 < 9; ++c1) {
+                                    const int a1 = atoms3[c1 / 3];
+                                    if (a1 < 0) continue;
+                                    for (int c2 = 0; c2 < 9; ++c2) {
+                                        const int a2 = atoms3[c2 / 3];
+                                        if (a2 < 0) continue;
+                                        h_ref[static_cast<std::size_t>(3 * a1 + (c1 % 3)) * ncoords +
+                                              static_cast<std::size_t>(3 * a2 + (c2 % 3))] +=
+                                            w * tile[tri9(c1, c2) * vol + idx];
+                                    }
+                                }
+                            }
+                }
+            }
+        }
+        for (std::size_t k = 0; k < ncoords * ncoords; ++k) {
+            st.check(h_gpu[k], h_ref[k], 1e-10, 1e-10, "contract_overlap_3c_deriv2");
+        }
+    }
+
+    st.report("GPU Phase 11: whole-basis int3c1e direct contractions (d0..d2)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -2234,6 +2441,7 @@ int main()
     test_phase8_3c_df_contractions_gpu();
     test_phase9_batch_fock_and_uhf_deriv_gpu();
     test_phase10_grid_potential_contractions_gpu();
+    test_phase11_overlap_3c_contractions_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

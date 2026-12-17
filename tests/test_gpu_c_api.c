@@ -1776,6 +1776,243 @@ static void test_phase10_grid_potential_contractions(
     free(D);
 }
 
+static void test_phase11_overlap3c_contractions(
+    libaoint_gpu_workspace_t* gws,
+    const libaoint_shell_t* const* obs_shells,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t naux = libaoint_basis_nbf(aux_basis);
+    const int natoms_obs = libaoint_basis_natoms(obs_basis);
+    const int natoms_aux = libaoint_basis_natoms(aux_basis);
+    const int natoms = (natoms_aux > natoms_obs) ? natoms_aux : natoms_obs;
+    const size_t ncoords = (size_t)(3 * natoms);
+    const size_t mat_elems = nbf * nbf;
+    double* D = (double*)calloc(mat_elems, sizeof(double));
+    double* c_aux = (double*)calloc(naux, sizeof(double));
+    double* c_single = (double*)calloc(nbf, sizeof(double));
+    libaoint_shell_block_norms_t* dnorms = NULL;
+    size_t k;
+
+    expect(D != NULL && c_aux != NULL && c_single != NULL,
+           "allocate Phase 11 overlap3c contraction inputs");
+    if (!D || !c_aux || !c_single) {
+        free(c_single);
+        free(c_aux);
+        free(D);
+        return;
+    }
+
+    for (k = 0; k < mat_elems; ++k) {
+        D[k] = 0.21 * sin(0.39 * (double)(k + 1));
+    }
+    for (k = 0; k < naux; ++k) {
+        c_aux[k] = 0.27 * cos(0.47 * (double)(k + 1));
+    }
+    for (k = 0; k < nbf; ++k) {
+        c_single[k] = 0.24 * cos(0.31 * (double)(k + 2));
+    }
+    dnorms = libaoint_gpu_shell_block_norms_create(obs_basis, D);
+    expect(dnorms != NULL, "create ShellBlockNorms for Phase 11 overlap3c");
+
+    /* 1. d0: dual-basis (aux_basis, obs_basis) & single-basis (obs_basis, NULL) */
+    {
+        libaoint_overlap3c_engine_t* eng0 = libaoint_overlap3c_engine_create(3, 0);
+        double* s_dual = (double*)calloc(naux, sizeof(double));
+        double* V_dual = (double*)calloc(mat_elems, sizeof(double));
+        double* blk_dual = (double*)calloc(naux * mat_elems, sizeof(double));
+        double* s_ref = (double*)calloc(naux, sizeof(double));
+        double* V_ref = (double*)calloc(mat_elems, sizeof(double));
+        double* s_sing = (double*)calloc(nbf, sizeof(double));
+        double* s_sing_ref = (double*)calloc(nbf, sizeof(double));
+        double* tile = (double*)calloc(125u, sizeof(double));
+        size_t p_idx, mu, nu;
+        int p, i, j;
+
+        expect(eng0 != NULL &&
+               libaoint_overlap3c_engine_prescale_by(eng0, 1.16) == LIBAOINT_OK,
+               "configure overlap3c engine d0");
+
+        expect(libaoint_gpu_contract_overlap3c_to_aux(
+                   NULL, aux_basis, obs_basis, D, s_dual, gws, -1.0, NULL) ==
+                   LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_overlap3c_from_aux(
+                   eng0, aux_basis, obs_basis, NULL, V_dual, gws, -1.0) ==
+                   LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_overlap3c_deriv1(
+                   eng0, aux_basis, obs_basis, c_aux, D, s_dual, gws, -1.0, NULL) ==
+                   LIBAOINT_ERR_LOGIC,
+               "validate error handling on overlap3c contraction C ABI");
+
+        expect(libaoint_gpu_contract_overlap3c_to_aux(
+                   eng0, aux_basis, obs_basis, D, s_dual, gws, 1e-14, dnorms) == LIBAOINT_OK &&
+               libaoint_gpu_contract_overlap3c_from_aux(
+                   eng0, aux_basis, obs_basis, c_aux, V_dual, gws, 1e-14) == LIBAOINT_OK &&
+               libaoint_gpu_overlap3c_compute_block_multi(
+                   eng0, aux_basis, 0, 2, obs_basis, 0, 3, obs_basis, 0, 3, blk_dual, gws) ==
+                   LIBAOINT_OK,
+               "GPU contract_overlap3c_to_aux and from_aux dual-basis d0");
+
+        for (p_idx = 0; p_idx < naux; ++p_idx) {
+            for (mu = 0; mu < nbf; ++mu) {
+                for (nu = 0; nu < nbf; ++nu) {
+                    const double v = blk_dual[(p_idx * nbf + mu) * nbf + nu];
+                    s_ref[p_idx] += v * D[mu * nbf + nu];
+                    V_ref[mu * nbf + nu] += c_aux[p_idx] * v;
+                }
+            }
+        }
+        arrays_close(s_dual, s_ref, naux, 1e-12, 1e-11,
+                     "C99 GPU contract_overlap3c_to_aux dual d0");
+        arrays_close(V_dual, V_ref, mat_elems, 1e-12, 1e-11,
+                     "C99 GPU contract_overlap3c_from_aux dual d0");
+
+        /* Single-basis alias (`obs_basis == NULL`) vs CPU `libaoint_overlap3c_engine_compute` */
+        expect(libaoint_gpu_contract_overlap3c_to_aux(
+                   eng0, obs_basis, NULL, D, s_sing, gws, -1.0, dnorms) == LIBAOINT_OK,
+               "GPU contract_overlap3c_to_aux single-basis alias");
+        for (p = 0; p < 3; ++p) {
+            const size_t np = libaoint_basis_shell_size(obs_basis, p);
+            const size_t bfp = libaoint_basis_shell_bf_offset(obs_basis, p);
+            for (i = 0; i < 3; ++i) {
+                const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+                const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+                for (j = 0; j < 3; ++j) {
+                    const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                    const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                    size_t a, b, c;
+                    expect(libaoint_overlap3c_engine_compute(
+                               eng0, obs_shells[p], obs_shells[i], obs_shells[j], tile) ==
+                           LIBAOINT_OK,
+                           "CPU overlap3c_engine_compute d0");
+                    for (a = 0; a < np; ++a)
+                        for (b = 0; b < ni; ++b)
+                            for (c = 0; c < nj; ++c)
+                                s_sing_ref[bfp + a] +=
+                                    tile[(a * ni + b) * nj + c] * D[(bfi + b) * nbf + (bfj + c)];
+                }
+            }
+        }
+        arrays_close(s_sing, s_sing_ref, nbf, 1e-12, 1e-11,
+                     "C99 GPU contract_overlap3c_to_aux single-basis vs CPU");
+
+        free(tile);
+        free(s_sing_ref);
+        free(s_sing);
+        free(V_ref);
+        free(s_ref);
+        free(blk_dual);
+        free(V_dual);
+        free(s_dual);
+        libaoint_overlap3c_engine_destroy(eng0);
+    }
+
+    /* 2. d1 & d2 single-basis (`obs_basis, NULL`) vs CPU `libaoint_overlap3c_engine_compute` */
+    {
+        libaoint_overlap3c_engine_t* eng1 = libaoint_overlap3c_engine_create(3, 1);
+        libaoint_overlap3c_engine_t* eng2 = libaoint_overlap3c_engine_create(3, 2);
+        double* g_gpu = (double*)calloc(ncoords, sizeof(double));
+        double* g_ref = (double*)calloc(ncoords, sizeof(double));
+        double* h_gpu = (double*)calloc(ncoords * ncoords, sizeof(double));
+        double* h_ref = (double*)calloc(ncoords * ncoords, sizeof(double));
+        double* tile1 = (double*)calloc(9u * 125u, sizeof(double));
+        double* tile2 = (double*)calloc(45u * 125u, sizeof(double));
+        int p, i, j;
+
+        expect(eng1 != NULL && eng2 != NULL &&
+               libaoint_overlap3c_engine_prescale_by(eng1, 1.11) == LIBAOINT_OK &&
+               libaoint_overlap3c_engine_prescale_by(eng2, 1.07) == LIBAOINT_OK,
+               "configure overlap3c engines d1 and d2");
+
+        expect(libaoint_gpu_contract_overlap3c_deriv1(
+                   eng1, obs_basis, NULL, c_single, D, g_gpu, gws, -1.0, dnorms) == LIBAOINT_OK &&
+               libaoint_gpu_contract_overlap3c_deriv2(
+                   eng2, obs_basis, NULL, c_single, D, h_gpu, gws, -1.0, dnorms) == LIBAOINT_OK,
+               "GPU contract_overlap3c_deriv1 and deriv2");
+
+        for (p = 0; p < 3; ++p) {
+            const int ap = libaoint_basis_shell_atom(obs_basis, p);
+            const size_t np = libaoint_basis_shell_size(obs_basis, p);
+            const size_t bfp = libaoint_basis_shell_bf_offset(obs_basis, p);
+            for (i = 0; i < 3; ++i) {
+                const int ai = libaoint_basis_shell_atom(obs_basis, i);
+                const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+                const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+                for (j = 0; j < 3; ++j) {
+                    const int aj = libaoint_basis_shell_atom(obs_basis, j);
+                    const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                    const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                    const size_t vol = np * ni * nj;
+                    const int atoms3[3] = {ap, ai, aj};
+                    size_t a, b, c;
+
+                    expect(libaoint_overlap3c_engine_compute(
+                               eng1, obs_shells[p], obs_shells[i], obs_shells[j], tile1) ==
+                           LIBAOINT_OK &&
+                           libaoint_overlap3c_engine_compute(
+                               eng2, obs_shells[p], obs_shells[i], obs_shells[j], tile2) ==
+                           LIBAOINT_OK,
+                           "CPU overlap3c_engine_compute d1 and d2");
+
+                    for (a = 0; a < np; ++a) {
+                        for (b = 0; b < ni; ++b) {
+                            for (c = 0; c < nj; ++c) {
+                                const double w =
+                                    c_single[bfp + a] * D[(bfi + b) * nbf + (bfj + c)];
+                                const size_t idx = (a * ni + b) * nj + c;
+                                int slot, ax, c1, c2;
+                                size_t s = 0;
+                                for (slot = 0; slot < 3; ++slot) {
+                                    if (atoms3[slot] < 0) continue;
+                                    for (ax = 0; ax < 3; ++ax) {
+                                        g_ref[(size_t)(3 * atoms3[slot] + ax)] +=
+                                            w * tile1[(size_t)(3 * slot + ax) * vol + idx];
+                                    }
+                                }
+                                for (c1 = 0; c1 < 9; ++c1) {
+                                    for (c2 = c1; c2 < 9; ++c2, ++s) {
+                                        const int a1 = atoms3[c1 / 3];
+                                        const int a2 = atoms3[c2 / 3];
+                                        if (a1 >= 0 && a2 >= 0) {
+                                            const size_t r1 = (size_t)(3 * a1 + (c1 % 3));
+                                            const size_t r2 = (size_t)(3 * a2 + (c2 % 3));
+                                            const double val = w * tile2[s * vol + idx];
+                                            h_ref[r1 * ncoords + r2] += val;
+                                            if (c1 != c2) {
+                                                h_ref[r2 * ncoords + r1] += val;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        arrays_close(g_gpu, g_ref, ncoords, 1e-11, 1e-10,
+                     "C99 GPU contract_overlap3c_deriv1 vs CPU");
+        arrays_close(h_gpu, h_ref, ncoords * ncoords, 1e-10, 1e-10,
+                     "C99 GPU contract_overlap3c_deriv2 vs CPU");
+
+        free(tile2);
+        free(tile1);
+        free(h_ref);
+        free(h_gpu);
+        free(g_ref);
+        free(g_gpu);
+        libaoint_overlap3c_engine_destroy(eng2);
+        libaoint_overlap3c_engine_destroy(eng1);
+    }
+
+    libaoint_gpu_shell_block_norms_destroy(dnorms);
+    free(c_single);
+    free(c_aux);
+    free(D);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -1842,6 +2079,7 @@ int main(void)
         test_phase8_3c_contractions(gws, cws, obs_basis, aux_basis);
         test_phase9_batch_fock_and_uhf_deriv(gws, cws, obs_basis);
         test_phase10_grid_potential_contractions(gws, obs_shells, obs_basis);
+        test_phase11_overlap3c_contractions(gws, obs_shells, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

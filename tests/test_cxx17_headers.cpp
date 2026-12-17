@@ -631,6 +631,104 @@ void test_per_call_enforce_unit_norm()
                     const double*, std::size_t, const double*, const double*,
                     double*, double*, double*, libaoint_gpu_workspace_t*)>::value,
         "libaoint_gpu_contract_grid_potential_deriv2 C ABI signature");
+
+    using Ovlp3cToAuxDualFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const libaoint::BasisContext&,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double,
+        const libaoint::ShellBlockNorms*);
+    using Ovlp3cToAuxSingleFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double,
+        const libaoint::ShellBlockNorms*);
+    using Ovlp3cFromAuxDualFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const libaoint::BasisContext&,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double);
+    using Ovlp3cFromAuxSingleFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double);
+    using Ovlp3cDerivDualFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const libaoint::BasisContext&,
+        const double*,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double,
+        const libaoint::ShellBlockNorms*);
+    using Ovlp3cDerivSingleFn = void (*)(
+        const libaoint::ThreeCenterOverlapEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        const double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double,
+        const libaoint::ShellBlockNorms*);
+
+    Ovlp3cToAuxDualFn fn_o3_ta2 = &libaoint::gpu::contract_overlap_3c_to_aux;
+    Ovlp3cToAuxSingleFn fn_o3_ta1 = &libaoint::gpu::contract_overlap_3c_to_aux;
+    Ovlp3cFromAuxDualFn fn_o3_fa2 = &libaoint::gpu::contract_overlap_3c_from_aux;
+    Ovlp3cFromAuxSingleFn fn_o3_fa1 = &libaoint::gpu::contract_overlap_3c_from_aux;
+    Ovlp3cDerivDualFn fn_o3_d1_2 = &libaoint::gpu::contract_overlap_3c_deriv1;
+    Ovlp3cDerivSingleFn fn_o3_d1_1 = &libaoint::gpu::contract_overlap_3c_deriv1;
+    Ovlp3cDerivDualFn fn_o3_d2_2 = &libaoint::gpu::contract_overlap_3c_deriv2;
+    Ovlp3cDerivSingleFn fn_o3_d2_1 = &libaoint::gpu::contract_overlap_3c_deriv2;
+    expect(fn_o3_ta2 != nullptr && fn_o3_ta1 != nullptr &&
+           fn_o3_fa2 != nullptr && fn_o3_fa1 != nullptr &&
+           fn_o3_d1_2 != nullptr && fn_o3_d1_1 != nullptr &&
+           fn_o3_d2_2 != nullptr && fn_o3_d2_1 != nullptr,
+           "gpu::contract_overlap_3c_* overload signatures");
+
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_overlap3c_to_aux),
+            int (*)(const libaoint_overlap3c_engine_t*, const libaoint_basis_t*,
+                    const libaoint_basis_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_overlap3c_to_aux C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_overlap3c_from_aux),
+            int (*)(const libaoint_overlap3c_engine_t*, const libaoint_basis_t*,
+                    const libaoint_basis_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_overlap3c_from_aux C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_overlap3c_deriv1),
+            int (*)(const libaoint_overlap3c_engine_t*, const libaoint_basis_t*,
+                    const libaoint_basis_t*, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_overlap3c_deriv1 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_overlap3c_deriv2),
+            int (*)(const libaoint_overlap3c_engine_t*, const libaoint_basis_t*,
+                    const libaoint_basis_t*, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_overlap3c_deriv2 C ABI signature");
 }
 
 }  // namespace

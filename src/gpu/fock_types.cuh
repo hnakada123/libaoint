@@ -136,6 +136,13 @@ struct Overlap3cTask {
     int mirror_r2 = -1;
 };
 
+struct Overlap3cContractTask {
+    int aux_sh = 0;
+    int obs_i = 0;
+    int obs_j = 0;  // canonical orbital shell pair `0 <= obs_j <= obs_i`
+    int pad = 0;
+};
+
 struct GpuGridPrimPhiMeta {
     double zeta = 0.0;
     double wa = 0.0;

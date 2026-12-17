@@ -255,6 +255,7 @@ struct Workspace::Impl {
     detail::DeviceBuffer<detail::Df3cContractTask> d_df_3c_contract_tasks;
     detail::DeviceBuffer<detail::OneBodyPairTask> d_one_body_tasks;
     detail::DeviceBuffer<detail::Overlap3cTask> d_overlap_3c_tasks;
+    detail::DeviceBuffer<detail::Overlap3cContractTask> d_overlap_3c_contract_tasks;
     detail::DeviceBuffer<int> d_charge_atoms;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`

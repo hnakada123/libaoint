@@ -11,7 +11,8 @@
  *   - arbitrary-grid 1-electron electrostatic potential (per-pair d0..d2 and
  *     whole-basis direct contractions: ESP / field / EFG, grid-weighted
  *     orbital potential matrix, and coupled nuclear / grid d1 & d2),
- *   - 3-center 1-electron overlap block evaluation (d0..d2),
+ *   - 3-center 1-electron overlap block evaluation and whole-basis direct
+ *     contractions (`to_aux`, `from_aux`, `deriv1`, `deriv2`, d0..d2),
  *   - whole-matrix and shell-slice block Evaluator drivers (all 11 1-electron
  *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF),
  *   - reusable density-matrix ShellBlockNorms (single & multi-density batch)
@@ -242,7 +243,7 @@ int libaoint_gpu_contract_grid_potential_deriv2(
     libaoint_gpu_workspace_t* ws);
 
 /* -------------------------------------------------------------------------
- * 3-center 1-electron overlap block evaluation (int3c1e, d0..d2)
+ * 3-center 1-electron overlap block evaluation & contractions (int3c1e, d0..d2)
  * ------------------------------------------------------------------------- */
 
 /* Evaluate <s1 s2 s3> (and optional 1st or 2nd derivatives configured on `eng`)
@@ -269,6 +270,77 @@ int libaoint_gpu_overlap3c_compute_block_multi(
     const libaoint_basis_t* basis3, int s3_begin, int s3_end,
     double* out,
     libaoint_gpu_workspace_t* ws);
+
+/* Project an `nbf x nbf` row-major orbital density matrix `D` (symmetric or
+ * general, `nbf = nbf(obs_basis)`) onto `aux_basis` (`naux = nbf(aux_basis)`)
+ * using 3-center 1-electron overlap integrals (`deriv_order == 0`), writing
+ * zero-initialized host `s_aux_out` (`naux` doubles):
+ *   `s_aux_out[P] = sum_{mu, nu} <P mu nu> * D[mu * nbf + nu]`.
+ * Pass `obs_basis == NULL` to alias `aux_basis` (single-basis mode).
+ * `dnorms` (computed on `obs_basis`) may be NULL; `cutoff <= 0.0` disables
+ * user cutoff pruning.
+ */
+int libaoint_gpu_contract_overlap3c_to_aux(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* D,
+    double* s_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Assemble the symmetric `nbf x nbf` row-major orbital matrix `V_out`
+ * (`nbf = nbf(obs_basis)`, zero-initialized by this call) from a length-`naux`
+ * auxiliary coefficient vector `c_aux` (`naux = nbf(aux_basis)`) using
+ * 3-center 1-electron overlap integrals (`deriv_order == 0`):
+ *   `V_out[mu * nbf + nu] = sum_P c_aux[P] * <P mu nu>`.
+ * Pass `obs_basis == NULL` to alias `aux_basis`.
+ */
+int libaoint_gpu_contract_overlap3c_from_aux(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    double* V_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Contract 1st nuclear derivatives of 3-center 1-electron overlap integrals
+ * (`deriv_order == 1`) with auxiliary vector `c_aux` (`naux` doubles) and
+ * `nbf x nbf` row-major orbital density matrix `D` into zero-initialized host
+ * `grad_out` (`3 * natoms` doubles, `natoms = max(natoms(aux_basis), natoms(obs_basis))`;
+ * `grad_out` may be NULL when `natoms == 0`).
+ * Pass `obs_basis == NULL` to alias `aux_basis`.  `dnorms` may be NULL.
+ */
+int libaoint_gpu_contract_overlap3c_deriv1(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Contract 2nd nuclear derivatives of 3-center 1-electron overlap integrals
+ * (`deriv_order == 2`) with auxiliary vector `c_aux` (`naux` doubles) and
+ * `nbf x nbf` row-major orbital density matrix `D` into zero-initialized
+ * symmetric row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` doubles;
+ * `hess_out` may be NULL when `natoms == 0`).
+ * Pass `obs_basis == NULL` to alias `aux_basis`.  `dnorms` may be NULL.
+ */
+int libaoint_gpu_contract_overlap3c_deriv2(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
 
 /* -------------------------------------------------------------------------
  * Whole-matrix and shell-slice block Evaluator drivers (1e x_x & 2c/3c DF)

@@ -495,6 +495,94 @@ int libaoint_gpu_overlap3c_compute_block_multi(
     });
 }
 
+int libaoint_gpu_contract_overlap3c_to_aux(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* D,
+    double* s_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!eng || !aux_basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_overlap3c_to_aux: null argument");
+        }
+        const auto& obs_ctx = obs_basis ? obs_basis->impl : aux_basis->impl;
+        libaoint::gpu::contract_overlap_3c_to_aux(
+            eng->impl, aux_basis->impl, obs_ctx, D, s_aux_out, ws->impl,
+            cutoff, dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_overlap3c_from_aux(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    double* V_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!eng || !aux_basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_overlap3c_from_aux: null argument");
+        }
+        const auto& obs_ctx = obs_basis ? obs_basis->impl : aux_basis->impl;
+        libaoint::gpu::contract_overlap_3c_from_aux(
+            eng->impl, aux_basis->impl, obs_ctx, c_aux, V_out, ws->impl, cutoff);
+    });
+}
+
+int libaoint_gpu_contract_overlap3c_deriv1(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!eng || !aux_basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_overlap3c_deriv1: null argument");
+        }
+        const auto& obs_ctx = obs_basis ? obs_basis->impl : aux_basis->impl;
+        libaoint::gpu::contract_overlap_3c_deriv1(
+            eng->impl, aux_basis->impl, obs_ctx, c_aux, D, grad_out, ws->impl,
+            cutoff, dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_overlap3c_deriv2(
+    const libaoint_overlap3c_engine_t* eng,
+    const libaoint_basis_t* aux_basis,
+    const libaoint_basis_t* obs_basis,
+    const double* c_aux,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!eng || !aux_basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_overlap3c_deriv2: null argument");
+        }
+        const auto& obs_ctx = obs_basis ? obs_basis->impl : aux_basis->impl;
+        libaoint::gpu::contract_overlap_3c_deriv2(
+            eng->impl, aux_basis->impl, obs_ctx, c_aux, D, hess_out, ws->impl,
+            cutoff, dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
 int libaoint_gpu_evaluator_num_bra_pairs(
     const libaoint_evaluator_t* ev,
     size_t* out_num_pairs)

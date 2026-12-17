@@ -635,6 +635,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_df_3c_contract_tasks(dev_id),
       d_one_body_tasks(dev_id),
       d_overlap_3c_tasks(dev_id),
+      d_overlap_3c_contract_tasks(dev_id),
       d_charge_atoms(dev_id)
 {
     int count = 0;
@@ -731,6 +732,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_df_3c_contract_tasks.release();
     d_one_body_tasks.release();
     d_overlap_3c_tasks.release();
+    d_overlap_3c_contract_tasks.release();
     d_charge_atoms.release();
     cpu_fallback_ws.release();
 }
