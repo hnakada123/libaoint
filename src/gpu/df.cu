@@ -6,6 +6,7 @@
 #include "libaoint/shellpair.h"
 
 #include "df_kernels.cuh"
+#include "one_body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -931,6 +932,11 @@ void compute_matrix_block(
         throw std::invalid_argument(
             "libaoint::gpu::compute_matrix_block: cutoff must be finite");
     }
+    if (ev.braket() == BraKet::x_x) {
+        detail::compute_one_body_matrix_block(
+            ev, bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end, out, ws);
+        return;
+    }
     const bool zero_op = ev.is_zero_operator();
 
     const BasisContext& bra_basis = ev.bra_basis();
@@ -962,9 +968,9 @@ void compute_matrix_block(
             return;
         }
         throw unsupported_operation(
-            "libaoint::gpu::compute_matrix_block: only 2-centre Coulomb-family "
-            "(BraKet::xs_xs) evaluators are supported on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+            "libaoint::gpu::compute_matrix_block: non-Coulomb two-centre "
+            "(BraKet::xs_xs) evaluators are not supported natively on the GPU "
+            "(set FallbackPolicy::cpu_fallback to delegate to CPU)");
     }
 
     const detail::GpuRshParams rsh =

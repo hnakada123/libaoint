@@ -71,6 +71,15 @@ struct GpuHermiteTables12 {
     short shift2[6][kMaxTerms]{};
 };
 
+// Real spherical multipole projection CSR table up to hexadecapole order 4
+// (25 Racah-normalized spherical operators from 35 Cartesian moments;
+// Perez-Jorda & Yang, 1996, matching `src/engine/one_electron.cpp`).
+struct GpuSpheMultipoleCsr {
+    std::array<int, 26> row_ptr{};
+    std::array<int, 128> moment{};
+    std::array<double, 128> coef{};
+};
+
 struct BuiltinGpuTableViews {
     // Boys Chebyshev grid: [320][16][8] doubles
     const double* boys_grid_cheb = nullptr;
@@ -98,6 +107,10 @@ struct BuiltinGpuTableViews {
     // TetrahedralHermiteTables<12, true> POD (`src/engine/hermite.hpp`)
     const GpuHermiteTables12* hermite_tables_12 = nullptr;
     std::size_t hermite_tables_12_bytes = 0;
+
+    // Spherical multipole Racah projection CSR (`src/engine/one_electron.cpp`)
+    const GpuSpheMultipoleCsr* sphe_multipole_csr = nullptr;
+    std::size_t sphe_multipole_csr_bytes = 0;
 };
 
 LIBAOINT_GPU_BRIDGE_API const BuiltinGpuTableViews& builtin_gpu_table_views();

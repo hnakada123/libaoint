@@ -98,6 +98,38 @@ void test_per_instance_shg_ordering_and_molden_equiv()
     Evaluator ev_yuk(ctx, Operator::yukawa, 0, 0.0, 0.5);
     expect(!ev_yuk.try_get_rsh_params(rsh_f, rsh_e, rsh_w),
            "Evaluator::try_get_rsh_params returns false on non-RSH operator");
+
+    // 1-body nuclear/Gaussian-charge & multipole origin public const queries
+    const GaussianCharges gcharges{
+        {3.0, {{0.0, 0.0, 0.0}}, 0.0},
+        {1.5, {{0.7, -0.3, 0.4}}, 2.5},
+    };
+    const std::array<double, 3> erfx_p{{0.6, 0.85, 0.30}};
+    Evaluator ev_erfx_nuc(ctx, Operator::erfx_nuclear, 0, 0.0,
+                          std::make_tuple(erfx_p, gcharges));
+    double nuc_f = 0.0, nuc_e = 0.0, nuc_w = 0.0;
+    const GaussianCharge* qc_ptr = nullptr;
+    std::size_t qc_n = 0;
+    expect(ev_erfx_nuc.try_get_nuclear_params(nuc_f, nuc_e, nuc_w, qc_ptr, qc_n) &&
+           std::abs(nuc_f - 0.30) < 1e-15 &&
+           std::abs(nuc_e - 0.55) < 1e-15 &&
+           std::abs(nuc_w - 0.60) < 1e-15 &&
+           qc_n == 2 && qc_ptr != nullptr &&
+           std::abs(qc_ptr[0].charge - 3.0) < 1e-15 &&
+           std::abs(qc_ptr[1].zeta - 2.5) < 1e-15,
+           "Evaluator::try_get_nuclear_params on erfx_nuclear with GaussianCharges");
+    expect(!ev_std.try_get_nuclear_params(nuc_f, nuc_e, nuc_w, qc_ptr, qc_n),
+           "Evaluator::try_get_nuclear_params returns false on 2-body operator");
+
+    const std::array<double, 3> mp_orig{{0.15, -0.35, 0.80}};
+    Evaluator ev_sphe(ctx, Operator::sphemultipole, 0, 0.0, mp_orig);
+    std::array<double, 3> got_orig{{0.0, 0.0, 0.0}};
+    expect(ev_sphe.try_get_multipole_origin(got_orig) && got_orig == mp_orig,
+           "Evaluator::try_get_multipole_origin on Operator::sphemultipole");
+    Evaluator ev_ovlp(ctx, Operator::overlap, 0, 0.0);
+    expect(!ev_ovlp.try_get_multipole_origin(got_orig) &&
+           !ev_ovlp.try_get_nuclear_params(nuc_f, nuc_e, nuc_w, qc_ptr, qc_n),
+           "1-body queries return false on Operator::overlap");
     ws.release();
 
     // Verify per-instance SHGShellOrdering on Engine, GridPotentialEngine, ThreeCenterOverlapEngine

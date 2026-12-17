@@ -146,6 +146,7 @@ struct GpuMathTablesView {
     const double* rys_dat_w = nullptr;
     const ::libaoint::detail::GpuFusedTransformTables* fused_xform = nullptr;
     const ::libaoint::detail::GpuHermiteTables12* hermite12 = nullptr;
+    const ::libaoint::detail::GpuSpheMultipoleCsr* sphe_multipole_csr = nullptr;
 };
 
 #if defined(__CUDACC__) || defined(__CUDA__) || defined(LIBAOINT_USE_CUDA_RUNTIME)
@@ -370,6 +371,133 @@ LIBAOINT_GPU_HOST_DEVICE inline const double* eval_coulomb_1e_grid_r_device(
         }
     }
 
+    return eval_tetrahedral_hermite_r_device(L, *tables.hermite12, r000, pc, r_buf_a, r_buf_b);
+}
+
+// ---------------------------------------------------------------------------
+// 1-electron point-charge & finite-Gaussian nuclear Coulomb seed R^m_{000}
+// and 3D Hermite R^0_{tuv} (`mq = -charge`, matching `md_1e_coulomb_internal.hpp`)
+// ---------------------------------------------------------------------------
+LIBAOINT_GPU_HOST_DEVICE inline void eval_coulomb_1e_charge_r000_device(
+    int L,
+    double zeta,
+    const double pc[3],
+    double mq,
+    double charge_zeta,
+    bool is_gauss,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ r000) noexcept
+{
+    const double d2 = std::fma(pc[0], pc[0], std::fma(pc[1], pc[1], pc[2] * pc[2]));
+    const double T = zeta * d2;
+    double F[kGpuBoysMaxM + 1]{};
+
+    const double theta2 = rsh.has_lr ? (rsh.omega2 / (rsh.omega2 + zeta)) : 0.0;
+    const bool with_erf = rsh.has_lr && (theta2 > 0.0);
+    const bool with_full = rsh.has_full;
+
+    if (!is_gauss) {
+        if (with_full) {
+            const double fac0 = mq * rsh.full_scale;
+            if (T >= kGpuBoysExactMidTMax) {
+                const double invT = 1.0 / T;
+                const double step = (-zeta) * invT;
+                double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invT));
+                r000[0] = rm;
+                for (int m = 0; m < L; ++m) {
+                    rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                    r000[m + 1] = rm;
+                }
+            } else {
+                boys_func_exact_device(T, L, F, tables.boys_grid_cheb);
+                double fac = fac0;
+                const double neg2z = -2.0 * zeta;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m] = fac * F[m];
+                    fac *= neg2z;
+                }
+            }
+        } else {
+            for (int m = 0; m <= L; ++m) r000[m] = 0.0;
+        }
+
+        if (with_erf) {
+            const double Te = theta2 * T;
+            const double fac0 = mq * (rsh.erf_scale * std::sqrt(theta2));
+            if (Te >= kGpuBoysExactMidTMax) {
+                const double invTe = 1.0 / Te;
+                const double step = (-zeta * theta2) * invTe;
+                double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invTe));
+                r000[0] += rm;
+                for (int m = 0; m < L; ++m) {
+                    rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                    r000[m + 1] += rm;
+                }
+            } else {
+                boys_func_exact_device(Te, L, F, tables.boys_grid_cheb);
+                double fac = fac0;
+                const double neg2z = -2.0 * zeta * theta2;
+                for (int m = 0; m <= L; ++m) {
+                    r000[m] = std::fma(fac, F[m], r000[m]);
+                    fac *= neg2z;
+                }
+            }
+        }
+    } else {
+        for (int m = 0; m <= L; ++m) r000[m] = 0.0;
+        const double tf2 = charge_zeta / (charge_zeta + zeta);
+        const double stf = std::sqrt(tf2);
+        const double tf_t = (tf2 > 0.0) ? (tf2 * T) : 0.0;
+
+        if (with_full) {
+            boys_func_exact_device(tf_t, L, F, tables.boys_grid_cheb);
+            double fac = mq * (rsh.full_scale * stf);
+            const double neg2z = (-2.0 * zeta) * tf2;
+            for (int m = 0; m <= L; ++m) {
+                r000[m] = std::fma(fac, F[m], r000[m]);
+                fac *= neg2z;
+            }
+        }
+        if (with_erf) {
+            const double te2 = tf2 * (rsh.omega2 / (rsh.omega2 + zeta * tf2));
+            const double ste = std::sqrt(te2);
+            const double te_t = (te2 > 0.0) ? (te2 * T) : 0.0;
+            boys_func_exact_device(te_t, L, F, tables.boys_grid_cheb);
+            double fac = mq * (rsh.erf_scale * ste);
+            const double neg2z = (-2.0 * zeta) * te2;
+            for (int m = 0; m <= L; ++m) {
+                r000[m] = std::fma(fac, F[m], r000[m]);
+                fac *= neg2z;
+            }
+        }
+    }
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline const double* eval_coulomb_1e_charge_r_device(
+    int L,
+    double zeta,
+    double wa,
+    double wb,
+    const double A[3],
+    const double B[3],
+    const double C[3],
+    double mq,
+    double charge_zeta,
+    bool is_gauss,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ r_buf_a,
+    double* __restrict__ r_buf_b) noexcept
+{
+    const double pc[3] = {
+        std::fma(wa, A[0] - C[0], wb * (B[0] - C[0])),
+        std::fma(wa, A[1] - C[1], wb * (B[1] - C[1])),
+        std::fma(wa, A[2] - C[2], wb * (B[2] - C[2])),
+    };
+    double r000[13]{};
+    eval_coulomb_1e_charge_r000_device(
+        L, zeta, pc, mq, charge_zeta, is_gauss, rsh, tables, r000);
     return eval_tetrahedral_hermite_r_device(L, *tables.hermite12, r000, pc, r_buf_a, r_buf_b);
 }
 

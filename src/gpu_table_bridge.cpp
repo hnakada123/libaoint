@@ -5,9 +5,11 @@
 #include "engine/axis_transform.hpp"
 #include "engine/boys_eval.hpp"
 #include "engine/hermite.hpp"
+#include "engine/math_tables.hpp"
 #include "engine/rys_cheb_coeffs.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 namespace libaoint::detail {
@@ -43,6 +45,41 @@ static_assert(offsetof(GpuHermiteTables12, coef) == offsetof(EngineHermite12, co
 static_assert(offsetof(GpuHermiteTables12, index) == offsetof(EngineHermite12, index));
 static_assert(offsetof(GpuHermiteTables12, shift1) == offsetof(EngineHermite12, shift1));
 static_assert(offsetof(GpuHermiteTables12, shift2) == offsetof(EngineHermite12, shift2));
+
+const GpuSpheMultipoleCsr& gpu_spherical_multipole_csr()
+{
+    static const GpuSpheMultipoleCsr csr = [] {
+        GpuSpheMultipoleCsr c{};
+        constexpr double factorial[9] = {1, 1, 2, 6, 24, 120, 720, 5040, 40320};
+        int oper = 0;
+        int first_moment = 0;
+        int nnz = 0;
+        c.row_ptr[0] = 0;
+        for (int l = 0; l <= 4; ++l) {
+            const int nc = engine::ncart(l);
+            const auto& C = engine::cart2pure_standard(l);
+            const double racah = 1.0 / C[static_cast<std::size_t>(l * nc + nc - 1)];
+            for (int m = -l; m <= l; ++m, ++oper) {
+                const int am = m < 0 ? -m : m;
+                const double norm = std::sqrt((m == 0 ? 1.0 : 2.0) * factorial[l + am] *
+                                              factorial[l - am]);
+                const double scale = (am % 2 == 0 ? 1.0 : -1.0) * racah / norm;
+                for (int col = 0; col < nc; ++col) {
+                    const double v = C[static_cast<std::size_t>((m + l) * nc + col)];
+                    if (v != 0.0) {
+                        c.moment[static_cast<std::size_t>(nnz)] = first_moment + col;
+                        c.coef[static_cast<std::size_t>(nnz)] = scale * v;
+                        ++nnz;
+                    }
+                }
+                c.row_ptr[static_cast<std::size_t>(oper + 1)] = nnz;
+            }
+            first_moment += nc;
+        }
+        return c;
+    }();
+    return csr;
+}
 
 }  // namespace
 
@@ -91,6 +128,10 @@ const BuiltinGpuTableViews& builtin_gpu_table_views()
         v.hermite_tables_12 =
             reinterpret_cast<const GpuHermiteTables12*>(&htab);
         v.hermite_tables_12_bytes = sizeof(EngineHermite12);
+
+        const auto& sm_csr = gpu_spherical_multipole_csr();
+        v.sphe_multipole_csr = &sm_csr;
+        v.sphe_multipole_csr_bytes = sizeof(GpuSpheMultipoleCsr);
 
         return v;
     }();

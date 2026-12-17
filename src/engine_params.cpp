@@ -850,9 +850,17 @@ void BakedOperatorState::bake(
     if (is_1body_operator(oper)) {
         base_one_body_params = engine::OneBodyParams{};
         base_one_body_params.prescale = prescale;
+        engine_charges.clear();
+        public_charges.clear();
         one_body_oper = populate_one_body_operator(
             oper, slot, engine_charges, base_one_body_params);
         base_one_body_params.charges = nullptr;
+        public_charges.resize(engine_charges.size());
+        for (std::size_t c = 0; c < engine_charges.size(); ++c) {
+            public_charges[c].charge = engine_charges[c].charge;
+            public_charges[c].center = engine_charges[c].center;
+            public_charges[c].zeta = engine_charges[c].zeta;
+        }
     } else {
         base_qconfig = engine::QuartetConfig{};
         base_qconfig.precision = precision;

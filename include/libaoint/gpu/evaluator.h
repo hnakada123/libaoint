@@ -2,7 +2,8 @@
 //
 // GPU-accelerated whole-matrix and shell-slice block evaluation drivers
 // mirroring `libaoint::Evaluator::{compute_matrix, compute_matrix_block, compute3c_block}`
-// for 2-centre (`BraKet::xs_xs`) and 3-centre (`BraKet::xs_xx`, `BraKet::xx_xs`)
+// for all 1-electron operators (`BraKet::x_x`) as well as 2-centre
+// (`BraKet::xs_xs`) and 3-centre (`BraKet::xs_xx`, `BraKet::xx_xs`)
 // density-fitting (DF / RI) Coulomb and range-separated Coulomb integrals.
 
 #pragma once
@@ -13,11 +14,15 @@
 namespace libaoint::gpu {
 
 /// Evaluates the full `[nshellsets(), bra_nbf, ket_nbf]` row-major matrix of `ev`
-/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xs` or `BraKet::x_x`)
-/// into host buffer `out` using GPU acceleration for 2-centre Coulomb-family DF
-/// integrals (`BraKet::xs_xs`, fitting angular momentum `l <= 7`).
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::x_x` or `BraKet::xs_xs`)
+/// into host buffer `out` using GPU acceleration for:
+///   - all 11 one-body operators (`BraKet::x_x`: `overlap`, `kinetic`,
+///     `nuclear`, `erf_nuclear`, `erfc_nuclear`, `erfx_nuclear`,
+///     `emultipole1..3`, `sphemultipole`, `opVop`; `l <= 6`, `l <= 5` for `opVop`);
+///   - 2-centre Coulomb-family DF integrals (`BraKet::xs_xs`, fitting angular
+///     momentum `l <= 7`).
 ///
-/// For `BraKet::x_x` or non-Coulomb-family two-body operators, throws
+/// For non-Coulomb-family two-body operators on `BraKet::xs_xs`, throws
 /// `gpu::unsupported_operation` when `ws.fallback_policy() == FallbackPolicy::error`,
 /// or delegates to CPU `ev.compute_matrix(...)` when
 /// `ws.fallback_policy() == FallbackPolicy::cpu_fallback`.
@@ -27,9 +32,10 @@ void compute_matrix(
     Workspace& ws);
 
 /// Evaluates the shell-slice sub-block `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)`
-/// of `ev` (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xs` or `BraKet::x_x`)
+/// of `ev` (`ev.deriv_order() == 0`, `ev.braket() == BraKet::x_x` or `BraKet::xs_xs`)
 /// into row-major host buffer `out` (`[nshellsets(), nbf_sub_bra, nbf_sub_ket]`),
-/// zero-filling any shell pairs rejected by `cutoff` / `ev.precision()` screening.
+/// zero-filling any two-centre DF shell pairs rejected by `cutoff` /
+/// `ev.precision()` screening.
 void compute_matrix_block(
     const Evaluator& ev,
     int bra_sh_begin,

@@ -450,15 +450,15 @@ void test_df_2c_and_3c_gpu()
         }
     }
 
-    // 1-body `BraKet::x_x` obeys `FallbackPolicy` on `gpu::compute_matrix`
+    // Non-Coulomb 2-centre DF (`BraKet::xs_xs`) obeys `FallbackPolicy` on `gpu::compute_matrix`
     {
-        Evaluator ev_ov(obs_ctx_d0, Operator::overlap, 0, 0.0);
-        std::vector<double> S_got(obs_ctx_d0.nbf() * obs_ctx_d0.nbf(), 0.0);
+        Evaluator ev_yuk2c(aux_ctx_d0, Operator::yukawa, 0, 0.0, 0.5, BraKet::xs_xs);
+        std::vector<double> Y_got(aux_ctx_d0.nbf() * aux_ctx_d0.nbf(), 0.0);
         expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::compute_matrix(ev_ov, S_got.data(), gpu_ws); },
-            "1-body compute_matrix throws unsupported_operation under FallbackPolicy::error");
+            [&] { gpu::compute_matrix(ev_yuk2c, Y_got.data(), gpu_ws); },
+            "non-Coulomb 2c DF compute_matrix throws unsupported_operation under FallbackPolicy::error");
         gpu_ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
-        gpu::compute_matrix(ev_ov, S_got.data(), gpu_ws);
+        gpu::compute_matrix(ev_yuk2c, Y_got.data(), gpu_ws);
         gpu_ws.set_fallback_policy(gpu::FallbackPolicy::error);
     }
 
@@ -831,6 +831,151 @@ void test_contract_2body_deriv2_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_one_body_matrix_gpu()
+{
+    using namespace libaoint;
+
+    libaoint_test::Stats st;
+    std::mt19937 rng(202612174u);
+
+    // Build `s..i` (`l = 0..6`) orbital basis mixing contracted Cartesian & spherical shells.
+    std::vector<Shell> shells_si{
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 3)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 1, false, 2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, true,  2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 3, false, 2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true,  1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 5, true,  1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, true,  1)),
+    };
+    const BasisContext ctx_si(shells_si);
+
+    // Distinct ket basis (`bra != ket`) and `s..h` (`l = 0..5`) basis for `Operator::opVop`.
+    std::vector<Shell> ket_shells{
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 0, false, 2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 2, false, 2)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true,  1)),
+        libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 6, true,  1)),
+    };
+    const BasisContext ket_ctx(ket_shells);
+
+    std::vector<Shell> shells_sh(shells_si.begin(), shells_si.begin() + 6);  // l = 0..5
+    const BasisContext ctx_sh(shells_sh);
+
+    Workspace cpu_ws;
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+
+    auto check_eval_full_and_subblock = [&](const Evaluator& ev, const char* label) {
+        const std::size_t ncomp = ev.nshellsets();
+        const std::size_t n_bra = ev.bra_basis().nbf();
+        const std::size_t n_ket = ev.ket_basis().nbf();
+        std::vector<double> ref(ncomp * n_bra * n_ket, -9.0);
+        std::vector<double> got(ncomp * n_bra * n_ket, -8.0);
+        ev.compute_matrix(ref.data(), cpu_ws);
+        gpu::compute_matrix(ev, got.data(), gpu_ws);
+        for (std::size_t k = 0; k < ref.size(); ++k) {
+            st.check(got[k], ref[k], 1e-12, 1e-12, label);
+        }
+
+        if (ev.bra_basis().nshells() >= 6 && ev.ket_basis().nshells() >= 6) {
+            const int b0 = 1, b1 = 6;
+            const int k0 = 2, k1 = ev.ket_basis().nshells();
+            const std::size_t sb = ev.bra_basis().shell_range_nbf(b0, b1);
+            const std::size_t sk = ev.ket_basis().shell_range_nbf(k0, k1);
+            std::vector<double> bref(ncomp * sb * sk, -7.0);
+            std::vector<double> bgot(ncomp * sb * sk, -6.0);
+            ev.compute_matrix_block(b0, b1, k0, k1, bref.data(), cpu_ws);
+            gpu::compute_matrix_block(ev, b0, b1, k0, k1, bgot.data(), gpu_ws);
+            for (std::size_t k = 0; k < bref.size(); ++k) {
+                st.check(bgot[k], bref[k], 1e-12, 1e-12, label);
+            }
+        }
+    };
+
+    // 1. Overlap & Kinetic (`s..i`, Standard/Gaussian SHG, standard/uniform Cartesian, bra != ket)
+    {
+        Evaluator ev_s(ctx_si, Operator::overlap, 0, 0.0);
+        check_eval_full_and_subblock(ev_s, "1e overlap (s..i)");
+
+        Evaluator ev_t(ctx_si, Operator::kinetic, 0, 0.0);
+        ev_t.set(SHGShellOrdering_Gaussian);
+        ev_t.set(CartesianShellNormalization::uniform);
+        ev_t.prescale_by(1.25);
+        check_eval_full_and_subblock(ev_t, "1e kinetic (s..i, Gaussian SHG, uniform Cart)");
+
+        Evaluator ev_rect(ctx_si, ket_ctx, Operator::kinetic, 0, 0.0);
+        check_eval_full_and_subblock(ev_rect, "1e kinetic rectangular (bra != ket)");
+    }
+
+    // 2. Cartesian & Spherical Multipoles (`emultipole1..3`, `sphemultipole`, `ncomp` up to 25)
+    {
+        const std::array<double, 3> orig{{0.25, -0.45, 0.70}};
+        Evaluator ev_m1(ctx_si, Operator::emultipole1, 0, 0.0, orig);
+        Evaluator ev_m2(ctx_si, Operator::emultipole2, 0, 0.0, orig);
+        Evaluator ev_m3(ctx_si, Operator::emultipole3, 0, 0.0, orig);
+        Evaluator ev_sm(ctx_si, Operator::sphemultipole, 0, 0.0, orig);
+        ev_m2.set(CartesianShellNormalization::uniform);
+        ev_sm.set(SHGShellOrdering_Gaussian);
+        ev_sm.prescale_by(0.85);
+        check_eval_full_and_subblock(ev_m1, "1e emultipole1 (ncomp=4)");
+        check_eval_full_and_subblock(ev_m2, "1e emultipole2 (ncomp=10, uniform Cart)");
+        check_eval_full_and_subblock(ev_m3, "1e emultipole3 (ncomp=20)");
+        check_eval_full_and_subblock(ev_sm, "1e sphemultipole (ncomp=25, Gaussian SHG)");
+    }
+
+    // 3. Nuclear-attraction family (mixed bare point + finite Gaussian charges, plus 2,000-charge QM/MM)
+    {
+        const GaussianCharges mixed_charges{
+            {6.0,  shells_si[0].O,          0.0},
+            {8.0,  shells_si[2].O,          4.5},
+            {1.0,  {{0.35, -0.60, 0.90}},   0.0},
+            {-0.5, {{-0.80, 0.45, -0.30}}, 12.0},
+        };
+        Evaluator ev_nuc(ctx_si, Operator::nuclear, 0, 0.0, mixed_charges);
+        Evaluator ev_erf(ctx_si, Operator::erf_nuclear, 0, 0.0,
+                         std::make_tuple(0.55, mixed_charges));
+        Evaluator ev_erfc(ctx_si, Operator::erfc_nuclear, 0, 0.0,
+                          std::make_tuple(0.45, mixed_charges));
+        Evaluator ev_erfx(ctx_si, Operator::erfx_nuclear, 0, 0.0,
+                          std::make_tuple(std::array<double, 3>{{0.65, 0.85, 0.25}}, mixed_charges));
+        ev_erfc.set(CartesianShellNormalization::uniform);
+        ev_erfx.set(SHGShellOrdering_Gaussian);
+        ev_erfx.prescale_by(1.15);
+
+        check_eval_full_and_subblock(ev_nuc,  "1e nuclear (point + Gaussian charges)");
+        check_eval_full_and_subblock(ev_erf,  "1e erf_nuclear (point + Gaussian charges)");
+        check_eval_full_and_subblock(ev_erfc, "1e erfc_nuclear (uniform Cart)");
+        check_eval_full_and_subblock(ev_erfx, "1e erfx_nuclear (Gaussian SHG)");
+
+        // 2,000-charge QM/MM external charge cloud (exercises Tier-2 multi-warp charge reduction)
+        std::uniform_real_distribution<double> u_pos(-4.0, 4.0);
+        std::uniform_real_distribution<double> u_q(-0.8, 0.8);
+        PointCharges qmmm_charges(2000);
+        for (std::size_t c = 0; c < qmmm_charges.size(); ++c) {
+            qmmm_charges[c] = {u_q(rng), {{u_pos(rng), u_pos(rng), u_pos(rng)}}};
+        }
+        Evaluator ev_qmmm(ctx_si, Operator::nuclear, 0, 0.0, qmmm_charges);
+        check_eval_full_and_subblock(ev_qmmm, "1e nuclear (2000-charge QM/MM cloud)");
+    }
+
+    // 4. Relativistic 4-component `opVop` (`l = 0..5`, skew-symmetric components 1..3)
+    {
+        const GaussianCharges op_charges{
+            {7.0, shells_sh[0].O,        0.0},
+            {3.5, shells_sh[3].O,        5.2},
+            {1.2, {{0.4, -0.5, 0.75}},   0.0},
+        };
+        Evaluator ev_opv(ctx_sh, Operator::opVop, 0, 0.0, op_charges);
+        ev_opv.set(SHGShellOrdering_Gaussian);
+        ev_opv.set(CartesianShellNormalization::uniform);
+        ev_opv.prescale_by(0.90);
+        check_eval_full_and_subblock(ev_opv, "1e opVop (s..h, ncomp=4, point + Gaussian charges)");
+    }
+
+    st.report("GPU 1-body compute_matrix* (all 11 operators, s..i, GaussianCharges, QM/MM)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -849,6 +994,7 @@ int main()
     test_df_2c_and_3c_gpu();
     test_contract_2body_deriv1_gpu();
     test_contract_2body_deriv2_gpu();
+    test_one_body_matrix_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

@@ -507,6 +507,56 @@ bool Evaluator::try_get_rsh_params(
     return true;
 }
 
+bool Evaluator::try_get_nuclear_params(
+    double& full_scale,
+    double& erf_scale,
+    double& omega,
+    const GaussianCharge*& charges_out,
+    std::size_t& ncharges_out) const
+{
+    const auto& ev = require_evaluator_impl(impl_);
+    ev.ensure_ready_for_compute();
+    if (!detail::is_nuclear_family(ev.oper) && ev.oper != Operator::opVop) {
+        return false;
+    }
+    double full = ev.baked.base_one_body_params.potential.full;
+    double erf = ev.baked.base_one_body_params.potential.erf;
+    double w = ev.baked.base_one_body_params.potential.omega;
+    if (w < 0.0) {
+        w = -w;
+        erf = -erf;
+    }
+    if (w == 0.0) erf = 0.0;
+    const double w2 = w * w;
+    if (!std::isfinite(w2)) {
+        full += erf;
+        erf = 0.0;
+        w = 0.0;
+    } else if (erf == 0.0) {
+        w = 0.0;
+    }
+    full_scale = full;
+    erf_scale = erf;
+    omega = w;
+    ncharges_out = ev.baked.public_charges.size();
+    charges_out = (ncharges_out > 0) ? ev.baked.public_charges.data() : nullptr;
+    return true;
+}
+
+bool Evaluator::try_get_multipole_origin(std::array<double, 3>& origin) const
+{
+    const auto& ev = require_evaluator_impl(impl_);
+    ev.ensure_ready_for_compute();
+    if (ev.oper != Operator::emultipole1 &&
+        ev.oper != Operator::emultipole2 &&
+        ev.oper != Operator::emultipole3 &&
+        ev.oper != Operator::sphemultipole) {
+        return false;
+    }
+    origin = ev.baked.base_one_body_params.origin;
+    return true;
+}
+
 Operator Evaluator::oper() const noexcept { return impl_ ? impl_->oper : Operator::invalid; }
 BraKet Evaluator::braket() const noexcept { return impl_ ? impl_->braket : BraKet::invalid; }
 int Evaluator::deriv_order() const noexcept { return impl_ ? impl_->deriv_order : 0; }

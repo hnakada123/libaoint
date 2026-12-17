@@ -206,6 +206,26 @@ public:
     /// (`omega >= 0`) and returns true; otherwise returns false.
     bool try_get_rsh_params(double& full_scale, double& erf_scale, double& omega) const;
 
+    /// Validates any pending `set_params()` update and, if `oper()` is a
+    /// charge-dependent one-body operator (`nuclear`, `erf_nuclear`,
+    /// `erfc_nuclear`, `erfx_nuclear`, `opVop`), writes the normalized radial
+    /// potential `full_scale / r + erf_scale * erf(omega * r) / r` (`omega >= 0`),
+    /// sets `(charges_out, ncharges_out)` to a read-only view of the configured
+    /// point / Gaussian charges (valid until this `Evaluator` is mutated or
+    /// destroyed), and returns true; otherwise returns false.
+    bool try_get_nuclear_params(
+        double& full_scale,
+        double& erf_scale,
+        double& omega,
+        const GaussianCharge*& charges_out,
+        std::size_t& ncharges_out) const;
+
+    /// Validates any pending `set_params()` update and, if `oper()` is a
+    /// Cartesian or spherical multipole operator (`emultipole1`, `emultipole2`,
+    /// `emultipole3`, `sphemultipole`), writes the expansion origin and returns
+    /// true; otherwise returns false.
+    bool try_get_multipole_origin(std::array<double, 3>& origin) const;
+
     /// Number of shell sets in the full libint2-compatible layout.
     std::size_t nshellsets() const;
 

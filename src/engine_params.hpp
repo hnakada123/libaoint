@@ -158,6 +158,7 @@ struct BakedOperatorState {
 
     engine::OneBodyOperator one_body_oper = engine::OneBodyOperator::overlap;
     std::vector<engine::PointCharge> engine_charges;
+    std::vector<GaussianCharge> public_charges;
     engine::OneBodyParams base_one_body_params;
 
     void bake(Operator oper, const OperatorParamSlot& slot,

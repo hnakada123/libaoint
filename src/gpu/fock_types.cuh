@@ -86,4 +86,37 @@ struct Df3cTask {
     std::uint8_t pad[3]{};
 };
 
+struct GpuOneBodyPrim {
+    double alpha = 0.0;
+    double coeff = 0.0;  // x^l-normalized contraction coefficient (non-zero)
+};
+
+struct GpuOneBodyShell {
+    int l = 0;
+    int bf_offset = 0;
+    int dim_out = 1;
+    int prim_offset = 0;
+    int nprims = 0;
+    std::uint8_t axis_mode = 0;  // GpuAxisMode
+    std::uint8_t pad[3]{};
+    double center[3]{};
+};
+
+struct GpuCharge1e {
+    double center[3]{};
+    double mq = 0.0;             // -charge (matching CPU `ChargeBatchPack::from_charges`)
+    double zeta = 0.0;           // finite Gaussian exponent (> 0 && finite), else 0
+    std::uint8_t is_gauss = 0;   // 1 if finite Gaussian nuclear charge, 0 if bare point charge
+    std::uint8_t pad[7]{};
+};
+
+struct OneBodyPairTask {
+    int i = 0;
+    int j = 0;
+    int row_off = 0;
+    int col_off = 0;
+    int mirror_row_off = -1;
+    int mirror_col_off = -1;
+};
+
 }  // namespace libaoint::gpu::detail

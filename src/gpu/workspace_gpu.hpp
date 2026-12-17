@@ -138,6 +138,66 @@ struct DeviceAuxBasisCache {
         cudaStream_t stream);
 };
 
+struct DeviceOneBodyBasisCache {
+    BasisContext cached_basis;
+    CartesianShellNormalization cached_cart_norm = CartesianShellNormalization::standard;
+    bool cached_gaussian_shg = false;
+
+    int nshells = 0;
+    std::size_t nbf = 0;
+    int max_l = -1;
+
+    std::vector<GpuOneBodyShell> host_shells;
+    DeviceBuffer<GpuOneBodyShell> d_shells;
+    DeviceBuffer<GpuOneBodyPrim> d_prims;
+
+    explicit DeviceOneBodyBasisCache(int device_id) noexcept
+        : d_shells(device_id),
+          d_prims(device_id)
+    {
+    }
+
+    void release() noexcept
+    {
+        cached_basis = BasisContext();
+        nshells = 0;
+        nbf = 0;
+        max_l = -1;
+        host_shells.clear();
+        d_shells.release();
+        d_prims.release();
+    }
+
+    void prepare(
+        const BasisContext& basis,
+        CartesianShellNormalization cart_norm,
+        SHGShellOrdering shg_order,
+        cudaStream_t stream);
+};
+
+struct DeviceChargeCache {
+    std::vector<GaussianCharge> cached_raw;
+    std::size_t active_ncharges = 0;
+    DeviceBuffer<GpuCharge1e> d_charges;
+
+    explicit DeviceChargeCache(int device_id) noexcept
+        : d_charges(device_id)
+    {
+    }
+
+    void release() noexcept
+    {
+        cached_raw.clear();
+        active_ncharges = 0;
+        d_charges.release();
+    }
+
+    void prepare(
+        const GaussianCharge* charges,
+        std::size_t ncharges,
+        cudaStream_t stream);
+};
+
 struct GpuInternalAccess {
     static Workspace::Impl& impl(Workspace& ws) { return ws.impl(); }
     static const Workspace::Impl& impl(const Workspace& ws) { return ws.impl(); }
@@ -158,6 +218,9 @@ struct Workspace::Impl {
     detail::DeviceBasisCache basis_cache;
     detail::DeviceAuxBasisCache aux_cache_a;
     detail::DeviceAuxBasisCache aux_cache_b;
+    detail::DeviceOneBodyBasisCache one_body_cache_a;
+    detail::DeviceOneBodyBasisCache one_body_cache_b;
+    detail::DeviceChargeCache charge_cache;
 
     // Reusable scratch buffers for `compute_grid_potential`
     detail::DeviceBuffer<double> d_grid_pool;
@@ -180,10 +243,11 @@ struct Workspace::Impl {
     detail::DeviceBuffer<double> d_block_xform_scratch;
     detail::DeviceBuffer<double> d_block_vrr_scratch;
 
-    // Reusable scratch buffers for 2c / 3c DF (`compute_matrix*`, `compute3c_block`)
+    // Reusable scratch buffers for 1-body & 2c / 3c DF (`compute_matrix*`, `compute3c_block`)
     detail::DeviceBuffer<double> d_df_out;
     detail::DeviceBuffer<detail::Df2cTask> d_df_2c_tasks;
     detail::DeviceBuffer<detail::Df3cTask> d_df_3c_tasks;
+    detail::DeviceBuffer<detail::OneBodyPairTask> d_one_body_tasks;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`
     ::libaoint::Workspace cpu_fallback_ws;

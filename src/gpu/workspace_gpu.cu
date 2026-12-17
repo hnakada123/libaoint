@@ -474,6 +474,123 @@ void DeviceAuxBasisCache::prepare(
     max_l = aux_basis.max_l();
 }
 
+void DeviceOneBodyBasisCache::prepare(
+    const BasisContext& basis,
+    CartesianShellNormalization cart_norm,
+    SHGShellOrdering shg_order,
+    cudaStream_t stream)
+{
+    const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
+    if (!cached_basis.empty() &&
+        cached_basis.same_shells(basis) &&
+        cached_cart_norm == cart_norm &&
+        cached_gaussian_shg == gaussian_shg) {
+        return;
+    }
+
+    const int nsh = basis.nshells();
+    const auto& shells = basis.shells();
+    const auto& shell2bf = basis.shell2bf();
+
+    host_shells.resize(static_cast<std::size_t>(nsh));
+    std::vector<GpuOneBodyPrim> h_prims;
+    h_prims.reserve(static_cast<std::size_t>(nsh) * 4u);
+
+    for (int s = 0; s < nsh; ++s) {
+        const auto su = static_cast<std::size_t>(s);
+        const Shell& sh = shells[su];
+        const int l = sh.contr[0].l;
+        const bool pure = sh.contr[0].pure;
+        const GpuAxisMode mode = to_gpu_axis_mode(l, pure, cart_norm, gaussian_shg);
+        const auto& alpha = sh.alpha;
+        const auto& coeff = sh.contr[0].coeff;
+
+        const int p_start = static_cast<int>(h_prims.size());
+        for (std::size_t p = 0; p < alpha.size(); ++p) {
+            const double ex = alpha[p];
+            const double c = coeff[p];
+            if (!(ex > 0.0) || c == 0.0) continue;
+            GpuOneBodyPrim gp{};
+            gp.alpha = ex;
+            gp.coeff = c;
+            h_prims.push_back(gp);
+        }
+
+        GpuOneBodyShell gs{};
+        gs.l = l;
+        gs.bf_offset = static_cast<int>(shell2bf[su]);
+        gs.dim_out = gpu_axis_output_dim(l, mode);
+        gs.prim_offset = p_start;
+        gs.nprims = static_cast<int>(h_prims.size()) - p_start;
+        gs.axis_mode = static_cast<std::uint8_t>(mode);
+        gs.center[0] = sh.O[0];
+        gs.center[1] = sh.O[1];
+        gs.center[2] = sh.O[2];
+        host_shells[su] = gs;
+    }
+
+    d_shells.upload(host_shells.data(), host_shells.size(), stream);
+    d_prims.upload(h_prims.data(), h_prims.size(), stream);
+
+    cached_basis = basis;
+    cached_cart_norm = cart_norm;
+    cached_gaussian_shg = gaussian_shg;
+    nshells = nsh;
+    nbf = basis.nbf();
+    max_l = basis.max_l();
+}
+
+void DeviceChargeCache::prepare(
+    const GaussianCharge* charges,
+    std::size_t ncharges,
+    cudaStream_t stream)
+{
+    if (ncharges == 0 || charges == nullptr) {
+        cached_raw.clear();
+        active_ncharges = 0;
+        return;
+    }
+
+    if (cached_raw.size() == ncharges) {
+        bool same = true;
+        for (std::size_t i = 0; i < ncharges; ++i) {
+            const auto& a = cached_raw[i];
+            const auto& b = charges[i];
+            if (a.charge != b.charge ||
+                a.center[0] != b.center[0] ||
+                a.center[1] != b.center[1] ||
+                a.center[2] != b.center[2] ||
+                a.zeta != b.zeta) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return;
+    }
+
+    cached_raw.assign(charges, charges + ncharges);
+    std::vector<GpuCharge1e> h_charges;
+    h_charges.reserve(ncharges);
+    for (std::size_t i = 0; i < ncharges; ++i) {
+        const auto& c = charges[i];
+        if (c.charge == 0.0) continue;
+        const bool g = (c.zeta > 0.0 && std::isfinite(c.zeta));
+        GpuCharge1e gc{};
+        gc.center[0] = c.center[0];
+        gc.center[1] = c.center[1];
+        gc.center[2] = c.center[2];
+        gc.mq = -c.charge;
+        gc.zeta = g ? c.zeta : 0.0;
+        gc.is_gauss = g ? 1u : 0u;
+        h_charges.push_back(gc);
+    }
+
+    active_ncharges = h_charges.size();
+    if (active_ncharges > 0) {
+        d_charges.upload(h_charges.data(), active_ncharges, stream);
+    }
+}
+
 }  // namespace detail
 
 Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPolicy pol)
@@ -484,6 +601,9 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       basis_cache(dev_id),
       aux_cache_a(dev_id),
       aux_cache_b(dev_id),
+      one_body_cache_a(dev_id),
+      one_body_cache_b(dev_id),
+      charge_cache(dev_id),
       d_grid_pool(dev_id),
       d_grids_xyz(dev_id),
       d_grid_cart(dev_id),
@@ -503,7 +623,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_block_vrr_scratch(dev_id),
       d_df_out(dev_id),
       d_df_2c_tasks(dev_id),
-      d_df_3c_tasks(dev_id)
+      d_df_3c_tasks(dev_id),
+      d_one_body_tasks(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -568,6 +689,9 @@ void Workspace::Impl::release_buffers() noexcept
     basis_cache.release();
     aux_cache_a.release();
     aux_cache_b.release();
+    one_body_cache_a.release();
+    one_body_cache_b.release();
+    charge_cache.release();
     d_grid_pool.release();
     d_grids_xyz.release();
     d_grid_cart.release();
@@ -588,6 +712,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_df_out.release();
     d_df_2c_tasks.release();
     d_df_3c_tasks.release();
+    d_one_body_tasks.release();
     cpu_fallback_ws.release();
 }
 

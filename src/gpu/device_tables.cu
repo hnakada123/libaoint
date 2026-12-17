@@ -22,6 +22,7 @@ struct OwnedDeviceMathTables {
     DeviceBuffer<double> rys_dat_w;
     DeviceBuffer<::libaoint::detail::GpuFusedTransformTables> fused_xform;
     DeviceBuffer<::libaoint::detail::GpuHermiteTables12> hermite12;
+    DeviceBuffer<::libaoint::detail::GpuSpheMultipoleCsr> sphe_multipole_csr;
     GpuMathTablesView view{};
 
     explicit OwnedDeviceMathTables(int device_id)
@@ -35,7 +36,8 @@ struct OwnedDeviceMathTables {
           rys_dat_u(device_id),
           rys_dat_w(device_id),
           fused_xform(device_id),
-          hermite12(device_id)
+          hermite12(device_id),
+          sphe_multipole_csr(device_id)
     {
         ScopedCudaDevice guard(device_id);
         const auto& src = ::libaoint::detail::builtin_gpu_table_views();
@@ -65,6 +67,7 @@ struct OwnedDeviceMathTables {
         upload_sync(rys_dat_w, src.rys_dat_w, src.rys_dat_w_count);
         upload_sync(fused_xform, src.fused_transform_tables, 1);
         upload_sync(hermite12, src.hermite_tables_12, 1);
+        upload_sync(sphe_multipole_csr, src.sphe_multipole_csr, 1);
 
         view.boys_grid_cheb = boys_grid.data();
         view.rys_tmax = rys_tmax.data();
@@ -77,6 +80,7 @@ struct OwnedDeviceMathTables {
         view.rys_dat_w = rys_dat_w.data();
         view.fused_xform = fused_xform.data();
         view.hermite12 = hermite12.data();
+        view.sphe_multipole_csr = sphe_multipole_csr.data();
     }
 };
 
