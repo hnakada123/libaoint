@@ -127,6 +127,39 @@ const std::array<double, 3>* validate_grid_points_ptr(
     return reinterpret_cast<const std::array<double, 3>*>(grids_xyz);
 }
 
+const int* validate_c_charge_atoms(
+    const libaoint::Evaluator& ev,
+    size_t ncharge_atoms,
+    const int* charge_atoms,
+    const char* caller)
+{
+    if (charge_atoms == nullptr) {
+        if (ncharge_atoms != 0) {
+            throw std::invalid_argument(
+                std::string(caller) +
+                ": charge_atoms must not be null when ncharge_atoms > 0");
+        }
+        return nullptr;
+    }
+    double f = 0.0, e = 0.0, w = 0.0;
+    const libaoint::GaussianCharge* qc = nullptr;
+    std::size_t nqc = 0;
+    if (ev.try_get_nuclear_params(f, e, w, qc, nqc)) {
+        if (ncharge_atoms != nqc) {
+            throw std::invalid_argument(
+                std::string(caller) +
+                ": ncharge_atoms must match Evaluator's configured charge count");
+        }
+        return charge_atoms;
+    }
+    if (ncharge_atoms != 0) {
+        throw std::invalid_argument(
+            std::string(caller) +
+            ": ncharge_atoms must be 0 for charge-independent operators");
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -419,6 +452,27 @@ int libaoint_gpu_evaluator_compute_matrix_block(
     });
 }
 
+int libaoint_gpu_evaluator_compute2c_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_evaluator_compute2c_block: null argument");
+        }
+        libaoint::gpu::compute2c_block(
+            ev->impl,
+            bra_sh_begin, bra_sh_end,
+            ket_sh_begin, ket_sh_end,
+            out, ws->impl, cutoff);
+    });
+}
+
 int libaoint_gpu_evaluator_compute3c_block(
     const libaoint_evaluator_t* ev,
     int s1_begin, int s1_end,
@@ -602,6 +656,86 @@ int libaoint_gpu_contract_2body_deriv2_range(
             ev->impl, bra_pair_begin, bra_pair_end,
             D, hess_out, ws->impl,
             j_scale, k_scale, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_1body_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_1body_deriv1: null argument");
+        }
+        const int* ca = validate_c_charge_atoms(
+            ev->impl, ncharge_atoms, charge_atoms,
+            "libaoint_gpu_contract_1body_deriv1");
+        libaoint::gpu::contract_1body_deriv1(
+            ev->impl, D, grad_out, ws->impl, ca);
+    });
+}
+
+int libaoint_gpu_contract_1body_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_1body_deriv2: null argument");
+        }
+        const int* ca = validate_c_charge_atoms(
+            ev->impl, ncharge_atoms, charge_atoms,
+            "libaoint_gpu_contract_1body_deriv2");
+        libaoint::gpu::contract_1body_deriv2(
+            ev->impl, D, hess_out, ws->impl, ca);
+    });
+}
+
+int libaoint_gpu_contract_2c_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D_aux,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2c_deriv1: null argument");
+        }
+        libaoint::gpu::contract_2c_deriv1(
+            ev->impl, D_aux, grad_out, ws->impl, cutoff,
+            dnorms ? &dnorms->impl : nullptr);
+    });
+}
+
+int libaoint_gpu_contract_2c_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D_aux,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return gpu_guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_2c_deriv2: null argument");
+        }
+        libaoint::gpu::contract_2c_deriv2(
+            ev->impl, D_aux, hess_out, ws->impl, cutoff,
             dnorms ? &dnorms->impl : nullptr);
     });
 }

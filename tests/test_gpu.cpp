@@ -1134,6 +1134,316 @@ void test_overlap_3c_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void cpu_ref_contract_1body_deriv(
+    const libaoint::Evaluator& ev,
+    const double* D,
+    const int* charge_atoms,
+    double* out_buf)
+{
+    using namespace libaoint;
+    const BasisContext& basis = ev.bra_basis();
+    const int natoms = basis.natoms();
+    const std::size_t ncoords = static_cast<std::size_t>(3 * natoms);
+    const int deriv = ev.deriv_order();
+    const std::size_t out_len = (deriv == 1) ? ncoords : (ncoords * ncoords);
+    std::fill_n(out_buf, out_len, 0.0);
+
+    const Operator op = ev.oper();
+    const std::size_t ncomp =
+        (op == Operator::emultipole1 || op == Operator::opVop) ? 4u
+      : (op == Operator::emultipole2) ? 10u
+      : (op == Operator::emultipole3) ? 20u
+      : (op == Operator::sphemultipole) ? 25u : 1u;
+
+    double f = 0.0, e = 0.0, w = 0.0;
+    const GaussianCharge* qc = nullptr;
+    std::size_t nqc = 0;
+    const bool has_qc = ev.try_get_nuclear_params(f, e, w, qc, nqc);
+
+    const std::size_t nbf = basis.nbf();
+    const std::size_t mat_stride = nbf * nbf;
+    const auto& sh2bf = basis.shell2bf();
+    Workspace cws(8192);
+    std::vector<double> tile(ev.ncompact_shellsets() * ev.max_shellset_size(), 0.0);
+
+    for (int i = 0; i < basis.nshells(); ++i) {
+        const std::size_t ni = basis.shell_size(i);
+        const std::size_t bf_i = sh2bf[static_cast<std::size_t>(i)];
+        const int ai = basis.shell_atom(i);
+        for (int j = 0; j < basis.nshells(); ++j) {
+            const std::size_t nj = basis.shell_size(j);
+            const std::size_t bf_j = sh2bf[static_cast<std::size_t>(j)];
+            const int aj = basis.shell_atom(j);
+            const std::size_t blk_sz = ni * nj;
+            ev.compute1_compact(i, j, tile.data(), cws);
+
+            auto dot_deriv = [&](std::size_t d_idx) -> double {
+                double sum = 0.0;
+                for (std::size_t m = 0; m < ncomp; ++m) {
+                    const double* dm = D + m * mat_stride;
+                    const double* sm = tile.data() + (d_idx * ncomp + m) * blk_sz;
+                    for (std::size_t a = 0; a < ni; ++a) {
+                        for (std::size_t b = 0; b < nj; ++b) {
+                            sum += dm[(bf_i + a) * nbf + (bf_j + b)] * sm[a * nj + b];
+                        }
+                    }
+                }
+                return sum;
+            };
+
+            if (deriv == 1) {
+                for (int ax = 0; ax < 3; ++ax) {
+                    if (ai >= 0) out_buf[3 * ai + ax] += dot_deriv(static_cast<std::size_t>(ax));
+                    if (aj >= 0) out_buf[3 * aj + ax] += dot_deriv(static_cast<std::size_t>(3 + ax));
+                }
+                if (has_qc) {
+                    for (std::size_t c = 0; c < nqc; ++c) {
+                        const int ac = charge_atoms ? charge_atoms[c] : static_cast<int>(c);
+                        if (ac < 0) continue;
+                        for (int ax = 0; ax < 3; ++ax) {
+                            out_buf[3 * ac + ax] += dot_deriv(6u + 3u * c + static_cast<std::size_t>(ax));
+                        }
+                    }
+                }
+            } else {
+                const int sh_atoms[2] = {ai, aj};
+                std::size_t s = 0;
+                for (int c1 = 0; c1 < 6; ++c1) {
+                    const int a1 = sh_atoms[c1 / 3];
+                    const int ax1 = c1 % 3;
+                    for (int c2 = c1; c2 < 6; ++c2, ++s) {
+                        const int a2 = sh_atoms[c2 / 3];
+                        const int ax2 = c2 % 3;
+                        if (a1 < 0 || a2 < 0) continue;
+                        const double v = dot_deriv(s);
+                        const std::size_t i1 = static_cast<std::size_t>(3 * a1 + ax1);
+                        const std::size_t i2 = static_cast<std::size_t>(3 * a2 + ax2);
+                        out_buf[i1 * ncoords + i2] += v;
+                        if (c1 != c2) out_buf[i2 * ncoords + i1] += v;
+                    }
+                }
+                if (has_qc) {
+                    for (std::size_t c = 0; c < nqc; ++c) {
+                        const int ac = charge_atoms ? charge_atoms[c] : static_cast<int>(c);
+                        const std::size_t base = 21u + 24u * c;
+                        if (ac >= 0) {
+                            for (int x = 0; x < 3; ++x) {
+                                for (int y = 0; y < 3; ++y) {
+                                    if (ai >= 0) {
+                                        const double v = dot_deriv(base + static_cast<std::size_t>(3 * x + y));
+                                        const std::size_t r = static_cast<std::size_t>(3 * ai + x);
+                                        const std::size_t col = static_cast<std::size_t>(3 * ac + y);
+                                        out_buf[r * ncoords + col] += v;
+                                        out_buf[col * ncoords + r] += v;
+                                    }
+                                    if (aj >= 0) {
+                                        const double v = dot_deriv(base + 9u + static_cast<std::size_t>(3 * x + y));
+                                        const std::size_t r = static_cast<std::size_t>(3 * aj + x);
+                                        const std::size_t col = static_cast<std::size_t>(3 * ac + y);
+                                        out_buf[r * ncoords + col] += v;
+                                        out_buf[col * ncoords + r] += v;
+                                    }
+                                }
+                            }
+                            std::size_t uv = 0;
+                            for (int x = 0; x < 3; ++x) {
+                                for (int y = x; y < 3; ++y, ++uv) {
+                                    const double v = dot_deriv(base + 18u + uv);
+                                    const std::size_t r = static_cast<std::size_t>(3 * ac + x);
+                                    const std::size_t col = static_cast<std::size_t>(3 * ac + y);
+                                    out_buf[r * ncoords + col] += v;
+                                    if (x != y) out_buf[col * ncoords + r] += v;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void test_phase7_2c_and_1body_deriv_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    std::mt19937_64 rng(2026121707ULL);
+    std::uniform_real_distribution<double> udist(-0.4, 0.4);
+    gpu::Workspace gpu_ws(0);
+    Workspace cpu_ws(8192);
+
+    // 1. 2-centre DF `compute2c_block` (`d0..d2`) & `contract_2c_deriv{1,2}`
+    {
+        const std::vector<Shell> aux_sh = {
+            Shell({1.5, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+            Shell({1.1},       {{1, false, {1.0}}},      {{0.8, -0.3, 0.4}}),
+            Shell({0.85},      {{3, true,  {1.0}}},      {{-0.5, 0.7, -0.2}}),
+            Shell({0.65},      {{5, true,  {1.0}}},      {{0.4, 0.5, 0.9}}),
+        };
+        const std::vector<int> aux_atoms{0, 1, 2, 0};
+        const BasisContext aux_ctx(aux_sh, aux_atoms);
+        const std::size_t naux = aux_ctx.nbf();
+        const std::size_t ncoords = static_cast<std::size_t>(3 * aux_ctx.natoms());
+        const std::array<double, 3> erfx_p{{0.55, 0.85, 0.30}};
+
+        std::vector<double> D_aux(naux * naux);
+        for (double& v : D_aux) v = udist(rng);
+
+        for (int deriv = 1; deriv <= 2; ++deriv) {
+            Evaluator ev(aux_ctx, aux_ctx, Operator::erfx_coulomb, deriv, 0.0, erfx_p, BraKet::xs_xs);
+            ev.set(SHGShellOrdering_Gaussian).prescale_by(1.1);
+            const std::size_t nsets = ev.nshellsets();
+            std::vector<double> got_blk(nsets * naux * naux, 0.0);
+            gpu::compute2c_block(ev, 0, 4, 0, 4, got_blk.data(), gpu_ws);
+
+            std::vector<double> tile(ev.max_buffer_size(), 0.0);
+            const auto& sh2bf = aux_ctx.shell2bf();
+            for (int p = 0; p < 4; ++p) {
+                const std::size_t np = aux_ctx.shell_size(p);
+                const std::size_t bfp = sh2bf[static_cast<std::size_t>(p)];
+                for (int q = 0; q < 4; ++q) {
+                    const std::size_t nq = aux_ctx.shell_size(q);
+                    const std::size_t bfq = sh2bf[static_cast<std::size_t>(q)];
+                    (void)ev.compute2c(p, q, tile.data(), cpu_ws);
+                    for (std::size_t s = 0; s < nsets; ++s) {
+                        for (std::size_t a = 0; a < np; ++a) {
+                            for (std::size_t b = 0; b < nq; ++b) {
+                                st.check(
+                                    got_blk[s * naux * naux + (bfp + a) * naux + (bfq + b)],
+                                    tile[s * np * nq + a * nq + b],
+                                    1e-12, 1e-12, "compute2c_block d1/d2 vs CPU compute2c");
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (deriv == 1) {
+                std::vector<double> g_gpu(ncoords, 0.0), g_ref(ncoords, 0.0);
+                gpu::contract_2c_deriv1(ev, D_aux.data(), g_gpu.data(), gpu_ws);
+                for (int p = 0; p < 4; ++p) {
+                    const int ap = aux_ctx.shell_atom(p);
+                    const std::size_t np = aux_ctx.shell_size(p), bfp = sh2bf[static_cast<std::size_t>(p)];
+                    for (int q = 0; q < 4; ++q) {
+                        const int aq = aux_ctx.shell_atom(q);
+                        const std::size_t nq = aux_ctx.shell_size(q), bfq = sh2bf[static_cast<std::size_t>(q)];
+                        for (std::size_t a = 0; a < np; ++a) {
+                            for (std::size_t b = 0; b < nq; ++b) {
+                                const double w = D_aux[(bfp + a) * naux + (bfq + b)];
+                                for (int ax = 0; ax < 3; ++ax) {
+                                    g_ref[static_cast<std::size_t>(3 * ap + ax)] +=
+                                        w * got_blk[static_cast<std::size_t>(ax) * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                    g_ref[static_cast<std::size_t>(3 * aq + ax)] +=
+                                        w * got_blk[static_cast<std::size_t>(3 + ax) * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                }
+                            }
+                        }
+                    }
+                }
+                for (std::size_t k = 0; k < ncoords; ++k) {
+                    st.check(g_gpu[k], g_ref[k], 1e-11, 1e-11, "contract_2c_deriv1 vs tensor ref");
+                }
+            } else {
+                std::vector<double> h_gpu(ncoords * ncoords, 0.0), h_ref(ncoords * ncoords, 0.0);
+                gpu::contract_2c_deriv2(ev, D_aux.data(), h_gpu.data(), gpu_ws);
+                for (int p = 0; p < 4; ++p) {
+                    const int ap = aux_ctx.shell_atom(p);
+                    const std::size_t np = aux_ctx.shell_size(p), bfp = sh2bf[static_cast<std::size_t>(p)];
+                    for (int q = 0; q < 4; ++q) {
+                        const int aq = aux_ctx.shell_atom(q);
+                        const std::size_t nq = aux_ctx.shell_size(q), bfq = sh2bf[static_cast<std::size_t>(q)];
+                        const int atoms_pq[2] = {ap, aq};
+                        for (std::size_t a = 0; a < np; ++a) {
+                            for (std::size_t b = 0; b < nq; ++b) {
+                                const double w = D_aux[(bfp + a) * naux + (bfq + b)];
+                                std::size_t s = 0;
+                                for (int c1 = 0; c1 < 6; ++c1) {
+                                    for (int c2 = c1; c2 < 6; ++c2, ++s) {
+                                        const std::size_t i1 = static_cast<std::size_t>(3 * atoms_pq[c1 / 3] + (c1 % 3));
+                                        const std::size_t i2 = static_cast<std::size_t>(3 * atoms_pq[c2 / 3] + (c2 % 3));
+                                        const double val = w * got_blk[s * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                        h_ref[i1 * ncoords + i2] += val;
+                                        if (c1 != c2) h_ref[i2 * ncoords + i1] += val;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for (std::size_t k = 0; k < ncoords * ncoords; ++k) {
+                    st.check(h_gpu[k], h_ref[k], 1e-10, 1e-10, "contract_2c_deriv2 vs tensor ref");
+                }
+            }
+        }
+    }
+
+    // 2. 1-electron `contract_1body_deriv1` and `contract_1body_deriv2` across operators
+    {
+        const std::vector<Shell> obs_sh = {
+            Shell({1.8, 0.5}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+            Shell({0.95},     {{1, false, {1.0}}},      {{0.7, -0.3, 0.4}}),
+            Shell({0.75},     {{3, true,  {1.0}}},      {{-0.4, 0.6, -0.2}}),
+        };
+        const std::vector<int> obs_atoms{0, 1, 2};
+        const BasisContext obs_ctx(obs_sh, obs_atoms);
+        const std::size_t nbf = obs_ctx.nbf();
+        const std::size_t ncoords = 9;
+        const GaussianCharges qm_mm_charges{
+            {6.0, {{0.0, 0.0, 0.0}}, 0.0},       // bare nuclear charge at atom 0 (coincident with s-shell 0!)
+            {1.5, {{0.7, -0.3, 0.4}}, 3.2},      // finite Gaussian nuclear charge at atom 1
+            {-0.4, {{2.1, -1.3, 0.8}}, 0.0},     // external QM/MM point charge (-1)
+        };
+        const int charge_atoms[3] = {0, 1, -1};
+        const std::array<double, 3> mp_orig{{0.15, -0.25, 0.35}};
+
+        std::vector<double> D_big(25 * nbf * nbf);
+        for (double& v : D_big) v = udist(rng);
+
+        const std::array<Operator, 6> ops{{
+            Operator::overlap,
+            Operator::kinetic,
+            Operator::nuclear,
+            Operator::erfx_nuclear,
+            Operator::sphemultipole,
+            Operator::opVop,
+        }};
+
+        for (int deriv = 1; deriv <= 2; ++deriv) {
+            for (const Operator op : ops) {
+                Evaluator ev(obs_ctx, op, deriv, 0.0);
+                ev.set(SHGShellOrdering_Gaussian).prescale_by(0.95);
+                const int* ca_ptr = nullptr;
+                if (op == Operator::nuclear || op == Operator::opVop) {
+                    ev.set_params(qm_mm_charges);
+                    ca_ptr = charge_atoms;
+                } else if (op == Operator::erfx_nuclear) {
+                    ev.set_params(std::make_tuple(std::array<double, 3>{{0.5, 0.8, 0.3}}, qm_mm_charges));
+                    ca_ptr = charge_atoms;
+                } else if (op == Operator::sphemultipole) {
+                    ev.set_params(mp_orig);
+                }
+
+                const std::size_t out_len = (deriv == 1) ? ncoords : (ncoords * ncoords);
+                std::vector<double> got(out_len, 0.0), ref(out_len, 0.0);
+                if (deriv == 1) {
+                    gpu::contract_1body_deriv1(ev, D_big.data(), got.data(), gpu_ws, ca_ptr);
+                } else {
+                    gpu::contract_1body_deriv2(ev, D_big.data(), got.data(), gpu_ws, ca_ptr);
+                }
+                cpu_ref_contract_1body_deriv(ev, D_big.data(), ca_ptr, ref.data());
+                for (std::size_t k = 0; k < out_len; ++k) {
+                    const double tol = (deriv == 1) ? 1e-11 : 1e-10;
+                    st.check(got[k], ref[k], tol, tol,
+                             "contract_1body_deriv1/2 vs CPU compute1_compact");
+                }
+            }
+        }
+    }
+
+    st.report("GPU Phase 7: 2c DF d1/d2 block & contraction + 1-electron d1/d2 contractions");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -1154,6 +1464,7 @@ int main()
     test_contract_2body_deriv2_gpu();
     test_one_body_matrix_gpu();
     test_overlap_3c_gpu();
+    test_phase7_2c_and_1body_deriv_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

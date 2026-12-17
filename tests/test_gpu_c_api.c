@@ -705,6 +705,301 @@ static void test_contractions_and_fallback(
     free(D);
 }
 
+static void test_phase7_1body_and_2c_deriv(
+    libaoint_gpu_workspace_t* gws,
+    libaoint_workspace_t* cws,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const int natoms_obs = libaoint_basis_natoms(obs_basis);
+    const size_t ncoords_obs = (size_t)(3 * natoms_obs);
+    const size_t naux = libaoint_basis_nbf(aux_basis);
+    const int natoms_aux = libaoint_basis_natoms(aux_basis);
+    const size_t ncoords_aux = (size_t)(3 * natoms_aux);
+
+    /* 1. 2-center DF compute2c_block (d0..d2) & contract_2c_deriv{1,2} */
+    {
+        double* D_aux = (double*)calloc(naux * naux, sizeof(double));
+        size_t r, c;
+        int deriv;
+        for (r = 0; r < naux; ++r) {
+            for (c = 0; c < naux; ++c) {
+                D_aux[r * naux + c] = 0.2 * cos((double)(r + 1) * 0.6 - (double)(c + 1) * 0.9);
+            }
+        }
+
+        for (deriv = 0; deriv <= 2; ++deriv) {
+            libaoint_evaluator_t* ev2c = libaoint_evaluator_create(
+                aux_basis, aux_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XS_XS, deriv, 0.0);
+            size_t nsets = 0;
+            double* got_blk = NULL;
+            double* tile = NULL;
+            int p, q;
+
+            expect(ev2c != NULL &&
+                   libaoint_evaluator_nshellsets(ev2c, &nsets) == LIBAOINT_OK,
+                   "create 2c DF Evaluator d0..d2");
+            got_blk = (double*)calloc(nsets * naux * naux, sizeof(double));
+            tile = (double*)calloc(nsets * 5 * 5, sizeof(double));
+
+            expect(libaoint_gpu_evaluator_compute2c_block(
+                       ev2c, 0, 2, 0, 2, got_blk, gws, 0.0) == LIBAOINT_OK,
+                   "GPU evaluator_compute2c_block d0..d2");
+
+            for (p = 0; p < 2; ++p) {
+                const size_t np = libaoint_basis_shell_size(aux_basis, p);
+                const size_t bfp = libaoint_basis_shell_bf_offset(aux_basis, p);
+                for (q = 0; q < 2; ++q) {
+                    const size_t nq = libaoint_basis_shell_size(aux_basis, q);
+                    const size_t bfq = libaoint_basis_shell_bf_offset(aux_basis, q);
+                    int nz = 0;
+                    size_t s, a, b;
+                    expect(libaoint_evaluator_compute2c(
+                               ev2c, p, q, tile, cws, 0.0, &nz) == LIBAOINT_OK && nz == 1,
+                           "CPU compute2c reference");
+                    for (s = 0; s < nsets; ++s) {
+                        for (a = 0; a < np; ++a) {
+                            for (b = 0; b < nq; ++b) {
+                                const double gv =
+                                    got_blk[s * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                const double rv = tile[s * np * nq + a * nq + b];
+                                if (fabs(gv - rv) > 1e-12 + 1e-11 * fabs(rv)) {
+                                    expect(0, "compute2c_block element matches CPU");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (deriv == 1) {
+                double* g_gpu = (double*)calloc(ncoords_aux, sizeof(double));
+                double* g_ref = (double*)calloc(ncoords_aux, sizeof(double));
+                expect(libaoint_gpu_contract_2c_deriv1(
+                           ev2c, D_aux, g_gpu, gws, 0.0, NULL) == LIBAOINT_OK,
+                       "GPU contract_2c_deriv1");
+                for (p = 0; p < 2; ++p) {
+                    const int ap = libaoint_basis_shell_atom(aux_basis, p);
+                    const size_t np = libaoint_basis_shell_size(aux_basis, p);
+                    const size_t bfp = libaoint_basis_shell_bf_offset(aux_basis, p);
+                    for (q = 0; q < 2; ++q) {
+                        const int aq = libaoint_basis_shell_atom(aux_basis, q);
+                        const size_t nq = libaoint_basis_shell_size(aux_basis, q);
+                        const size_t bfq = libaoint_basis_shell_bf_offset(aux_basis, q);
+                        size_t a, b;
+                        int ax;
+                        for (a = 0; a < np; ++a) {
+                            for (b = 0; b < nq; ++b) {
+                                const double w = D_aux[(bfp + a) * naux + (bfq + b)];
+                                for (ax = 0; ax < 3; ++ax) {
+                                    g_ref[3 * ap + ax] +=
+                                        w * got_blk[(size_t)ax * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                    g_ref[3 * aq + ax] +=
+                                        w * got_blk[(size_t)(3 + ax) * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                }
+                            }
+                        }
+                    }
+                }
+                arrays_close(g_gpu, g_ref, ncoords_aux, 1e-12, 1e-11, "GPU contract_2c_deriv1 vs ref");
+                free(g_gpu);
+                free(g_ref);
+            } else if (deriv == 2) {
+                const size_t nhess = ncoords_aux * ncoords_aux;
+                double* h_gpu = (double*)calloc(nhess, sizeof(double));
+                double* h_ref = (double*)calloc(nhess, sizeof(double));
+                expect(libaoint_gpu_contract_2c_deriv2(
+                           ev2c, D_aux, h_gpu, gws, 0.0, NULL) == LIBAOINT_OK,
+                       "GPU contract_2c_deriv2");
+                for (p = 0; p < 2; ++p) {
+                    const int ap = libaoint_basis_shell_atom(aux_basis, p);
+                    const size_t np = libaoint_basis_shell_size(aux_basis, p);
+                    const size_t bfp = libaoint_basis_shell_bf_offset(aux_basis, p);
+                    for (q = 0; q < 2; ++q) {
+                        const int aq = libaoint_basis_shell_atom(aux_basis, q);
+                        const size_t nq = libaoint_basis_shell_size(aux_basis, q);
+                        const size_t bfq = libaoint_basis_shell_bf_offset(aux_basis, q);
+                        const int atoms_pq[2] = {ap, aq};
+                        size_t a, b, s;
+                        int c1, c2;
+                        for (a = 0; a < np; ++a) {
+                            for (b = 0; b < nq; ++b) {
+                                const double w = D_aux[(bfp + a) * naux + (bfq + b)];
+                                s = 0;
+                                for (c1 = 0; c1 < 6; ++c1) {
+                                    for (c2 = c1; c2 < 6; ++c2, ++s) {
+                                        const size_t i1 = (size_t)(3 * atoms_pq[c1 / 3] + (c1 % 3));
+                                        const size_t i2 = (size_t)(3 * atoms_pq[c2 / 3] + (c2 % 3));
+                                        const double val =
+                                            w * got_blk[s * naux * naux + (bfp + a) * naux + (bfq + b)];
+                                        h_ref[i1 * ncoords_aux + i2] += val;
+                                        if (c1 != c2) h_ref[i2 * ncoords_aux + i1] += val;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                arrays_close(h_gpu, h_ref, nhess, 1e-11, 1e-10, "GPU contract_2c_deriv2 vs ref");
+                free(h_gpu);
+                free(h_ref);
+            }
+
+            free(got_blk);
+            free(tile);
+            libaoint_evaluator_destroy(ev2c);
+        }
+        free(D_aux);
+    }
+
+    /* 2. 1-electron contract_1body_deriv{1,2} (kinetic + QM/MM Gaussian nuclear) */
+    {
+        const double q_charges[4] = {6.0, 1.5, 2.0, -0.5};
+        const double q_coords[12] = {
+            0.0, 0.0, 0.0,
+            0.7, -0.3, 0.4,
+           -0.4, 0.6, -0.2,
+            1.8, 1.2, -0.9
+        };
+        const double q_zetas[4] = {0.0, 3.5, 0.0, 0.0};
+        const int charge_atoms[4] = {0, 1, 2, -1};
+        double* D = (double*)calloc(nbf * nbf, sizeof(double));
+        size_t r, c;
+        for (r = 0; r < nbf; ++r) {
+            for (c = 0; c < nbf; ++c) {
+                D[r * nbf + c] = 0.12 * sin((double)(r + 2) * 0.8 + (double)(c + 1) * 0.5);
+            }
+        }
+
+        /* d1 nuclear with QM/MM charge_atoms */
+        {
+            libaoint_evaluator_t* ev1 = libaoint_evaluator_create(
+                obs_basis, NULL, LIBAOINT_OP_NUCLEAR, LIBAOINT_BRAKET_X_X, 1, 0.0);
+            double* g_gpu = (double*)calloc(ncoords_obs, sizeof(double));
+            double* g_ref = (double*)calloc(ncoords_obs, sizeof(double));
+            size_t nsets = 0;
+            double* tile = NULL;
+            int i, j;
+
+            expect(ev1 != NULL &&
+                   libaoint_evaluator_set_gaussian_charges(
+                       ev1, 4, q_charges, q_coords, q_zetas) == LIBAOINT_OK &&
+                   libaoint_evaluator_ncompact_shellsets(ev1, &nsets) == LIBAOINT_OK,
+                   "configure nuclear d1 Evaluator with 4 QM/MM charges");
+
+            /* Passing NULL charge_atoms when ncharges (4) != natoms (3) must fail */
+            expect(libaoint_gpu_contract_1body_deriv1(ev1, D, g_gpu, gws, 0, NULL) ==
+                       LIBAOINT_ERR_INVALID_ARG &&
+                   libaoint_gpu_contract_1body_deriv1(ev1, D, g_gpu, gws, 2, charge_atoms) ==
+                       LIBAOINT_ERR_INVALID_ARG,
+                   "validate charge_atoms count in contract_1body_deriv1");
+
+            expect(libaoint_gpu_contract_1body_deriv1(
+                       ev1, D, g_gpu, gws, 4, charge_atoms) == LIBAOINT_OK,
+                   "GPU contract_1body_deriv1 nuclear QM/MM");
+
+            tile = (double*)calloc(nsets * 25, sizeof(double));
+            for (i = 0; i < 3; ++i) {
+                const int ai = libaoint_basis_shell_atom(obs_basis, i);
+                const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+                const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+                for (j = 0; j < 3; ++j) {
+                    const int aj = libaoint_basis_shell_atom(obs_basis, j);
+                    const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                    const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                    size_t a, b, qc;
+                    int ax;
+                    expect(libaoint_evaluator_compute1_compact(ev1, i, j, tile, cws) == LIBAOINT_OK,
+                           "CPU compute1_compact d1");
+                    for (a = 0; a < ni; ++a) {
+                        for (b = 0; b < nj; ++b) {
+                            const double w = D[(bfi + a) * nbf + (bfj + b)];
+                            const size_t elem = a * nj + b;
+                            const size_t blk = ni * nj;
+                            for (ax = 0; ax < 3; ++ax) {
+                                g_ref[3 * ai + ax] += w * tile[(size_t)ax * blk + elem];
+                                g_ref[3 * aj + ax] += w * tile[(size_t)(3 + ax) * blk + elem];
+                            }
+                            for (qc = 0; qc < 4; ++qc) {
+                                if (charge_atoms[qc] >= 0) {
+                                    for (ax = 0; ax < 3; ++ax) {
+                                        g_ref[3 * charge_atoms[qc] + ax] +=
+                                            w * tile[(6 + 3 * qc + (size_t)ax) * blk + elem];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            arrays_close(g_gpu, g_ref, ncoords_obs, 1e-12, 1e-11,
+                         "GPU contract_1body_deriv1 nuclear vs CPU");
+            free(tile);
+            free(g_gpu);
+            free(g_ref);
+            libaoint_evaluator_destroy(ev1);
+        }
+
+        /* d2 kinetic (NULL charge_atoms) */
+        {
+            libaoint_evaluator_t* evk2 = libaoint_evaluator_create(
+                obs_basis, NULL, LIBAOINT_OP_KINETIC, LIBAOINT_BRAKET_X_X, 2, 0.0);
+            const size_t nhess = ncoords_obs * ncoords_obs;
+            double* h_gpu = (double*)calloc(nhess, sizeof(double));
+            double* h_ref = (double*)calloc(nhess, sizeof(double));
+            double* tile = (double*)calloc(21 * 25, sizeof(double));
+            int i, j;
+
+            expect(evk2 != NULL &&
+                   libaoint_gpu_contract_1body_deriv2(
+                       evk2, D, h_gpu, gws, 0, NULL) == LIBAOINT_OK,
+                   "GPU contract_1body_deriv2 kinetic");
+
+            for (i = 0; i < 3; ++i) {
+                const int ai = libaoint_basis_shell_atom(obs_basis, i);
+                const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+                const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+                for (j = 0; j < 3; ++j) {
+                    const int aj = libaoint_basis_shell_atom(obs_basis, j);
+                    const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                    const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                    const int sh_a[2] = {ai, aj};
+                    size_t a, b, s;
+                    int c1, c2;
+                    expect(libaoint_evaluator_compute1_compact(evk2, i, j, tile, cws) == LIBAOINT_OK,
+                           "CPU compute1_compact kinetic d2");
+                    for (a = 0; a < ni; ++a) {
+                        for (b = 0; b < nj; ++b) {
+                            const double w = D[(bfi + a) * nbf + (bfj + b)];
+                            const size_t elem = a * nj + b;
+                            const size_t blk = ni * nj;
+                            s = 0;
+                            for (c1 = 0; c1 < 6; ++c1) {
+                                for (c2 = c1; c2 < 6; ++c2, ++s) {
+                                    const size_t i1 = (size_t)(3 * sh_a[c1 / 3] + (c1 % 3));
+                                    const size_t i2 = (size_t)(3 * sh_a[c2 / 3] + (c2 % 3));
+                                    const double val = w * tile[s * blk + elem];
+                                    h_ref[i1 * ncoords_obs + i2] += val;
+                                    if (c1 != c2) h_ref[i2 * ncoords_obs + i1] += val;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            arrays_close(h_gpu, h_ref, nhess, 1e-11, 1e-10,
+                         "GPU contract_1body_deriv2 kinetic vs CPU");
+            free(tile);
+            free(h_gpu);
+            free(h_ref);
+            libaoint_evaluator_destroy(evk2);
+        }
+
+        free(D);
+    }
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -767,6 +1062,7 @@ int main(void)
         test_grid_and_overlap3c(gws, obs_shells, obs_basis, aux_basis);
         test_evaluator_matrices_and_df(gws, cws, obs_basis, aux_basis);
         test_contractions_and_fallback(gws, cws, obs_basis);
+        test_phase7_1body_and_2c_deriv(gws, cws, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// GPU-accelerated direct density-matrix contraction drivers over 4-centre
-// two-electron Coulomb and range-separated Coulomb integrals (`BraKet::xx_xx`):
-//   - Coulomb (`J`) and Exchange (`K`) Fock-matrix builds (`deriv_order == 0`)
-//   - Two-electron nuclear energy gradient (`deriv_order == 1`)
-//   - Two-electron nuclear energy Hessian (`deriv_order == 2`)
+// GPU-accelerated direct density-matrix contraction drivers:
+//   - 4-centre two-electron Coulomb / RSH (`BraKet::xx_xx`):
+//       Fock (`J`/`K`, `d0`), nuclear gradient (`d1`), nuclear Hessian (`d2`)
+//   - 1-electron operators (`BraKet::x_x`, all 11 one-body operators):
+//       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
+//   - 2-centre density-fitting metric (`BraKet::xs_xs`, Coulomb / RSH):
+//       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
 
 #pragma once
 
@@ -116,6 +118,75 @@ void contract_2body_deriv2_range(
     Workspace& ws,
     double j_scale = 1.0,
     double k_scale = 0.0,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Contracts 1st nuclear derivatives of a 1-electron operator (`ev.braket() == BraKet::x_x`,
+/// `ev.deriv_order() == 1`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with a host density / weight matrix `D` of shape
+/// `[ncomp, nbf, nbf]` (`ncomp = 1` for `overlap`, `kinetic`, `nuclear`-family;
+/// `4` for `emultipole1` and `opVop`; `10` for `emultipole2`; `20` for `emultipole3`;
+/// `25` for `sphemultipole`) into host `grad_out` (`3 * natoms` elements,
+/// zero-initialized by this call):
+///   `grad_out[3*A + ax] = sum_{m, mu, nu} D[m, mu, nu] * d O_{m,mu,nu} / d R_{A,ax}`.
+///
+/// For charge-dependent operators (`nuclear`, `erf_nuclear`, `erfc_nuclear`,
+/// `erfx_nuclear`, `opVop`), moving atom `A` displaces both the shells on `A`
+/// (`basis.shell_atom(s) == A`) and any point / Gaussian charges belonging to `A`:
+///   - If `charge_atoms != nullptr`, `charge_atoms[c]` (`0 <= c < ncharges`) maps
+///     charge `c` to atom `0 <= charge_atoms[c] < natoms`, or `< 0` for external
+///     (e.g. QM/MM) charges omitted from `grad_out`.
+///   - If `charge_atoms == nullptr`, requires `ncharges == 0` or `ncharges == natoms`
+///     (mapping charge `c` to atom `c`, matching `make_point_charges(atoms)`).
+void contract_1body_deriv1(
+    const Evaluator& ev,
+    const double* D,
+    double* grad_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of a 1-electron operator (`ev.braket() == BraKet::x_x`,
+/// `ev.deriv_order() == 2`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with `[ncomp, nbf, nbf]` host matrix `D` into symmetric
+/// row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+/// zero-initialized by this call):
+///   `hess_out[(3*A+ax)*(3*natoms) + (3*B+bx)] = sum_{m,mu,nu} D[m,mu,nu] * d^2 O_{m,mu,nu} / (d R_{A,ax} d R_{B,bx})`.
+void contract_1body_deriv2(
+    const Evaluator& ev,
+    const double* D,
+    double* hess_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Contracts 1st nuclear derivatives of 2-centre DF integrals (`ev.braket() == BraKet::xs_xs`,
+/// `ev.deriv_order() == 1`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with an `naux x naux` row-major host matrix `D_aux` into
+/// host `grad_out` (`3 * natoms` elements, zero-initialized by this call):
+///   `grad_out[3*A + ax] = sum_{P, Q} D_aux[P, Q] * d (P | Q) / d R_{A,ax}`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 6`);
+/// for non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void contract_2c_deriv1(
+    const Evaluator& ev,
+    const double* D_aux,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of 2-centre DF integrals (`ev.braket() == BraKet::xs_xs`,
+/// `ev.deriv_order() == 2`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with an `naux x naux` row-major host matrix `D_aux` into
+/// symmetric row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+/// zero-initialized by this call).
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 5`);
+/// for non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void contract_2c_deriv2(
+    const Evaluator& ev,
+    const double* D_aux,
+    double* hess_out,
+    Workspace& ws,
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms = nullptr);
 

@@ -483,6 +483,7 @@ void DeviceOneBodyBasisCache::prepare(
     const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
     if (!cached_basis.empty() &&
         cached_basis.same_shells(basis) &&
+        cached_basis.shell2atom() == basis.shell2atom() &&
         cached_cart_norm == cart_norm &&
         cached_gaussian_shg == gaussian_shg) {
         return;
@@ -491,6 +492,7 @@ void DeviceOneBodyBasisCache::prepare(
     const int nsh = basis.nshells();
     const auto& shells = basis.shells();
     const auto& shell2bf = basis.shell2bf();
+    const auto& shell2atom = basis.shell2atom();
 
     host_shells.resize(static_cast<std::size_t>(nsh));
     std::vector<GpuOneBodyPrim> h_prims;
@@ -520,6 +522,7 @@ void DeviceOneBodyBasisCache::prepare(
         gs.l = l;
         gs.bf_offset = static_cast<int>(shell2bf[su]);
         gs.dim_out = gpu_axis_output_dim(l, mode);
+        gs.atom = (su < shell2atom.size()) ? shell2atom[su] : -1;
         gs.prim_offset = p_start;
         gs.nprims = static_cast<int>(h_prims.size()) - p_start;
         gs.axis_mode = static_cast<std::uint8_t>(mode);
@@ -626,7 +629,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_df_2c_tasks(dev_id),
       d_df_3c_tasks(dev_id),
       d_one_body_tasks(dev_id),
-      d_overlap_3c_tasks(dev_id)
+      d_overlap_3c_tasks(dev_id),
+      d_charge_atoms(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -717,6 +721,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_df_3c_tasks.release();
     d_one_body_tasks.release();
     d_overlap_3c_tasks.release();
+    d_charge_atoms.release();
     cpu_fallback_ws.release();
 }
 

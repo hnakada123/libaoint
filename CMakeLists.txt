@@ -407,6 +407,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/fock.cu
     src/gpu/grid_potential.cu
     src/gpu/one_body.cu
+    src/gpu/one_body_deriv.cu
     src/gpu/overlap_3c_gpu.cu
     src/gpu/workspace_gpu.cu
   )

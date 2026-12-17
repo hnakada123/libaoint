@@ -95,10 +95,11 @@ struct GpuOneBodyShell {
     int l = 0;
     int bf_offset = 0;
     int dim_out = 1;
+    int atom = -1;
     int prim_offset = 0;
     int nprims = 0;
     std::uint8_t axis_mode = 0;  // GpuAxisMode
-    std::uint8_t pad[3]{};
+    std::uint8_t pad[7]{};
     double center[3]{};
 };
 

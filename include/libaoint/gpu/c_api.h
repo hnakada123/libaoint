@@ -232,6 +232,21 @@ int libaoint_gpu_evaluator_compute_matrix_block(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* Evaluate the 2-center DF shell-slice block
+ * `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)` of `ev`
+ * (`braket == LIBAOINT_BRAKET_XS_XS`, `deriv_order` in {0, 1, 2}) into
+ * row-major host buffer `out` (`[nshellsets, nbf_sub_bra, nbf_sub_ket]`),
+ * zero-filling any shell pairs rejected by `cutoff` (pass `cutoff < 0` to use
+ * `ev`'s configured precision).
+ */
+int libaoint_gpu_evaluator_compute2c_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 /* Evaluate the 3-center DF shell-slice block
  * `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)` of `ev`
  * (`braket` in {LIBAOINT_BRAKET_XS_XX, LIBAOINT_BRAKET_XX_XS}, `deriv_order`
@@ -351,6 +366,70 @@ int libaoint_gpu_contract_2body_deriv2_range(
     libaoint_gpu_workspace_t* ws,
     double j_scale,
     double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* -------------------------------------------------------------------------
+ * 1-electron (x_x) and 2-center DF (xs_xs) nuclear derivative contractions
+ * ------------------------------------------------------------------------- */
+
+/* Contract 1st nuclear derivatives of a 1-electron operator
+ * (`braket == LIBAOINT_BRAKET_X_X`, `deriv_order == 1`, matching bra and ket
+ * basis) on the GPU with `[ncomp, nbf, nbf]` row-major host matrix `D` into
+ * host `grad_out` (`3 * natoms` elements, zero-initialized by this call).
+ * For charge-dependent operators (`nuclear`-family and `opVop`):
+ *   - Pass `charge_atoms == NULL` and `ncharge_atoms == 0` when `ncharges == 0`
+ *     or `ncharges == natoms` (maps charge `c` to atom `c`).
+ *   - Otherwise pass `charge_atoms[0..ncharge_atoms-1]` (`ncharge_atoms == ncharges`),
+ *     with `0 <= charge_atoms[c] < natoms` for QM nuclei and `< 0` for external
+ *     (e.g. QM/MM) charges omitted from `grad_out`.
+ */
+int libaoint_gpu_contract_1body_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Contract 2nd nuclear derivatives of a 1-electron operator
+ * (`braket == LIBAOINT_BRAKET_X_X`, `deriv_order == 2`, matching bra and ket
+ * basis) on the GPU with `[ncomp, nbf, nbf]` row-major host matrix `D` into
+ * symmetric row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+ * zero-initialized by this call).
+ */
+int libaoint_gpu_contract_1body_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Contract 1st nuclear derivatives of 2-center DF integrals
+ * (`braket == LIBAOINT_BRAKET_XS_XS`, `deriv_order == 1`, matching bra and ket
+ * basis) on the GPU with `naux x naux` row-major host matrix `D_aux` into host
+ * `grad_out` (`3 * natoms` elements, zero-initialized by this call).
+ */
+int libaoint_gpu_contract_2c_deriv1(
+    const libaoint_evaluator_t* ev,
+    const double* D_aux,
+    double* grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Contract 2nd nuclear derivatives of 2-center DF integrals
+ * (`braket == LIBAOINT_BRAKET_XS_XS`, `deriv_order == 2`, matching bra and ket
+ * basis) on the GPU with `naux x naux` row-major host matrix `D_aux` into
+ * symmetric row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+ * zero-initialized by this call).
+ */
+int libaoint_gpu_contract_2c_deriv2(
+    const libaoint_evaluator_t* ev,
+    const double* D_aux,
+    double* hess_out,
+    libaoint_gpu_workspace_t* ws,
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
 

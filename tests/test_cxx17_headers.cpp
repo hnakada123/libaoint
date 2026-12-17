@@ -323,6 +323,70 @@ void test_per_call_enforce_unit_norm()
                     const libaoint_basis_t*, int, int,
                     double*, libaoint_gpu_workspace_t*)>::value,
         "libaoint_gpu_overlap3c_compute_block_multi C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute2c_block),
+            void (*)(const libaoint::Evaluator&, int, int, int, int, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::compute2c_block signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_1body_deriv1),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::contract_1body_deriv1 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_1body_deriv2),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::contract_1body_deriv2 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2c_deriv1),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2c_deriv1 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_2c_deriv2),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_2c_deriv2 signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_evaluator_compute2c_block),
+            int (*)(const libaoint_evaluator_t*, int, int, int, int, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_evaluator_compute2c_block C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_1body_deriv1),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_contract_1body_deriv1 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_1body_deriv2),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_contract_1body_deriv2 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2c_deriv1),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2c_deriv1 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_2c_deriv2),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_2c_deriv2 C ABI signature");
 }
 
 }  // namespace

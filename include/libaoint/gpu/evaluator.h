@@ -46,6 +46,28 @@ void compute_matrix_block(
     Workspace& ws,
     double cutoff = -1.0);
 
+/// Evaluates the 2-centre DF shell-slice block
+/// `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)` of `ev`
+/// (`ev.braket() == BraKet::xs_xs`, `ev.deriv_order()` in `{0, 1, 2}`) into
+/// row-major host buffer `out` (`[nshellsets(), nbf_sub_bra, nbf_sub_ket]`),
+/// zero-filling any shell pairs rejected by `cutoff` / `ev.precision()` screening.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`coulomb`,
+/// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`) across all derivative orders:
+///   - `deriv_order == 0` (`nsets = 1`,  `l_P, l_Q <= 7`)
+///   - `deriv_order == 1` (`nsets = 6`,  `l_P, l_Q <= 6`)
+///   - `deriv_order == 2` (`nsets = 21`, `l_P, l_Q <= 5`).
+/// For non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void compute2c_block(
+    const Evaluator& ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    int ket_sh_begin,
+    int ket_sh_end,
+    double* out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 /// Evaluates the 3-centre DF shell-slice block
 /// `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end)` of `ev`
 /// (`ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) into row-major host buffer
