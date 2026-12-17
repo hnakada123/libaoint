@@ -136,4 +136,14 @@ struct Overlap3cTask {
     int mirror_r2 = -1;
 };
 
+struct GpuGridPrimPhiMeta {
+    double zeta = 0.0;
+    double wa = 0.0;
+    double wb = 0.0;
+    double A[3]{};
+    double B[3]{};
+    int l0 = 0;          // la + lb
+    int phi_offset = 0;  // offset into `Phi0` pool (`nherm(l0)` doubles)
+};
+
 }  // namespace libaoint::gpu::detail

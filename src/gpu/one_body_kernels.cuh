@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "libaoint/evaluator.h"
+
 #include "device_tables.cuh"
 #include "fock_types.cuh"
 

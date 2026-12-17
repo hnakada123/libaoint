@@ -361,6 +361,97 @@ int libaoint_gpu_grid_engine_compute_dual_basis(
     });
 }
 
+int libaoint_gpu_contract_grid_potential_to_grids(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_grid_potential_to_grids: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_contract_grid_potential_to_grids");
+        libaoint::gpu::contract_grid_potential_to_grids(
+            eng->impl, basis->impl, D, grid_pts, ngrids, out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_from_grids(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* V_out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_grid_potential_from_grids: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_contract_grid_potential_from_grids");
+        libaoint::gpu::contract_grid_potential_from_grids(
+            eng->impl, basis->impl, grid_pts, weights, ngrids, V_out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_deriv1(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* grad_atoms_out,
+    double* grad_grids_out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_grid_potential_deriv1: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_contract_grid_potential_deriv1");
+        libaoint::gpu::contract_grid_potential_deriv1(
+            eng->impl, basis->impl, D, grid_pts, weights, ngrids,
+            grad_atoms_out, grad_grids_out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_deriv2(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* hess_atoms_out,
+    double* hess_grids_diag_out,
+    double* hess_atom_grid_out,
+    libaoint_gpu_workspace_t* ws)
+{
+    return gpu_guard([&] {
+        if (!eng || !basis || !ws) {
+            throw std::invalid_argument(
+                "libaoint_gpu_contract_grid_potential_deriv2: null argument");
+        }
+        const auto* grid_pts = validate_grid_points_ptr(
+            ngrids, grids_xyz, "libaoint_gpu_contract_grid_potential_deriv2");
+        libaoint::gpu::contract_grid_potential_deriv2(
+            eng->impl, basis->impl, D, grid_pts, weights, ngrids,
+            hess_atoms_out, hess_grids_diag_out, ws->impl, hess_atom_grid_out);
+    });
+}
+
 int libaoint_gpu_overlap3c_compute_block(
     const libaoint_overlap3c_engine_t* eng,
     const libaoint_basis_t* basis,

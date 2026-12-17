@@ -223,11 +223,13 @@ struct Workspace::Impl {
     detail::DeviceOneBodyBasisCache one_body_cache_c;
     detail::DeviceChargeCache charge_cache;
 
-    // Reusable scratch buffers for `compute_grid_potential`
+    // Reusable scratch buffers for `compute_grid_potential` & `contract_grid_potential_*`
     detail::DeviceBuffer<double> d_grid_pool;
     detail::DeviceBuffer<double> d_grids_xyz;
+    detail::DeviceBuffer<double> d_grid_weights;
     detail::DeviceBuffer<double> d_grid_cart;
     detail::DeviceBuffer<double> d_grid_out;
+    detail::DeviceBuffer<detail::GpuGridPrimPhiMeta> d_grid_prim_meta;
 
     // Reusable scratch buffers for `contract_fock` and `contract_2body_deriv{1,2}`
     detail::DeviceBuffer<double> d_D;

@@ -610,8 +610,10 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       charge_cache(dev_id),
       d_grid_pool(dev_id),
       d_grids_xyz(dev_id),
+      d_grid_weights(dev_id),
       d_grid_cart(dev_id),
       d_grid_out(dev_id),
+      d_grid_prim_meta(dev_id),
       d_D(dev_id),
       d_J(dev_id),
       d_K(dev_id),
@@ -704,8 +706,10 @@ void Workspace::Impl::release_buffers() noexcept
     charge_cache.release();
     d_grid_pool.release();
     d_grids_xyz.release();
+    d_grid_weights.release();
     d_grid_cart.release();
     d_grid_out.release();
+    d_grid_prim_meta.release();
     d_D.release();
     d_J.release();
     d_K.release();

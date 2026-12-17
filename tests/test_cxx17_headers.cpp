@@ -549,6 +549,88 @@ void test_per_call_enforce_unit_norm()
                     const libaoint_shell_block_norms_t*,
                     const libaoint_shell_block_norms_t*)>::value,
         "libaoint_gpu_contract_2body_deriv2_uhf_range C ABI signature");
+
+    using GridToGridsPtrFn = void (*)(
+        const libaoint::GridPotentialEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        const std::array<double, 3>*,
+        std::size_t,
+        double*,
+        libaoint::gpu::Workspace&);
+    using GridToGridsVecFn = void (*)(
+        const libaoint::GridPotentialEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        const std::vector<std::array<double, 3>>&,
+        double*,
+        libaoint::gpu::Workspace&);
+    using GridFromGridsPtrFn = void (*)(
+        const libaoint::GridPotentialEngine&,
+        const libaoint::BasisContext&,
+        const std::array<double, 3>*,
+        const double*,
+        std::size_t,
+        double*,
+        libaoint::gpu::Workspace&);
+    using GridDeriv1PtrFn = void (*)(
+        const libaoint::GridPotentialEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        const std::array<double, 3>*,
+        const double*,
+        std::size_t,
+        double*,
+        double*,
+        libaoint::gpu::Workspace&);
+    using GridDeriv2PtrFn = void (*)(
+        const libaoint::GridPotentialEngine&,
+        const libaoint::BasisContext&,
+        const double*,
+        const std::array<double, 3>*,
+        const double*,
+        std::size_t,
+        double*,
+        double*,
+        libaoint::gpu::Workspace&,
+        double*);
+    GridToGridsPtrFn fn_gtg_p = &libaoint::gpu::contract_grid_potential_to_grids;
+    GridToGridsVecFn fn_gtg_v = &libaoint::gpu::contract_grid_potential_to_grids;
+    GridFromGridsPtrFn fn_gfg_p = &libaoint::gpu::contract_grid_potential_from_grids;
+    GridDeriv1PtrFn fn_gd1_p = &libaoint::gpu::contract_grid_potential_deriv1;
+    GridDeriv2PtrFn fn_gd2_p = &libaoint::gpu::contract_grid_potential_deriv2;
+    expect(fn_gtg_p != nullptr && fn_gtg_v != nullptr && fn_gfg_p != nullptr &&
+           fn_gd1_p != nullptr && fn_gd2_p != nullptr,
+           "gpu::contract_grid_potential_* overload signatures");
+
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_to_grids),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, double*,
+                    libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_to_grids C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_from_grids),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    std::size_t, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_from_grids C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_deriv1),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_deriv1 C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_deriv2),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, const double*,
+                    double*, double*, double*, libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_deriv2 C ABI signature");
 }
 
 }  // namespace

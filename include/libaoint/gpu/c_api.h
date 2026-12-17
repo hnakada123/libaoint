@@ -8,7 +8,9 @@
  *   - GPU execution workspace lifecycle, caller-owned CUDA stream binding
  *     (passed as `void*` so `<cuda_runtime.h>` is never required), and
  *     CPU fallback policy control,
- *   - arbitrary-grid 1-electron electrostatic potential (d0..d2),
+ *   - arbitrary-grid 1-electron electrostatic potential (per-pair d0..d2 and
+ *     whole-basis direct contractions: ESP / field / EFG, grid-weighted
+ *     orbital potential matrix, and coupled nuclear / grid d1 & d2),
  *   - 3-center 1-electron overlap block evaluation (d0..d2),
  *   - whole-matrix and shell-slice block Evaluator drivers (all 11 1-electron
  *     operators on x_x, plus 2-center xs_xs and 3-center xs_xx / xx_xs DF),
@@ -167,6 +169,76 @@ int libaoint_gpu_grid_engine_compute_dual_basis(
     size_t ngrids,
     const double* grids_xyz,
     double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Contract all shell pairs of `basis` with `nbf x nbf` row-major orbital
+ * density matrix `D` (symmetric or general) onto `ngrids` points (`grids_xyz`
+ * holds `3 * ngrids` doubles), writing zero-initialized host `out`:
+ *   - `deriv_order == 0`: `ngrids` doubles (`out[g] = V_esp(R_g)`)
+ *   - `deriv_order == 1`: `3 * ngrids` doubles (`out[3*g + ax] = dV(R_g)/dR_{g,ax}`)
+ *   - `deriv_order == 2`: `6 * ngrids` doubles (`out[6*g + uv]` in upper-triangle
+ *     `(xx, xy, xz, yy, yz, zz)` order).
+ */
+int libaoint_gpu_contract_grid_potential_to_grids(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Assemble the symmetric `nbf x nbf` row-major orbital potential matrix `V_out`
+ * (zero-initialized by this call) from `ngrids` weighted grid points / point
+ * charges (`deriv_order == 0`, `grids_xyz` holds `3 * ngrids` doubles,
+ * `weights` holds `ngrids` doubles):
+ *   `V_out[mu * nbf + nu] = sum_{g=0..ngrids-1} weights[g] * <mu| v(|r - R_g|) |nu>`.
+ */
+int libaoint_gpu_contract_grid_potential_from_grids(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* V_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Contract 1st geometrical derivatives (`deriv_order == 1`) of
+ *   `E_grid = sum_{g, mu, nu} weights[g] * D[mu, nu] * <mu| v(|r - R_g|) |nu>`
+ * into optional host QM nuclear gradient `grad_atoms_out` (`3 * natoms`
+ * doubles, may be NULL) and/or grid-point gradient `grad_grids_out`
+ * (`3 * ngrids` doubles, may be NULL). Non-NULL outputs are zero-initialized.
+ */
+int libaoint_gpu_contract_grid_potential_deriv1(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* grad_atoms_out,
+    double* grad_grids_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Contract 2nd geometrical derivatives (`deriv_order == 2`) of `E_grid` into
+ * optional symmetric row-major QM nuclear Hessian `hess_atoms_out`
+ * (`(3 * natoms) x (3 * natoms)` doubles, may be NULL), optional per-grid
+ * diagonal `3x3` upper-triangle Hessian `hess_grids_diag_out` (`6 * ngrids`
+ * doubles in `(xx, xy, xz, yy, yz, zz)` order, may be NULL), and optional
+ * row-major mixed nuclear-grid Hessian `hess_atom_grid_out`
+ * (`(3 * natoms) x (3 * ngrids)` doubles, may be NULL). Non-NULL outputs are
+ * zero-initialized.
+ */
+int libaoint_gpu_contract_grid_potential_deriv2(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* D,
+    size_t ngrids,
+    const double* grids_xyz,
+    const double* weights,
+    double* hess_atoms_out,
+    double* hess_grids_diag_out,
+    double* hess_atom_grid_out,
     libaoint_gpu_workspace_t* ws);
 
 /* -------------------------------------------------------------------------

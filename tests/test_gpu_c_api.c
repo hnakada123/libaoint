@@ -1498,6 +1498,284 @@ static void test_phase9_batch_fock_and_uhf_deriv(
     free(D_batch);
 }
 
+static void test_phase10_grid_potential_contractions(
+    libaoint_gpu_workspace_t* gws,
+    const libaoint_shell_t* const obs_shells[3],
+    const libaoint_basis_t* obs_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t mat_elems = nbf * nbf;
+    const int natoms = libaoint_basis_natoms(obs_basis);
+    const size_t ncoords_atoms = (size_t)(3 * natoms);
+    const size_t nhess_atoms = ncoords_atoms * ncoords_atoms;
+    const size_t ngrids = 7u;
+
+    double grids_xyz[21];
+    double weights[7];
+    double* D = (double*)calloc(mat_elems, sizeof(double));
+    size_t g, p, q;
+
+    for (g = 0; g < ngrids; ++g) {
+        const double t = 0.4 * (double)(g + 1);
+        grids_xyz[3 * g + 0] = 1.2 * cos(t) + 0.15;
+        grids_xyz[3 * g + 1] = -1.05 * sin(0.9 * t) + 0.2;
+        grids_xyz[3 * g + 2] = 0.85 * cos(1.2 * t - 0.3) - 0.1;
+        weights[g] = 0.35 * sin(1.1 * t + 0.25);
+    }
+    for (p = 0; p < nbf; ++p) {
+        for (q = 0; q < nbf; ++q) {
+            D[p * nbf + q] = 0.14 * sin(0.7 * (double)(p + 1) - 0.35 * (double)(q + 2));
+        }
+    }
+
+    /* 1. d0: to_grids (ESP) & from_grids (V_out) */
+    {
+        libaoint_grid_engine_t* eng0 = libaoint_grid_engine_create(3, 0);
+        double* esp_gpu = (double*)calloc(ngrids, sizeof(double));
+        double* esp_ref = (double*)calloc(ngrids, sizeof(double));
+        double* V_gpu = (double*)calloc(mat_elems, sizeof(double));
+        double* V_ref = (double*)calloc(mat_elems, sizeof(double));
+        double* tile = (double*)calloc(ngrids * 36u, sizeof(double));
+        int i, j;
+
+        expect(eng0 != NULL &&
+               libaoint_grid_engine_set_attenuation(eng0, 0.30, 0.55, 0.50) == LIBAOINT_OK &&
+               libaoint_grid_engine_prescale_by(eng0, 1.15) == LIBAOINT_OK,
+               "configure grid engine d0");
+
+        expect(libaoint_gpu_contract_grid_potential_to_grids(
+                   NULL, obs_basis, D, ngrids, grids_xyz, esp_gpu, gws) ==
+                   LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_grid_potential_from_grids(
+                   eng0, obs_basis, ngrids, grids_xyz, NULL, V_gpu, gws) ==
+                   LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_grid_potential_deriv1(
+                   eng0, obs_basis, D, ngrids, grids_xyz, weights, NULL, NULL, gws) ==
+                   LIBAOINT_ERR_LOGIC,
+               "validate error handling on grid contraction C ABI");
+
+        expect(libaoint_gpu_contract_grid_potential_to_grids(
+                   eng0, obs_basis, D, ngrids, grids_xyz, esp_gpu, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_from_grids(
+                   eng0, obs_basis, ngrids, grids_xyz, weights, V_gpu, gws) == LIBAOINT_OK,
+               "GPU contract_grid_potential_to_grids and from_grids d0");
+
+        for (i = 0; i < 3; ++i) {
+            const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+            const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+            for (j = 0; j < 3; ++j) {
+                const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                size_t a, b;
+                expect(libaoint_grid_engine_compute(
+                           eng0, obs_shells[i], obs_shells[j], ngrids, grids_xyz, tile) ==
+                       LIBAOINT_OK,
+                       "CPU grid_engine_compute d0");
+                for (g = 0; g < ngrids; ++g) {
+                    for (a = 0; a < ni; ++a) {
+                        for (b = 0; b < nj; ++b) {
+                            const double v = tile[(g * ni + a) * nj + b];
+                            esp_ref[g] += D[(bfi + a) * nbf + (bfj + b)] * v;
+                            V_ref[(bfi + a) * nbf + (bfj + b)] += weights[g] * v;
+                        }
+                    }
+                }
+            }
+        }
+        arrays_close(esp_gpu, esp_ref, ngrids, 1e-12, 1e-11,
+                     "C99 GPU contract_grid_potential_to_grids d0");
+        arrays_close(V_gpu, V_ref, mat_elems, 1e-12, 1e-11,
+                     "C99 GPU contract_grid_potential_from_grids d0");
+
+        free(tile);
+        free(V_ref);
+        free(V_gpu);
+        free(esp_ref);
+        free(esp_gpu);
+        libaoint_grid_engine_destroy(eng0);
+    }
+
+    /* 2. d1: to_grids (`[ngrids, 3]`) & contract_grid_potential_deriv1 */
+    {
+        libaoint_grid_engine_t* eng1 = libaoint_grid_engine_create(3, 1);
+        double* fld_gpu = (double*)calloc(3u * ngrids, sizeof(double));
+        double* fld_ref = (double*)calloc(3u * ngrids, sizeof(double));
+        double* ga_gpu = (double*)calloc(ncoords_atoms, sizeof(double));
+        double* ga_ref = (double*)calloc(ncoords_atoms, sizeof(double));
+        double* gg_gpu = (double*)calloc(3u * ngrids, sizeof(double));
+        double* gg_ref = (double*)calloc(3u * ngrids, sizeof(double));
+        double* tile = (double*)calloc(9u * ngrids * 36u, sizeof(double));
+        int i, j;
+
+        expect(eng1 != NULL &&
+               libaoint_grid_engine_set_attenuation(eng1, 0.30, 0.55, 0.50) == LIBAOINT_OK &&
+               libaoint_grid_engine_prescale_by(eng1, 1.15) == LIBAOINT_OK,
+               "configure grid engine d1");
+
+        expect(libaoint_gpu_contract_grid_potential_to_grids(
+                   eng1, obs_basis, D, ngrids, grids_xyz, fld_gpu, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_deriv1(
+                   eng1, obs_basis, D, ngrids, grids_xyz, weights, ga_gpu, gg_gpu, gws) ==
+                   LIBAOINT_OK,
+               "GPU contract_grid_potential_to_grids d1 and deriv1");
+
+        for (i = 0; i < 3; ++i) {
+            const int ai = libaoint_basis_shell_atom(obs_basis, i);
+            const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+            const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+            for (j = 0; j < 3; ++j) {
+                const int aj = libaoint_basis_shell_atom(obs_basis, j);
+                const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                const size_t blk = ni * nj;
+                size_t a, b;
+                int ax;
+                expect(libaoint_grid_engine_compute(
+                           eng1, obs_shells[i], obs_shells[j], ngrids, grids_xyz, tile) ==
+                       LIBAOINT_OK,
+                       "CPU grid_engine_compute d1");
+                for (g = 0; g < ngrids; ++g) {
+                    for (a = 0; a < ni; ++a) {
+                        for (b = 0; b < nj; ++b) {
+                            const double d_mn = D[(bfi + a) * nbf + (bfj + b)];
+                            const size_t elem = a * nj + b;
+                            for (ax = 0; ax < 3; ++ax) {
+                                const double dA = tile[((size_t)ax * ngrids + g) * blk + elem];
+                                const double dB = tile[((size_t)(3 + ax) * ngrids + g) * blk + elem];
+                                const double dG = tile[((size_t)(6 + ax) * ngrids + g) * blk + elem];
+                                fld_ref[3u * g + (size_t)ax] += d_mn * dG;
+                                gg_ref[3u * g + (size_t)ax] += weights[g] * d_mn * dG;
+                                ga_ref[3 * ai + ax] += weights[g] * d_mn * dA;
+                                ga_ref[3 * aj + ax] += weights[g] * d_mn * dB;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        arrays_close(fld_gpu, fld_ref, 3u * ngrids, 1e-11, 1e-11,
+                     "C99 GPU contract_grid_potential_to_grids d1");
+        arrays_close(ga_gpu, ga_ref, ncoords_atoms, 1e-11, 1e-11,
+                     "C99 GPU contract_grid_potential_deriv1 grad_atoms");
+        arrays_close(gg_gpu, gg_ref, 3u * ngrids, 1e-11, 1e-11,
+                     "C99 GPU contract_grid_potential_deriv1 grad_grids");
+
+        free(tile);
+        free(gg_ref);
+        free(gg_gpu);
+        free(ga_ref);
+        free(ga_gpu);
+        free(fld_ref);
+        free(fld_gpu);
+        libaoint_grid_engine_destroy(eng1);
+    }
+
+    /* 3. d2: to_grids (`[ngrids, 6]`) & contract_grid_potential_deriv2 */
+    {
+        libaoint_grid_engine_t* eng2 = libaoint_grid_engine_create(3, 2);
+        const size_t ncross = ncoords_atoms * 3u * ngrids;
+        double* efg_gpu = (double*)calloc(6u * ngrids, sizeof(double));
+        double* efg_ref = (double*)calloc(6u * ngrids, sizeof(double));
+        double* ha_gpu = (double*)calloc(nhess_atoms, sizeof(double));
+        double* ha_ref = (double*)calloc(nhess_atoms, sizeof(double));
+        double* hg_gpu = (double*)calloc(6u * ngrids, sizeof(double));
+        double* hg_ref = (double*)calloc(6u * ngrids, sizeof(double));
+        double* hag_gpu = (double*)calloc(ncross, sizeof(double));
+        double* hag_ref = (double*)calloc(ncross, sizeof(double));
+        double* tile = (double*)calloc(45u * ngrids * 36u, sizeof(double));
+        int i, j;
+
+        expect(eng2 != NULL &&
+               libaoint_grid_engine_set_attenuation(eng2, 0.30, 0.55, 0.50) == LIBAOINT_OK &&
+               libaoint_grid_engine_prescale_by(eng2, 1.15) == LIBAOINT_OK,
+               "configure grid engine d2");
+
+        expect(libaoint_gpu_contract_grid_potential_to_grids(
+                   eng2, obs_basis, D, ngrids, grids_xyz, efg_gpu, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_deriv2(
+                   eng2, obs_basis, D, ngrids, grids_xyz, weights,
+                   ha_gpu, hg_gpu, hag_gpu, gws) == LIBAOINT_OK,
+               "GPU contract_grid_potential_to_grids d2 and deriv2");
+
+        for (i = 0; i < 3; ++i) {
+            const int ai = libaoint_basis_shell_atom(obs_basis, i);
+            const size_t ni = libaoint_basis_shell_size(obs_basis, i);
+            const size_t bfi = libaoint_basis_shell_bf_offset(obs_basis, i);
+            for (j = 0; j < 3; ++j) {
+                const int aj = libaoint_basis_shell_atom(obs_basis, j);
+                const size_t nj = libaoint_basis_shell_size(obs_basis, j);
+                const size_t bfj = libaoint_basis_shell_bf_offset(obs_basis, j);
+                const size_t blk = ni * nj;
+                const int slot_atoms[2] = {ai, aj};
+                size_t a, b, s;
+                int c1, c2;
+                expect(libaoint_grid_engine_compute(
+                           eng2, obs_shells[i], obs_shells[j], ngrids, grids_xyz, tile) ==
+                       LIBAOINT_OK,
+                       "CPU grid_engine_compute d2");
+                for (g = 0; g < ngrids; ++g) {
+                    for (a = 0; a < ni; ++a) {
+                        for (b = 0; b < nj; ++b) {
+                            const double d_mn = D[(bfi + a) * nbf + (bfj + b)];
+                            const size_t elem = a * nj + b;
+                            int gg_uv = 0;
+                            s = 0;
+                            for (c1 = 0; c1 < 9; ++c1) {
+                                for (c2 = c1; c2 < 9; ++c2, ++s) {
+                                    const double val = tile[(s * ngrids + g) * blk + elem];
+                                    if (c1 >= 6 && c2 >= 6) {
+                                        efg_ref[6u * g + (size_t)gg_uv] += d_mn * val;
+                                        hg_ref[6u * g + (size_t)gg_uv] += weights[g] * d_mn * val;
+                                        ++gg_uv;
+                                    } else if (c1 < 6 && c2 < 6) {
+                                        const size_t r1 =
+                                            (size_t)(3 * slot_atoms[c1 / 3] + (c1 % 3));
+                                        const size_t r2 =
+                                            (size_t)(3 * slot_atoms[c2 / 3] + (c2 % 3));
+                                        ha_ref[r1 * ncoords_atoms + r2] += weights[g] * d_mn * val;
+                                        if (c1 != c2) {
+                                            ha_ref[r2 * ncoords_atoms + r1] +=
+                                                weights[g] * d_mn * val;
+                                        }
+                                    } else {
+                                        const size_t r1 =
+                                            (size_t)(3 * slot_atoms[c1 / 3] + (c1 % 3));
+                                        const size_t cg = 3u * g + (size_t)(c2 - 6);
+                                        hag_ref[r1 * (3u * ngrids) + cg] +=
+                                            weights[g] * d_mn * val;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        arrays_close(efg_gpu, efg_ref, 6u * ngrids, 1e-10, 1e-10,
+                     "C99 GPU contract_grid_potential_to_grids d2");
+        arrays_close(ha_gpu, ha_ref, nhess_atoms, 1e-10, 1e-10,
+                     "C99 GPU contract_grid_potential_deriv2 hess_atoms");
+        arrays_close(hg_gpu, hg_ref, 6u * ngrids, 1e-10, 1e-10,
+                     "C99 GPU contract_grid_potential_deriv2 hess_grids_diag");
+        arrays_close(hag_gpu, hag_ref, ncross, 1e-10, 1e-10,
+                     "C99 GPU contract_grid_potential_deriv2 hess_atom_grid");
+
+        free(tile);
+        free(hag_ref);
+        free(hag_gpu);
+        free(hg_ref);
+        free(hg_gpu);
+        free(ha_ref);
+        free(ha_gpu);
+        free(efg_ref);
+        free(efg_gpu);
+        libaoint_grid_engine_destroy(eng2);
+    }
+
+    free(D);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -1563,6 +1841,7 @@ int main(void)
         test_phase7_1body_and_2c_deriv(gws, cws, obs_basis, aux_basis);
         test_phase8_3c_contractions(gws, cws, obs_basis, aux_basis);
         test_phase9_batch_fock_and_uhf_deriv(gws, cws, obs_basis);
+        test_phase10_grid_potential_contractions(gws, obs_shells, obs_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

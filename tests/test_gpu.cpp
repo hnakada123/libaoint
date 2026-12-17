@@ -1943,6 +1943,273 @@ void test_phase9_batch_fock_and_uhf_deriv_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase10_grid_potential_contractions_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    // Multi-center basis with shared atom 0, floating center -1, spherical + Cartesian up to l=4
+    const std::vector<Shell> shells{
+        Shell({1.8, 0.50}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),   // s on atom 0
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.0, 0.0, 0.0}}),   // p on atom 0 (shared!)
+        Shell({0.85},      {{2, true,  {1.0}}},        {{0.7, -0.3, 0.4}}),  // d(pure) on atom 1
+        Shell({0.72},      {{3, true,  {1.0}}},        {{-0.5, 0.6, -0.2}}), // f(pure) on floating -1
+        Shell({0.64},      {{4, false, {1.0}}},        {{0.4, 0.8, -0.6}}),  // g(cart) on atom 2
+    };
+    const std::vector<int> sh_atoms{0, 0, 1, -1, 2};
+    const BasisContext ctx(shells, sh_atoms);
+    const std::size_t nbf = ctx.nbf();
+    const std::size_t mat_elems = nbf * nbf;
+    const int natoms = ctx.natoms();
+    const std::size_t ncoords_atoms = static_cast<std::size_t>(3 * natoms);
+    const std::size_t nhess_atoms = ncoords_atoms * ncoords_atoms;
+
+    constexpr std::size_t kNGrids = 19;
+    std::vector<std::array<double, 3>> grids(kNGrids);
+    std::vector<double> weights(kNGrids);
+    for (std::size_t g = 0; g < kNGrids; ++g) {
+        const double t = 0.35 * static_cast<double>(g + 1);
+        grids[g] = {{
+            1.25 * std::cos(t) + 0.15,
+            -1.10 * std::sin(0.8 * t) + 0.25,
+            0.95 * std::cos(1.3 * t - 0.4) - 0.10,
+        }};
+        weights[g] = 0.45 * std::sin(1.1 * t + 0.2);
+    }
+
+    // General (non-symmetric) density matrix D
+    std::vector<double> D(mat_elems, 0.0);
+    for (std::size_t p = 0; p < nbf; ++p) {
+        for (std::size_t q = 0; q < nbf; ++q) {
+            D[p * nbf + q] =
+                0.14 * std::sin(0.7 * static_cast<double>(p + 1) -
+                                0.35 * static_cast<double>(q + 2));
+        }
+    }
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws(16384);
+
+    auto configure_eng = [](GridPotentialEngine& eng) {
+        eng.set_erfx(0.55, 0.85, 0.30);
+        eng.set(CartesianShellNormalization::uniform);
+        eng.set(SHGShellOrdering_Gaussian);
+        eng.prescale_by(1.15);
+    };
+
+    // 1. d0: `contract_grid_potential_to_grids` (ESP) & `contract_grid_potential_from_grids` (V_out)
+    {
+        GridPotentialEngine eng0(4, 0);
+        configure_eng(eng0);
+
+        std::vector<double> esp_gpu(kNGrids, -1.0);
+        std::vector<double> V_gpu(mat_elems, -1.0);
+        gpu::contract_grid_potential_to_grids(eng0, ctx, D.data(), grids, esp_gpu.data(), gpu_ws);
+        gpu::contract_grid_potential_from_grids(
+            eng0, ctx, grids, weights.data(), V_gpu.data(), gpu_ws);
+
+        std::vector<double> esp_ref(kNGrids, 0.0);
+        std::vector<double> V_ref(mat_elems, 0.0);
+        const auto& sh2bf = ctx.shell2bf();
+        std::vector<double> tile;
+        for (int i = 0; i < ctx.nshells(); ++i) {
+            const std::size_t ni = ctx.shell_size(i), bfi = sh2bf[static_cast<std::size_t>(i)];
+            for (int j = 0; j < ctx.nshells(); ++j) {
+                const std::size_t nj = ctx.shell_size(j), bfj = sh2bf[static_cast<std::size_t>(j)];
+                tile.assign(kNGrids * ni * nj, 0.0);
+                eng0.compute(ctx, i, j, grids.data(), kNGrids, tile.data(), cpu_ws);
+                for (std::size_t g = 0; g < kNGrids; ++g) {
+                    const double wg = weights[g];
+                    for (std::size_t a = 0; a < ni; ++a) {
+                        for (std::size_t b = 0; b < nj; ++b) {
+                            const double v = tile[(g * ni + a) * nj + b];
+                            const std::size_t mu = bfi + a, nu = bfj + b;
+                            esp_ref[g] += D[mu * nbf + nu] * v;
+                            V_ref[mu * nbf + nu] += wg * v;
+                        }
+                    }
+                }
+            }
+        }
+        for (std::size_t g = 0; g < kNGrids; ++g) {
+            st.check(esp_gpu[g], esp_ref[g], 1e-12, 1e-12, "contract_grid_potential_to_grids d0");
+        }
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) {
+            st.check(V_gpu[idx], V_ref[idx], 1e-12, 1e-12,
+                     "contract_grid_potential_from_grids d0");
+        }
+
+        // Bilinear identity: sum_g weights[g] * esp[g] == Tr[D^T V]
+        double e_from_esp = 0.0, e_from_v = 0.0;
+        for (std::size_t g = 0; g < kNGrids; ++g) e_from_esp += weights[g] * esp_gpu[g];
+        for (std::size_t idx = 0; idx < mat_elems; ++idx) e_from_v += D[idx] * V_gpu[idx];
+        st.check(e_from_esp, e_from_v, 1e-12, 1e-12, "grid potential d0 bilinear duality");
+    }
+
+    // 2. d1: `contract_grid_potential_to_grids` (`[ngrids, 3]`) & `contract_grid_potential_deriv1`
+    {
+        GridPotentialEngine eng1(4, 1);
+        configure_eng(eng1);
+
+        std::vector<double> field_gpu(3 * kNGrids, 0.0);
+        std::vector<double> ga_gpu(ncoords_atoms, 0.0);
+        std::vector<double> gg_gpu(3 * kNGrids, 0.0);
+        gpu::contract_grid_potential_to_grids(
+            eng1, ctx, D.data(), grids, field_gpu.data(), gpu_ws);
+        gpu::contract_grid_potential_deriv1(
+            eng1, ctx, D.data(), grids, weights.data(),
+            ga_gpu.data(), gg_gpu.data(), gpu_ws);
+
+        std::vector<double> field_ref(3 * kNGrids, 0.0);
+        std::vector<double> ga_ref(ncoords_atoms, 0.0);
+        std::vector<double> gg_ref(3 * kNGrids, 0.0);
+        const auto& sh2bf = ctx.shell2bf();
+        std::vector<double> tile;
+        for (int i = 0; i < ctx.nshells(); ++i) {
+            const int ai = ctx.shell_atom(i);
+            const std::size_t ni = ctx.shell_size(i), bfi = sh2bf[static_cast<std::size_t>(i)];
+            for (int j = 0; j < ctx.nshells(); ++j) {
+                const int aj = ctx.shell_atom(j);
+                const std::size_t nj = ctx.shell_size(j), bfj = sh2bf[static_cast<std::size_t>(j)];
+                const std::size_t blk = ni * nj;
+                tile.assign(9u * kNGrids * blk, 0.0);
+                eng1.compute(ctx, i, j, grids.data(), kNGrids, tile.data(), cpu_ws);
+                for (std::size_t g = 0; g < kNGrids; ++g) {
+                    const double wg = weights[g];
+                    for (std::size_t a = 0; a < ni; ++a) {
+                        for (std::size_t b = 0; b < nj; ++b) {
+                            const double d_mn = D[(bfi + a) * nbf + (bfj + b)];
+                            const std::size_t elem = a * nj + b;
+                            for (int ax = 0; ax < 3; ++ax) {
+                                const double dA = tile[((0 + ax) * kNGrids + g) * blk + elem];
+                                const double dB = tile[((3 + ax) * kNGrids + g) * blk + elem];
+                                const double dG = tile[((6 + ax) * kNGrids + g) * blk + elem];
+                                field_ref[3 * g + static_cast<std::size_t>(ax)] += d_mn * dG;
+                                gg_ref[3 * g + static_cast<std::size_t>(ax)] += wg * d_mn * dG;
+                                if (ai >= 0) {
+                                    ga_ref[static_cast<std::size_t>(3 * ai + ax)] += wg * d_mn * dA;
+                                }
+                                if (aj >= 0) {
+                                    ga_ref[static_cast<std::size_t>(3 * aj + ax)] += wg * d_mn * dB;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (std::size_t k = 0; k < 3 * kNGrids; ++k) {
+            st.check(field_gpu[k], field_ref[k], 1e-11, 1e-11,
+                     "contract_grid_potential_to_grids d1");
+            st.check(gg_gpu[k], gg_ref[k], 1e-11, 1e-11,
+                     "contract_grid_potential_deriv1 grad_grids");
+        }
+        for (std::size_t k = 0; k < ncoords_atoms; ++k) {
+            st.check(ga_gpu[k], ga_ref[k], 1e-11, 1e-11,
+                     "contract_grid_potential_deriv1 grad_atoms");
+        }
+    }
+
+    // 3. d2: `contract_grid_potential_to_grids` (`[ngrids, 6]`) & `contract_grid_potential_deriv2`
+    {
+        GridPotentialEngine eng2(4, 2);
+        configure_eng(eng2);
+
+        std::vector<double> efg_gpu(6 * kNGrids, 0.0);
+        std::vector<double> ha_gpu(nhess_atoms, 0.0);
+        std::vector<double> hg_gpu(6 * kNGrids, 0.0);
+        std::vector<double> hag_gpu(ncoords_atoms * 3 * kNGrids, 0.0);
+        gpu::contract_grid_potential_to_grids(
+            eng2, ctx, D.data(), grids, efg_gpu.data(), gpu_ws);
+        gpu::contract_grid_potential_deriv2(
+            eng2, ctx, D.data(), grids, weights.data(),
+            ha_gpu.data(), hg_gpu.data(), gpu_ws, hag_gpu.data());
+
+        std::vector<double> efg_ref(6 * kNGrids, 0.0);
+        std::vector<double> ha_ref(nhess_atoms, 0.0);
+        std::vector<double> hg_ref(6 * kNGrids, 0.0);
+        std::vector<double> hag_ref(ncoords_atoms * 3 * kNGrids, 0.0);
+        const auto& sh2bf = ctx.shell2bf();
+        std::vector<double> tile;
+        for (int i = 0; i < ctx.nshells(); ++i) {
+            const int ai = ctx.shell_atom(i);
+            const std::size_t ni = ctx.shell_size(i), bfi = sh2bf[static_cast<std::size_t>(i)];
+            for (int j = 0; j < ctx.nshells(); ++j) {
+                const int aj = ctx.shell_atom(j);
+                const std::size_t nj = ctx.shell_size(j), bfj = sh2bf[static_cast<std::size_t>(j)];
+                const std::size_t blk = ni * nj;
+                tile.assign(45u * kNGrids * blk, 0.0);
+                eng2.compute(ctx, i, j, grids.data(), kNGrids, tile.data(), cpu_ws);
+                const int slot_atoms[2] = {ai, aj};
+                for (std::size_t g = 0; g < kNGrids; ++g) {
+                    const double wg = weights[g];
+                    for (std::size_t a = 0; a < ni; ++a) {
+                        for (std::size_t b = 0; b < nj; ++b) {
+                            const double d_mn = D[(bfi + a) * nbf + (bfj + b)];
+                            const std::size_t elem = a * nj + b;
+                            std::size_t s = 0;
+                            int gg_uv = 0;
+                            for (int c1 = 0; c1 < 9; ++c1) {
+                                for (int c2 = c1; c2 < 9; ++c2, ++s) {
+                                    const double val = tile[(s * kNGrids + g) * blk + elem];
+                                    if (c1 >= 6 && c2 >= 6) {
+                                        efg_ref[6 * g + static_cast<std::size_t>(gg_uv)] +=
+                                            d_mn * val;
+                                        hg_ref[6 * g + static_cast<std::size_t>(gg_uv)] +=
+                                            wg * d_mn * val;
+                                        ++gg_uv;
+                                    } else if (c1 < 6 && c2 < 6) {
+                                        const int a1 = slot_atoms[c1 / 3];
+                                        const int a2 = slot_atoms[c2 / 3];
+                                        if (a1 >= 0 && a2 >= 0) {
+                                            const std::size_t r1 =
+                                                static_cast<std::size_t>(3 * a1 + (c1 % 3));
+                                            const std::size_t r2 =
+                                                static_cast<std::size_t>(3 * a2 + (c2 % 3));
+                                            ha_ref[r1 * ncoords_atoms + r2] += wg * d_mn * val;
+                                            if (c1 != c2) {
+                                                ha_ref[r2 * ncoords_atoms + r1] += wg * d_mn * val;
+                                            }
+                                        }
+                                    } else {
+                                        // c1 < 6, c2 >= 6
+                                        const int a1 = slot_atoms[c1 / 3];
+                                        if (a1 >= 0) {
+                                            const std::size_t r1 =
+                                                static_cast<std::size_t>(3 * a1 + (c1 % 3));
+                                            const std::size_t cg =
+                                                3u * g + static_cast<std::size_t>(c2 - 6);
+                                            hag_ref[r1 * (3u * kNGrids) + cg] += wg * d_mn * val;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (std::size_t k = 0; k < 6 * kNGrids; ++k) {
+            st.check(efg_gpu[k], efg_ref[k], 1e-10, 1e-10,
+                     "contract_grid_potential_to_grids d2");
+            st.check(hg_gpu[k], hg_ref[k], 1e-10, 1e-10,
+                     "contract_grid_potential_deriv2 hess_grids_diag");
+        }
+        for (std::size_t k = 0; k < nhess_atoms; ++k) {
+            st.check(ha_gpu[k], ha_ref[k], 1e-10, 1e-10,
+                     "contract_grid_potential_deriv2 hess_atoms");
+        }
+        for (std::size_t k = 0; k < hag_gpu.size(); ++k) {
+            st.check(hag_gpu[k], hag_ref[k], 1e-10, 1e-10,
+                     "contract_grid_potential_deriv2 hess_atom_grid");
+        }
+    }
+
+    st.report("GPU Phase 10: whole-basis int1e_grids direct contractions (d0..d2)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -1966,6 +2233,7 @@ int main()
     test_phase7_2c_and_1body_deriv_gpu();
     test_phase8_3c_df_contractions_gpu();
     test_phase9_batch_fock_and_uhf_deriv_gpu();
+    test_phase10_grid_potential_contractions_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;
