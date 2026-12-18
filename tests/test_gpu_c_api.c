@@ -3701,6 +3701,324 @@ static void test_phase17_rik_response_and_deriv1(
     free(C_left);
 }
 
+static void test_phase18_4c_block_and_mo_transform(
+    libaoint_gpu_workspace_t* gws,
+    libaoint_workspace_t* cws,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const int nsh = libaoint_basis_nshells(obs_basis);
+    const size_t n1 = 2u;
+    const size_t n2 = 3u;
+    const size_t n3 = 2u;
+    const size_t n4 = 3u;
+    double* C1 = (double*)calloc(nbf * n1, sizeof(double));
+    double* C2 = (double*)calloc(nbf * n2, sizeof(double));
+    double* C3 = (double*)calloc(nbf * n3, sizeof(double));
+    double* C4 = (double*)calloc(nbf * n4, sizeof(double));
+    size_t mu, p, q, r, s, nu, kap, lam, idx;
+
+    for (mu = 0; mu < nbf; ++mu) {
+        for (p = 0; p < n1; ++p) C1[mu * n1 + p] = 0.23 * sin(0.60 * (double)(mu + 1) + 0.35 * (double)(p + 1));
+        for (q = 0; q < n2; ++q) C2[mu * n2 + q] = 0.21 * cos(0.50 * (double)(mu + 2) - 0.40 * (double)(q + 1));
+        for (r = 0; r < n3; ++r) C3[mu * n3 + r] = 0.25 * sin(0.75 * (double)(mu + 1) - 0.30 * (double)(r + 2));
+        for (s = 0; s < n4; ++s) C4[mu * n4 + s] = 0.19 * cos(0.45 * (double)(mu + 3) + 0.55 * (double)(s + 1));
+    }
+
+    /* 1. `libaoint_gpu_evaluator_compute4c_block` (`d0`, `d1`, `d2`, and dual-basis) */
+    {
+        int d_ord;
+        for (d_ord = 0; d_ord <= 2; ++d_ord) {
+            libaoint_evaluator_t* ev = libaoint_evaluator_create(
+                obs_basis, NULL, LIBAOINT_OP_ERFX_COULOMB, LIBAOINT_BRAKET_XX_XX, d_ord, 0.0);
+            size_t nsets = 0u;
+            size_t max_buf = 0u;
+            size_t sub2 = 0u, sub3 = 0u;
+            size_t vol = 0u;
+            double* got = NULL;
+            double* ref = NULL;
+            double* tile = NULL;
+            int i1, i2, i3, i4;
+
+            expect(ev != NULL &&
+                   libaoint_evaluator_set_erfx(ev, 0.55, 0.40, 0.60) == LIBAOINT_OK &&
+                   libaoint_evaluator_prescale_by(ev, 0.90) == LIBAOINT_OK &&
+                   libaoint_evaluator_nshellsets(ev, &nsets) == LIBAOINT_OK &&
+                   libaoint_evaluator_max_buffer_size(ev, &max_buf) == LIBAOINT_OK &&
+                   libaoint_basis_shell_range_nbf(obs_basis, 1, nsh, &sub2) == LIBAOINT_OK &&
+                   libaoint_basis_shell_range_nbf(obs_basis, 0, nsh - 1, &sub3) == LIBAOINT_OK,
+                   "configure Phase 18 4c block Evaluator");
+
+            vol = nbf * sub2 * sub3 * nbf;
+            got = (double*)calloc(nsets * vol, sizeof(double));
+            ref = (double*)calloc(nsets * vol, sizeof(double));
+            tile = (double*)calloc(max_buf, sizeof(double));
+
+            if (d_ord == 0) {
+                expect(libaoint_gpu_evaluator_compute4c_block(
+                           NULL, 0, nsh, 0, nsh, 0, nsh, 0, nsh, got, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+                       libaoint_gpu_evaluator_compute4c_block(
+                           ev, 0, nsh + 1, 0, nsh, 0, nsh, 0, nsh, got, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+                       libaoint_gpu_evaluator_compute4c_block(
+                           ev, 0, nsh, 1, nsh, 0, nsh - 1, 0, nsh, NULL, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG,
+                       "validate error handling on libaoint_gpu_evaluator_compute4c_block");
+            }
+
+            expect(libaoint_gpu_evaluator_compute4c_block(
+                       ev, 0, nsh, 1, nsh, 0, nsh - 1, 0, nsh, got, gws, 0.0) == LIBAOINT_OK,
+                   "run libaoint_gpu_evaluator_compute4c_block");
+
+            {
+                const size_t bf2_0 = libaoint_basis_shell_bf_offset(obs_basis, 1);
+                for (i1 = 0; i1 < nsh; ++i1) {
+                    const size_t sz1 = libaoint_basis_shell_size(obs_basis, i1);
+                    const size_t r1 = libaoint_basis_shell_bf_offset(obs_basis, i1);
+                    for (i2 = 1; i2 < nsh; ++i2) {
+                        const size_t sz2 = libaoint_basis_shell_size(obs_basis, i2);
+                        const size_t r2 = libaoint_basis_shell_bf_offset(obs_basis, i2) - bf2_0;
+                        for (i3 = 0; i3 < nsh - 1; ++i3) {
+                            const size_t sz3 = libaoint_basis_shell_size(obs_basis, i3);
+                            const size_t r3 = libaoint_basis_shell_bf_offset(obs_basis, i3);
+                            for (i4 = 0; i4 < nsh; ++i4) {
+                                int nz = 0;
+                                const size_t sz4 = libaoint_basis_shell_size(obs_basis, i4);
+                                const size_t r4 = libaoint_basis_shell_bf_offset(obs_basis, i4);
+                                const size_t bsz = sz1 * sz2 * sz3 * sz4;
+                                size_t set_i, a, b, c, d;
+                                expect(libaoint_evaluator_compute2(
+                                           ev, i1, i2, i3, i4, tile, cws, 0.0, &nz) == LIBAOINT_OK,
+                                       "CPU reference compute2 for Phase 18 C99 test");
+                                if (!nz) continue;
+                                for (set_i = 0; set_i < nsets; ++set_i) {
+                                    double* dst = ref + set_i * vol;
+                                    const double* src = tile + set_i * bsz;
+                                    for (a = 0; a < sz1; ++a) {
+                                        for (b = 0; b < sz2; ++b) {
+                                            for (c = 0; c < sz3; ++c) {
+                                                for (d = 0; d < sz4; ++d) {
+                                                    dst[(((r1 + a) * sub2 + (r2 + b)) * sub3 + (r3 + c)) * nbf + (r4 + d)] =
+                                                        src[((a * sz2 + b) * sz3 + c) * sz4 + d];
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            arrays_close(got, ref, nsets * vol, 1e-12, 1e-11,
+                         "C99 compute4c_block matches CPU compute2 across d0..d2");
+
+            free(tile);
+            free(ref);
+            free(got);
+            libaoint_evaluator_destroy(ev);
+        }
+
+        /* Dual-basis `(obs_basis, aux_basis)` 4c block check */
+        {
+            const int nsh_aux = libaoint_basis_nshells(aux_basis);
+            const size_t naux = libaoint_basis_nbf(aux_basis);
+            const size_t vol_du = nbf * nbf * naux * naux;
+            libaoint_evaluator_t* ev_du = libaoint_evaluator_create(
+                obs_basis, aux_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+            double* got_du = (double*)calloc(vol_du, sizeof(double));
+            double* ref_du = (double*)calloc(vol_du, sizeof(double));
+            size_t max_b = 0u;
+            double* tile = NULL;
+            int i1, i2, i3, i4;
+
+            expect(ev_du != NULL &&
+                   libaoint_evaluator_max_buffer_size(ev_du, &max_b) == LIBAOINT_OK &&
+                   libaoint_gpu_evaluator_compute4c_block(
+                       ev_du, 0, nsh, 0, nsh, 0, nsh_aux, 0, nsh_aux, got_du, gws, 0.0) == LIBAOINT_OK,
+                   "run dual-basis C99 compute4c_block");
+            tile = (double*)calloc(max_b, sizeof(double));
+            for (i1 = 0; i1 < nsh; ++i1) {
+                const size_t sz1 = libaoint_basis_shell_size(obs_basis, i1);
+                const size_t r1 = libaoint_basis_shell_bf_offset(obs_basis, i1);
+                for (i2 = 0; i2 < nsh; ++i2) {
+                    const size_t sz2 = libaoint_basis_shell_size(obs_basis, i2);
+                    const size_t r2 = libaoint_basis_shell_bf_offset(obs_basis, i2);
+                    for (i3 = 0; i3 < nsh_aux; ++i3) {
+                        const size_t sz3 = libaoint_basis_shell_size(aux_basis, i3);
+                        const size_t r3 = libaoint_basis_shell_bf_offset(aux_basis, i3);
+                        for (i4 = 0; i4 < nsh_aux; ++i4) {
+                            int nz = 0;
+                            const size_t sz4 = libaoint_basis_shell_size(aux_basis, i4);
+                            const size_t r4 = libaoint_basis_shell_bf_offset(aux_basis, i4);
+                            size_t a, b, c, d;
+                            expect(libaoint_evaluator_compute2(
+                                       ev_du, i1, i2, i3, i4, tile, cws, 0.0, &nz) == LIBAOINT_OK,
+                                   "CPU dual-basis compute2");
+                            if (!nz) continue;
+                            for (a = 0; a < sz1; ++a) {
+                                for (b = 0; b < sz2; ++b) {
+                                    for (c = 0; c < sz3; ++c) {
+                                        for (d = 0; d < sz4; ++d) {
+                                            ref_du[(((r1 + a) * nbf + (r2 + b)) * naux + (r3 + c)) * naux + (r4 + d)] =
+                                                tile[((a * sz2 + b) * sz3 + c) * sz4 + d];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            arrays_close(got_du, ref_du, vol_du, 1e-13, 1e-12,
+                         "C99 dual-basis compute4c_block matches CPU compute2");
+            free(tile);
+            free(ref_du);
+            free(got_du);
+            libaoint_evaluator_destroy(ev_du);
+        }
+    }
+
+    /* 2. `libaoint_gpu_contract_4c_half_transform*` & `libaoint_gpu_contract_4c_mo_transform*` */
+    {
+        libaoint_evaluator_t* ev = libaoint_evaluator_create(
+            obs_basis, NULL, LIBAOINT_OP_ERFX_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+        const size_t half_len = nbf * nbf * n3 * n4;
+        const size_t mo_len = n1 * n2 * n3 * n4;
+        double* ao_4c = (double*)calloc(nbf * nbf * nbf * nbf, sizeof(double));
+        double* half_gpu = (double*)calloc(half_len, sizeof(double));
+        double* half_cat = (double*)calloc(half_len, sizeof(double));
+        double* half_ref = (double*)calloc(half_len, sizeof(double));
+        double* mo_gpu = (double*)calloc(mo_len, sizeof(double));
+        double* mo_cat = (double*)calloc(mo_len, sizeof(double));
+        double* mo_ref = (double*)calloc(mo_len, sizeof(double));
+        size_t n_sh0 = 0u;
+
+        expect(ev != NULL &&
+               libaoint_evaluator_set_erfx(ev, 0.55, 0.40, 0.60) == LIBAOINT_OK &&
+               libaoint_evaluator_prescale_by(ev, 0.90) == LIBAOINT_OK &&
+               libaoint_basis_shell_range_nbf(obs_basis, 0, 1, &n_sh0) == LIBAOINT_OK,
+               "configure Phase 18 MO transform Evaluator");
+
+        expect(libaoint_gpu_contract_4c_half_transform(
+                   NULL, C3, n3, C4, n4, half_gpu, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_4c_half_transform(
+                   ev, C3, n3, C4, n4, C3, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_4c_half_transform_bra_shell_range(
+                   ev, 2, 1, C3, n3, C4, n4, half_gpu, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_4c_mo_transform(
+                   ev, C1, n1, C2, n2, C3, n3, C4, n4, C1, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_4c_mo_transform_bra_mo_range(
+                   ev, 2u, 1u, C1, n1, C2, n2, C3, n3, C4, n4, mo_gpu, gws, 0.0) == LIBAOINT_ERR_INVALID_ARG,
+               "validate error handling on Phase 18 MO transform C ABI");
+
+        expect(libaoint_gpu_evaluator_compute4c_block(
+                   ev, 0, nsh, 0, nsh, 0, nsh, 0, nsh, ao_4c, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_half_transform(
+                   ev, C3, n3, C4, n4, half_gpu, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_half_transform_bra_shell_range(
+                   ev, 0, 1, C3, n3, C4, n4, half_cat, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_half_transform_bra_shell_range(
+                   ev, 1, nsh, C3, n3, C4, n4, half_cat + n_sh0 * nbf * n3 * n4, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_mo_transform(
+                   ev, C1, n1, C2, n2, C3, n3, C4, n4, mo_gpu, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_mo_transform_bra_mo_range(
+                   ev, 0u, 1u, C1, n1, C2, n2, C3, n3, C4, n4, mo_cat, gws, 0.0) == LIBAOINT_OK &&
+               libaoint_gpu_contract_4c_mo_transform_bra_mo_range(
+                   ev, 1u, n1, C1, n1, C2, n2, C3, n3, C4, n4, mo_cat + n2 * n3 * n4, gws, 0.0) == LIBAOINT_OK,
+               "run Phase 18 C99 half_transform and mo_transform drivers");
+
+        for (mu = 0; mu < nbf; ++mu) {
+            for (nu = 0; nu < nbf; ++nu) {
+                for (kap = 0; kap < nbf; ++kap) {
+                    for (lam = 0; lam < nbf; ++lam) {
+                        const double g = ao_4c[((mu * nbf + nu) * nbf + kap) * nbf + lam];
+                        for (r = 0; r < n3; ++r) {
+                            const double gcr = g * C3[kap * n3 + r];
+                            for (s = 0; s < n4; ++s) {
+                                half_ref[((mu * nbf + nu) * n3 + r) * n4 + s] += gcr * C4[lam * n4 + s];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (p = 0; p < n1; ++p) {
+            for (q = 0; q < n2; ++q) {
+                for (mu = 0; mu < nbf; ++mu) {
+                    const double cp = C1[mu * n1 + p];
+                    for (nu = 0; nu < nbf; ++nu) {
+                        const double cpq = cp * C2[nu * n2 + q];
+                        const double* hr = half_ref + (mu * nbf + nu) * n3 * n4;
+                        double* mr = mo_ref + (p * n2 + q) * n3 * n4;
+                        for (idx = 0; idx < n3 * n4; ++idx) mr[idx] += cpq * hr[idx];
+                    }
+                }
+            }
+        }
+
+        arrays_close(half_gpu, half_ref, half_len, 1e-13, 1e-12,
+                     "C99 contract_4c_half_transform matches AO reference");
+        arrays_close(half_cat, half_gpu, half_len, 1e-14, 1e-13,
+                     "C99 contract_4c_half_transform_bra_shell_range concat");
+        arrays_close(mo_gpu, mo_ref, mo_len, 1e-13, 1e-12,
+                     "C99 contract_4c_mo_transform matches reference");
+        arrays_close(mo_cat, mo_gpu, mo_len, 1e-14, 1e-13,
+                     "C99 contract_4c_mo_transform_bra_mo_range concat");
+
+        /* Non-Coulomb (`LIBAOINT_OP_CGTG`) FallbackPolicy verification */
+        {
+            const double g_exp[2] = {1.1, 0.6};
+            const double g_cf[2] = {0.5, -0.25};
+            libaoint_evaluator_t* ev_nc = libaoint_evaluator_create(
+                obs_basis, NULL, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+            expect(ev_nc != NULL &&
+                   libaoint_evaluator_set_geminal(ev_nc, 2, g_exp, g_cf) == LIBAOINT_OK,
+                   "create Phase 18 4c cgtg Evaluator");
+            expect(libaoint_gpu_evaluator_compute4c_block(
+                       ev_nc, 0, nsh, 0, nsh, 0, nsh, 0, nsh, ao_4c, gws, 0.0) == LIBAOINT_GPU_ERR_UNSUPPORTED &&
+                   libaoint_gpu_contract_4c_half_transform(
+                       ev_nc, C3, n3, C4, n4, half_gpu, gws, 0.0) == LIBAOINT_GPU_ERR_UNSUPPORTED &&
+                   libaoint_gpu_contract_4c_mo_transform(
+                       ev_nc, C1, n1, C2, n2, C3, n3, C4, n4, mo_gpu, gws, 0.0) == LIBAOINT_GPU_ERR_UNSUPPORTED,
+                   "Phase 18 drivers return LIBAOINT_GPU_ERR_UNSUPPORTED on FALLBACK_ERROR");
+            expect(libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_CPU) == LIBAOINT_OK &&
+                   libaoint_gpu_evaluator_compute4c_block(
+                       ev_nc, 0, nsh, 0, nsh, 0, nsh, 0, nsh, ao_4c, gws, 0.0) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_4c_half_transform(
+                       ev_nc, C3, n3, C4, n4, half_gpu, gws, 0.0) == LIBAOINT_OK &&
+                   libaoint_gpu_contract_4c_mo_transform(
+                       ev_nc, C1, n1, C2, n2, C3, n3, C4, n4, mo_gpu, gws, 0.0) == LIBAOINT_OK &&
+                   libaoint_gpu_workspace_set_fallback_policy(gws, LIBAOINT_GPU_FALLBACK_ERROR) == LIBAOINT_OK,
+                   "Phase 18 drivers delegate cleanly to CPU on FALLBACK_CPU");
+            {
+                double ref0 = 0.0;
+                for (mu = 0; mu < nbf; ++mu) {
+                    for (nu = 0; nu < nbf; ++nu) {
+                        ref0 += C1[mu * n1] * C2[nu * n2] * half_gpu[(mu * nbf + nu) * n3 * n4];
+                    }
+                }
+                arrays_close(&mo_gpu[0], &ref0, 1u, 1e-13, 1e-12,
+                             "C99 Phase 18 FALLBACK_CPU half vs full MO consistency");
+            }
+            libaoint_evaluator_destroy(ev_nc);
+        }
+
+        free(mo_ref);
+        free(mo_cat);
+        free(mo_gpu);
+        free(half_ref);
+        free(half_cat);
+        free(half_gpu);
+        free(ao_4c);
+        libaoint_evaluator_destroy(ev);
+    }
+
+    free(C4);
+    free(C3);
+    free(C2);
+    free(C1);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -3774,6 +4092,7 @@ int main(void)
         test_phase15_df_cphf_deriv1(gws, cws, obs_basis, aux_basis);
         test_phase16_3c_mo_deriv(gws, obs_basis, aux_basis);
         test_phase17_rik_response_and_deriv1(gws, cws, obs_basis, aux_basis);
+        test_phase18_4c_block_and_mo_transform(gws, cws, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

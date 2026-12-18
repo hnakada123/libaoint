@@ -992,4 +992,103 @@ void contract_3c_ri_exchange_deriv1_coord_range(
     Workspace& ws,
     double cutoff = -1.0);
 
+// ---------------------------------------------------------------------------
+// 4-centre non-RI AO -> MO 2-index half-transformation & 4-index full MO
+// integral transformation (`O(N^5)` bounded-VRAM Yoshimine pipeline for exact
+// MP2 / double-hybrid DFT / CCSD / CASSCF)
+// ---------------------------------------------------------------------------
+
+/// Half-transforms the two ket indices of 4-centre two-electron integrals
+/// (`ev.braket() == BraKet::xx_xx`, `ev.deriv_order() == 0`, matching
+/// `bra_basis()` and `ket_basis()`, `nbf = ev.bra_basis().nbf()`) directly on
+/// the GPU in bounded VRAM without materializing `O(nbf^4)` AO tensors,
+/// contracting `nbf x nmo_ket1` row-major `C_ket1_mo`
+/// (`C_ket1_mo[kap * nmo_ket1 + r]`) and `nbf x nmo_ket2` row-major
+/// `C_ket2_mo` (`C_ket2_mo[lam * nmo_ket2 + s]`, which may alias `C_ket1_mo`)
+/// into zero-initialized row-major host `half_out` of shape
+/// `[nbf, nbf, nmo_ket1, nmo_ket2]`:
+///   `half_out[((mu * nbf + nu) * nmo_ket1 + r) * nmo_ket2 + s] =`
+///   `    sum_{kap, lam = 0..nbf-1} (mu nu | kap lam) * C_ket1_mo[kap, r] * C_ket2_mo[lam, s]`.
+///
+/// Exploits 4-fold AO permutation symmetry `(i >= j, k >= l)` and two-stage
+/// `O(N^5)` quarter-transformations. Natively accelerated on the GPU for
+/// Coulomb-family operators (`l <= 6`); non-Coulomb two-body operators obey
+/// `ws.fallback_policy()`.
+void contract_4c_half_transform(
+    const Evaluator& ev,
+    const double* C_ket1_mo,
+    std::size_t nmo_ket1,
+    const double* C_ket2_mo,
+    std::size_t nmo_ket2,
+    double* half_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Bra-shell-slice partitioned `contract_4c_half_transform` over first AO
+/// shell range `[bra_sh_begin, bra_sh_end)`
+/// (`0 <= bra_sh_begin <= bra_sh_end <= ev.bra_basis().nshells()`), writing
+/// zero-initialized row-major host `half_out` of shape
+/// `[nbf_bra_sub, nbf, nmo_ket1, nmo_ket2]`
+/// (`nbf_bra_sub = ev.bra_basis().shell_range_nbf(bra_sh_begin, bra_sh_end)`).
+void contract_4c_half_transform_bra_shell_range(
+    const Evaluator& ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    const double* C_ket1_mo,
+    std::size_t nmo_ket1,
+    const double* C_ket2_mo,
+    std::size_t nmo_ket2,
+    double* half_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Transforms all four indices of 4-centre two-electron integrals
+/// (`ev.braket() == BraKet::xx_xx`, `ev.deriv_order() == 0`, matching
+/// `bra_basis()` and `ket_basis()`, `nbf = ev.bra_basis().nbf()`) directly on
+/// the GPU in `O(N^5)` operations and bounded VRAM without materializing
+/// `O(nbf^4)` AO tensors, given four row-major orbital coefficient matrices
+/// `C1_mo [nbf, nmo_1]`, `C2_mo [nbf, nmo_2]`, `C3_mo [nbf, nmo_3]`, and
+/// `C4_mo [nbf, nmo_4]` (any subset of `C1_mo..C4_mo` may alias one another),
+/// writing zero-initialized row-major host `eri_mo_out` of shape
+/// `[nmo_1, nmo_2, nmo_3, nmo_4]`:
+///   `eri_mo_out[((p * nmo_2 + q) * nmo_3 + r) * nmo_4 + s] =`
+///   `    sum_{mu, nu, kap, lam = 0..nbf-1} C1_mo[mu, p] * C2_mo[nu, q] * (mu nu | kap lam) * C3_mo[kap, r] * C4_mo[lam, s]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 6`);
+/// non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_4c_mo_transform(
+    const Evaluator& ev,
+    const double* C1_mo,
+    std::size_t nmo_1,
+    const double* C2_mo,
+    std::size_t nmo_2,
+    const double* C3_mo,
+    std::size_t nmo_3,
+    const double* C4_mo,
+    std::size_t nmo_4,
+    double* eri_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// First-MO-index range-partitioned `contract_4c_mo_transform` over
+/// `[p_begin, p_end)` (`0 <= p_begin <= p_end <= nmo_1`) for out-of-core and
+/// multi-GPU MP2 / CCSD pipelines, writing zero-initialized row-major host
+/// `eri_mo_out` of shape `[p_end - p_begin, nmo_2, nmo_3, nmo_4]`:
+///   `eri_mo_out[(((p - p_begin) * nmo_2 + q) * nmo_3 + r) * nmo_4 + s] = (p q | r s)`.
+void contract_4c_mo_transform_bra_mo_range(
+    const Evaluator& ev,
+    std::size_t p_begin,
+    std::size_t p_end,
+    const double* C1_mo,
+    std::size_t nmo_1,
+    const double* C2_mo,
+    std::size_t nmo_2,
+    const double* C3_mo,
+    std::size_t nmo_3,
+    const double* C4_mo,
+    std::size_t nmo_4,
+    double* eri_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 }  // namespace libaoint::gpu

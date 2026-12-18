@@ -1133,6 +1133,78 @@ void test_per_call_enforce_unit_norm()
                     const double*, const double*, std::size_t, double*,
                     libaoint_gpu_workspace_t*, double)>::value,
         "libaoint_gpu_contract_3c_ri_exchange_deriv1_coord_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute4c_block),
+            void (*)(const libaoint::Evaluator&, int, int, int, int, int, int, int, int,
+                     double*, libaoint::gpu::Workspace&, double)>::value,
+        "gpu::compute4c_block signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_4c_half_transform),
+            void (*)(const libaoint::Evaluator&, const double*, std::size_t,
+                     const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_4c_half_transform signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_4c_half_transform_bra_shell_range),
+            void (*)(const libaoint::Evaluator&, int, int, const double*, std::size_t,
+                     const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_4c_half_transform_bra_shell_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_4c_mo_transform),
+            void (*)(const libaoint::Evaluator&,
+                     const double*, std::size_t, const double*, std::size_t,
+                     const double*, std::size_t, const double*, std::size_t,
+                     double*, libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_4c_mo_transform signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_4c_mo_transform_bra_mo_range),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t,
+                     const double*, std::size_t, const double*, std::size_t,
+                     const double*, std::size_t, const double*, std::size_t,
+                     double*, libaoint::gpu::Workspace&, double)>::value,
+        "gpu::contract_4c_mo_transform_bra_mo_range signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_evaluator_compute4c_block),
+            int (*)(const libaoint_evaluator_t*, int, int, int, int, int, int, int, int,
+                    double*, libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_evaluator_compute4c_block C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_4c_half_transform),
+            int (*)(const libaoint_evaluator_t*, const double*, std::size_t,
+                    const double*, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_4c_half_transform C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_4c_half_transform_bra_shell_range),
+            int (*)(const libaoint_evaluator_t*, int, int, const double*, std::size_t,
+                    const double*, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_4c_half_transform_bra_shell_range C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_4c_mo_transform),
+            int (*)(const libaoint_evaluator_t*,
+                    const double*, std::size_t, const double*, std::size_t,
+                    const double*, std::size_t, const double*, std::size_t,
+                    double*, libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_4c_mo_transform C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_4c_mo_transform_bra_mo_range),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
+                    const double*, std::size_t, const double*, std::size_t,
+                    const double*, std::size_t, const double*, std::size_t,
+                    double*, libaoint_gpu_workspace_t*, double)>::value,
+        "libaoint_gpu_contract_4c_mo_transform_bra_mo_range C ABI signature");
 }
 
 }  // namespace

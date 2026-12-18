@@ -92,4 +92,31 @@ void compute3c_block(
     Workspace& ws,
     double cutoff = -1.0);
 
+/// Evaluates the 4-centre two-electron shell-slice block
+/// `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end) x [s4_begin, s4_end)`
+/// of `ev` (`ev.braket() == BraKet::xx_xx`, `s1, s2` in `ev.bra_basis()`,
+/// `s3, s4` in `ev.ket_basis()`) into row-major host buffer `out`
+/// (`[nshellsets(), n1, n2, n3, n4]`), zero-filling any quartets rejected by
+/// `cutoff` / `ev.precision()` screening.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`coulomb`,
+/// `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`) across all derivative orders:
+///   - `deriv_order == 0` (`nsets = 1`,  `l <= 6`)
+///   - `deriv_order == 1` (`nsets = 12`, `l <= 5`)
+///   - `deriv_order == 2` (`nsets = 78`, `l <= 4`).
+/// For non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void compute4c_block(
+    const Evaluator& ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    int s4_begin,
+    int s4_end,
+    double* out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
 }  // namespace libaoint::gpu

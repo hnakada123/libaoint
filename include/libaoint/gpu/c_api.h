@@ -410,6 +410,23 @@ int libaoint_gpu_evaluator_compute3c_block(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* Evaluate the 4-center two-electron shell-slice block
+ * `[s1_begin, s1_end) x [s2_begin, s2_end) x [s3_begin, s3_end) x [s4_begin, s4_end)`
+ * of `ev` (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order` in {0, 1, 2}) into
+ * row-major host buffer `out` (`[nshellsets, n1, n2, n3, n4]`), zero-filling
+ * any quartets rejected by `cutoff` (pass `cutoff < 0` to use `ev`'s
+ * configured precision).
+ */
+int libaoint_gpu_evaluator_compute4c_block(
+    const libaoint_evaluator_t* ev,
+    int s1_begin, int s1_end,
+    int s2_begin, int s2_end,
+    int s3_begin, int s3_end,
+    int s4_begin, int s4_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
 /* -------------------------------------------------------------------------
  * Reusable density-matrix ShellBlockNorms and 4-center 2-body contractions
  * ------------------------------------------------------------------------- */
@@ -1291,6 +1308,90 @@ int libaoint_gpu_contract_3c_ri_exchange_deriv1_coord_range(
     const double* C_mo,
     size_t nmo,
     double* K_deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* -------------------------------------------------------------------------
+ * 4-center non-RI AO -> MO 2-index half-transformation & 4-index full MO
+ * integral transformation (`O(N^5)` bounded-VRAM Yoshimine pipeline for exact
+ * MP2 / double-hybrid DFT / CCSD / CASSCF)
+ * ------------------------------------------------------------------------- */
+
+/* Half-transform the two ket indices of 4-center two-electron integrals
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 0`, matching `bra_basis`
+ * and `ket_basis`, `nbf = n_bf(bra_basis)`) directly on the GPU in bounded VRAM
+ * with `nbf x nmo_ket1` row-major `C_ket1_mo` and `nbf x nmo_ket2` row-major
+ * `C_ket2_mo` (`C_ket2_mo` may alias `C_ket1_mo`), writing zero-initialized
+ * row-major host `half_out` of shape `[nbf, nbf, nmo_ket1, nmo_ket2]`:
+ *   `half_out[((mu * nbf + nu) * nmo_ket1 + r) * nmo_ket2 + s] = sum_{kap, lam} (mu nu | kap lam) * C_ket1_mo[kap, r] * C_ket2_mo[lam, s]`.
+ */
+int libaoint_gpu_contract_4c_half_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C_ket1_mo,
+    size_t nmo_ket1,
+    const double* C_ket2_mo,
+    size_t nmo_ket2,
+    double* half_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Bra-shell-slice partitioned `libaoint_gpu_contract_4c_half_transform` over
+ * `[bra_sh_begin, bra_sh_end)` (`0 <= bra_sh_begin <= bra_sh_end <= nshells(bra_basis)`),
+ * writing zero-initialized row-major host `half_out` of shape
+ * `[nbf_bra_sub, nbf, nmo_ket1, nmo_ket2]`.
+ */
+int libaoint_gpu_contract_4c_half_transform_bra_shell_range(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    const double* C_ket1_mo,
+    size_t nmo_ket1,
+    const double* C_ket2_mo,
+    size_t nmo_ket2,
+    double* half_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Transform all four indices of 4-center two-electron integrals
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 0`, matching `bra_basis`
+ * and `ket_basis`, `nbf = n_bf(bra_basis)`) directly on the GPU in `O(N^5)`
+ * operations and bounded VRAM given row-major `C1_mo [nbf, nmo_1]`,
+ * `C2_mo [nbf, nmo_2]`, `C3_mo [nbf, nmo_3]`, and `C4_mo [nbf, nmo_4]` (any
+ * subset of `C1_mo..C4_mo` may alias one another), writing zero-initialized
+ * row-major host `eri_mo_out` of shape `[nmo_1, nmo_2, nmo_3, nmo_4]`:
+ *   `eri_mo_out[((p * nmo_2 + q) * nmo_3 + r) * nmo_4 + s] = sum_{mu, nu, kap, lam} C1_mo[mu, p] * C2_mo[nu, q] * (mu nu | kap lam) * C3_mo[kap, r] * C4_mo[lam, s]`.
+ */
+int libaoint_gpu_contract_4c_mo_transform(
+    const libaoint_evaluator_t* ev,
+    const double* C1_mo,
+    size_t nmo_1,
+    const double* C2_mo,
+    size_t nmo_2,
+    const double* C3_mo,
+    size_t nmo_3,
+    const double* C4_mo,
+    size_t nmo_4,
+    double* eri_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* First-MO-index range-partitioned `libaoint_gpu_contract_4c_mo_transform` over
+ * `[p_begin, p_end)` (`0 <= p_begin <= p_end <= nmo_1`), writing zero-initialized
+ * row-major host `eri_mo_out` of shape `[p_end - p_begin, nmo_2, nmo_3, nmo_4]`.
+ */
+int libaoint_gpu_contract_4c_mo_transform_bra_mo_range(
+    const libaoint_evaluator_t* ev,
+    size_t p_begin,
+    size_t p_end,
+    const double* C1_mo,
+    size_t nmo_1,
+    const double* C2_mo,
+    size_t nmo_2,
+    const double* C3_mo,
+    size_t nmo_3,
+    const double* C4_mo,
+    size_t nmo_4,
+    double* eri_mo_out,
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 

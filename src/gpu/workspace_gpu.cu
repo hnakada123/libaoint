@@ -602,6 +602,7 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       owns_stream(own),
       policy(pol),
       basis_cache(dev_id),
+      basis_cache_b(dev_id),
       aux_cache_a(dev_id),
       aux_cache_b(dev_id),
       one_body_cache_a(dev_id),
@@ -699,6 +700,7 @@ void Workspace::Impl::release_buffers() noexcept
         }
     }
     basis_cache.release();
+    basis_cache_b.release();
     aux_cache_a.release();
     aux_cache_b.release();
     one_body_cache_a.release();

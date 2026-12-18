@@ -4537,6 +4537,303 @@ void test_phase17_rik_response_and_deriv1_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_phase18_4c_block_and_mo_transform_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    const std::vector<Shell> sh_d0{
+        Shell({1.6, 0.45}, {{0, false, {0.65, 0.45}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.1, 0.35}, {{1, false, {0.60, 0.50}}}, {{0.65, -0.30, 0.35}}),
+        Shell({0.88},      {{2, true,  {1.0}}},        {{-0.45, 0.55, -0.25}}),
+        Shell({0.70},      {{4, true,  {1.0}}},        {{0.30, -0.50, 0.65}}),
+        Shell({0.58},      {{6, true,  {1.0}}},        {{-0.35, -0.45, -0.55}}),
+    };
+    const BasisContext ctx_d0(sh_d0, std::vector<int>{0, 1, 2, 0, 1});
+
+    const std::vector<Shell> sh_d1{
+        sh_d0[0], sh_d0[1], sh_d0[2], sh_d0[3],
+        Shell({0.62}, {{5, true, {1.0}}}, {{-0.35, -0.45, -0.55}}),
+    };
+    const BasisContext ctx_d1(sh_d1, std::vector<int>{0, 1, 2, 0, 1});
+
+    const std::vector<Shell> sh_d2{sh_d0[0], sh_d0[1], sh_d0[2], sh_d0[3]};
+    const BasisContext ctx_d2(sh_d2, std::vector<int>{0, 1, 2, 0});
+
+    const std::vector<Shell> sh_ket_dual{
+        Shell({1.3},  {{0, false, {1.0}}}, {{0.20, 0.15, -0.10}}),
+        Shell({0.92}, {{2, false, {1.0}}}, {{-0.30, 0.45, 0.25}}),
+        Shell({0.76}, {{3, true,  {1.0}}}, {{0.50, -0.25, -0.40}}),
+    };
+    const BasisContext ctx_ket_dual(sh_ket_dual, std::vector<int>{0, 1, 2});
+
+    Workspace cpu_ws;
+    gpu::Workspace gpu_ws(0);
+
+    auto ref_4c_block = [&](const Evaluator& ev,
+                            int s1_b, int s1_e, int s2_b, int s2_e,
+                            int s3_b, int s3_e, int s4_b, int s4_e,
+                            double cut, std::vector<double>& out_ref) {
+        const BasisContext& b_ctx = ev.bra_basis();
+        const BasisContext& k_ctx = ev.ket_basis();
+        const std::size_t n1 = b_ctx.shell_range_nbf(s1_b, s1_e);
+        const std::size_t n2 = b_ctx.shell_range_nbf(s2_b, s2_e);
+        const std::size_t n3 = k_ctx.shell_range_nbf(s3_b, s3_e);
+        const std::size_t n4 = k_ctx.shell_range_nbf(s4_b, s4_e);
+        const std::size_t nsets = ev.nshellsets();
+        const std::size_t vol = n1 * n2 * n3 * n4;
+        out_ref.assign(nsets * vol, 0.0);
+
+        const auto& b_off = b_ctx.shell2bf();
+        const auto& k_off = k_ctx.shell2bf();
+        const std::size_t bf1 = b_off[static_cast<std::size_t>(s1_b)];
+        const std::size_t bf2 = b_off[static_cast<std::size_t>(s2_b)];
+        const std::size_t bf3 = k_off[static_cast<std::size_t>(s3_b)];
+        const std::size_t bf4 = k_off[static_cast<std::size_t>(s4_b)];
+        std::vector<double> tile(ev.max_buffer_size(), 0.0);
+
+        for (int i1 = s1_b; i1 < s1_e; ++i1) {
+            const std::size_t sz1 = b_ctx.shell_size(i1);
+            const std::size_t r1 = b_off[static_cast<std::size_t>(i1)] - bf1;
+            for (int i2 = s2_b; i2 < s2_e; ++i2) {
+                const std::size_t sz2 = b_ctx.shell_size(i2);
+                const std::size_t r2 = b_off[static_cast<std::size_t>(i2)] - bf2;
+                for (int i3 = s3_b; i3 < s3_e; ++i3) {
+                    const std::size_t sz3 = k_ctx.shell_size(i3);
+                    const std::size_t r3 = k_off[static_cast<std::size_t>(i3)] - bf3;
+                    for (int i4 = s4_b; i4 < s4_e; ++i4) {
+                        if (!ev.compute2(i1, i2, i3, i4, tile.data(), cpu_ws, cut)) continue;
+                        const std::size_t sz4 = k_ctx.shell_size(i4);
+                        const std::size_t r4 = k_off[static_cast<std::size_t>(i4)] - bf4;
+                        const std::size_t bsz = sz1 * sz2 * sz3 * sz4;
+                        for (std::size_t set = 0; set < nsets; ++set) {
+                            double* dst = out_ref.data() + set * vol;
+                            const double* src = tile.data() + set * bsz;
+                            for (std::size_t a = 0; a < sz1; ++a) {
+                                for (std::size_t b = 0; b < sz2; ++b) {
+                                    for (std::size_t c = 0; c < sz3; ++c) {
+                                        std::copy_n(
+                                            src + ((a * sz2 + b) * sz3 + c) * sz4,
+                                            sz4,
+                                            dst + (((r1 + a) * n2 + (r2 + b)) * n3 + (r3 + c)) * n4 + r4);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // 1. `compute4c_block` (`d0` l<=6, `d1` l<=5, `d2` l<=4, dual-basis, Schwarz)
+    {
+        const std::array<double, 3> erfx_p{{0.60, 0.35, 0.65}};
+        Evaluator ev0(ctx_d0, Operator::erfx_coulomb, 0, 0.0, erfx_p);
+        ev0.set(CartesianShellNormalization::uniform);
+        ev0.set(SHGShellOrdering_Gaussian);
+        ev0.prescale_by(0.85);
+        SchwarzBounds sb0(
+            ctx_d0, Operator::erfx_coulomb, 0, erfx_p,
+            CartesianShellNormalization::uniform, SHGShellOrdering_Gaussian);
+        ev0.set_schwarz_bounds(&sb0);
+
+        std::vector<double> ref0, got0;
+        ref_4c_block(ev0, 0, 5, 1, 5, 0, 4, 1, 5, 1e-8, ref0);
+        got0.assign(ref0.size(), -9.0);
+        gpu::compute4c_block(ev0, 0, 5, 1, 5, 0, 4, 1, 5, got0.data(), gpu_ws, 1e-8);
+        for (std::size_t i = 0; i < ref0.size(); ++i) {
+            st.check(got0[i], ref0[i], 1e-13, 1e-12, "compute4c_block d0 (l<=6, Schwarz)");
+        }
+
+        Evaluator ev1(ctx_d1, Operator::erf_coulomb, 1, 0.0, 0.55);
+        SchwarzBounds sb1(ctx_d1, Operator::erf_coulomb, 1, 0.55);
+        ev1.set_schwarz_bounds(&sb1);
+        std::vector<double> ref1, got1;
+        ref_4c_block(ev1, 1, 5, 0, 4, 0, 5, 1, 4, 1e-9, ref1);
+        got1.assign(ref1.size(), -9.0);
+        gpu::compute4c_block(ev1, 1, 5, 0, 4, 0, 5, 1, 4, got1.data(), gpu_ws, 1e-9);
+        for (std::size_t i = 0; i < ref1.size(); ++i) {
+            st.check(got1[i], ref1[i], 1e-13, 1e-12, "compute4c_block d1 (l<=5, 12 sets)");
+        }
+
+        Evaluator ev2(ctx_d2, Operator::erfc_coulomb, 2, 0.0, 0.50);
+        SchwarzBounds sb2(ctx_d2, Operator::erfc_coulomb, 2, 0.50);
+        ev2.set_schwarz_bounds(&sb2);
+        std::vector<double> ref2, got2;
+        ref_4c_block(ev2, 0, 4, 0, 4, 1, 4, 0, 3, 1e-9, ref2);
+        got2.assign(ref2.size(), -9.0);
+        gpu::compute4c_block(ev2, 0, 4, 0, 4, 1, 4, 0, 3, got2.data(), gpu_ws, 1e-9);
+        for (std::size_t i = 0; i < ref2.size(); ++i) {
+            st.check(got2[i], ref2[i], 1e-12, 1e-11, "compute4c_block d2 (l<=4, 78 sets)");
+        }
+
+        Evaluator ev_dual(ctx_d2, ctx_ket_dual, Operator::coulomb, 1, 0.0);
+        std::vector<double> ref_du, got_du;
+        ref_4c_block(ev_dual, 0, 4, 1, 4, 0, 3, 0, 3, 0.0, ref_du);
+        got_du.assign(ref_du.size(), -9.0);
+        gpu::compute4c_block(ev_dual, 0, 4, 1, 4, 0, 3, 0, 3, got_du.data(), gpu_ws, 0.0);
+        for (std::size_t i = 0; i < ref_du.size(); ++i) {
+            st.check(got_du[i], ref_du[i], 1e-13, 1e-12, "compute4c_block dual-basis d1");
+        }
+    }
+
+    // 2. `contract_4c_half_transform*` & `contract_4c_mo_transform*` (MP2 & Fock energy)
+    {
+        const std::size_t nbf = ctx_d2.nbf();
+        const std::size_t n1 = 3u, n2 = 4u, n3 = 2u, n4 = 5u;
+        std::vector<double> C1(nbf * n1), C2(nbf * n2), C3(nbf * n3), C4(nbf * n4);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t p = 0; p < n1; ++p) C1[mu * n1 + p] = 0.22 * std::sin(0.6 * double(mu + 1) + 0.4 * double(p + 1));
+            for (std::size_t q = 0; q < n2; ++q) C2[mu * n2 + q] = 0.20 * std::cos(0.5 * double(mu + 2) - 0.3 * double(q + 1));
+            for (std::size_t r = 0; r < n3; ++r) C3[mu * n3 + r] = 0.24 * std::sin(0.7 * double(mu + 1) - 0.5 * double(r + 2));
+            for (std::size_t s = 0; s < n4; ++s) C4[mu * n4 + s] = 0.19 * std::cos(0.4 * double(mu + 3) + 0.6 * double(s + 1));
+        }
+
+        const std::array<double, 3> erfx_p{{0.55, 0.40, 0.60}};
+        Evaluator ev(ctx_d2, Operator::erfx_coulomb, 0, 0.0, erfx_p);
+        ev.prescale_by(0.90);
+
+        std::vector<double> ao_4c(nbf * nbf * nbf * nbf, 0.0);
+        gpu::compute4c_block(ev, 0, 4, 0, 4, 0, 4, 0, 4, ao_4c.data(), gpu_ws, 0.0);
+
+        std::vector<double> half_gpu(nbf * nbf * n3 * n4, -1.0);
+        gpu::contract_4c_half_transform(ev, C3.data(), n3, C4.data(), n4, half_gpu.data(), gpu_ws, 0.0);
+
+        // 3-way `bra_shell_range` concatenation
+        std::vector<double> half_cat(nbf * nbf * n3 * n4, -2.0);
+        const std::size_t n_a = ctx_d2.shell_range_nbf(0, 1);
+        const std::size_t n_b = ctx_d2.shell_range_nbf(1, 3);
+        gpu::contract_4c_half_transform_bra_shell_range(
+            ev, 0, 1, C3.data(), n3, C4.data(), n4, half_cat.data(), gpu_ws, 0.0);
+        gpu::contract_4c_half_transform_bra_shell_range(
+            ev, 1, 3, C3.data(), n3, C4.data(), n4, half_cat.data() + n_a * nbf * n3 * n4, gpu_ws, 0.0);
+        gpu::contract_4c_half_transform_bra_shell_range(
+            ev, 3, 4, C3.data(), n3, C4.data(), n4, half_cat.data() + (n_a + n_b) * nbf * n3 * n4, gpu_ws, 0.0);
+        for (std::size_t i = 0; i < half_gpu.size(); ++i) {
+            st.check(half_cat[i], half_gpu[i], 1e-14, 1e-13, "contract_4c_half_transform_bra_shell_range concat");
+        }
+
+        // Reference half-transform & full MO transform from `ao_4c`
+        std::vector<double> half_ref(nbf * nbf * n3 * n4, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                for (std::size_t kap = 0; kap < nbf; ++kap) {
+                    for (std::size_t lam = 0; lam < nbf; ++lam) {
+                        const double g = ao_4c[((mu * nbf + nu) * nbf + kap) * nbf + lam];
+                        for (std::size_t r = 0; r < n3; ++r) {
+                            const double gcr = g * C3[kap * n3 + r];
+                            for (std::size_t s = 0; s < n4; ++s) {
+                                half_ref[((mu * nbf + nu) * n3 + r) * n4 + s] += gcr * C4[lam * n4 + s];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < half_gpu.size(); ++i) {
+            st.check(half_gpu[i], half_ref[i], 1e-13, 1e-12, "contract_4c_half_transform vs AO reference");
+        }
+
+        std::vector<double> mo_gpu(n1 * n2 * n3 * n4, -1.0);
+        gpu::contract_4c_mo_transform(
+            ev, C1.data(), n1, C2.data(), n2, C3.data(), n3, C4.data(), n4, mo_gpu.data(), gpu_ws, 0.0);
+
+        std::vector<double> mo_cat(n1 * n2 * n3 * n4, -2.0);
+        const std::size_t s234 = n2 * n3 * n4;
+        gpu::contract_4c_mo_transform_bra_mo_range(
+            ev, 0u, 1u, C1.data(), n1, C2.data(), n2, C3.data(), n3, C4.data(), n4, mo_cat.data(), gpu_ws, 0.0);
+        gpu::contract_4c_mo_transform_bra_mo_range(
+            ev, 1u, 3u, C1.data(), n1, C2.data(), n2, C3.data(), n3, C4.data(), n4, mo_cat.data() + s234, gpu_ws, 0.0);
+        for (std::size_t i = 0; i < mo_gpu.size(); ++i) {
+            st.check(mo_cat[i], mo_gpu[i], 1e-14, 1e-13, "contract_4c_mo_transform_bra_mo_range concat");
+        }
+
+        std::vector<double> mo_ref(n1 * n2 * n3 * n4, 0.0);
+        for (std::size_t p = 0; p < n1; ++p) {
+            for (std::size_t q = 0; q < n2; ++q) {
+                for (std::size_t mu = 0; mu < nbf; ++mu) {
+                    const double cp = C1[mu * n1 + p];
+                    for (std::size_t nu = 0; nu < nbf; ++nu) {
+                        const double cpq = cp * C2[nu * n2 + q];
+                        const double* hr = half_ref.data() + (mu * nbf + nu) * n3 * n4;
+                        double* mr = mo_ref.data() + (p * n2 + q) * n3 * n4;
+                        for (std::size_t rs = 0; rs < n3 * n4; ++rs) mr[rs] += cpq * hr[rs];
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < mo_gpu.size(); ++i) {
+            st.check(mo_gpu[i], mo_ref[i], 1e-13, 1e-12, "contract_4c_mo_transform vs reference");
+        }
+
+        // Aliased active-space `(C1 == C2 == C3 == C4)` 2e energy == `0.5 * Tr[D * (J - 0.5*K)]`
+        std::vector<double> eri_oo(n1 * n1 * n1 * n1, 0.0);
+        gpu::contract_4c_mo_transform(
+            ev, C1.data(), n1, C1.data(), n1, C1.data(), n1, C1.data(), n1, eri_oo.data(), gpu_ws, 0.0);
+        double e_mo = 0.0;
+        for (std::size_t i = 0; i < n1; ++i) {
+            for (std::size_t j = 0; j < n1; ++j) {
+                const double iijj = eri_oo[((i * n1 + i) * n1 + j) * n1 + j];
+                const double ijji = eri_oo[((i * n1 + j) * n1 + j) * n1 + i];
+                e_mo += 2.0 * iijj - ijji;
+            }
+        }
+        std::vector<double> D_occ(nbf * nbf, 0.0), J_ao(nbf * nbf, 0.0), K_ao(nbf * nbf, 0.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                double s = 0.0;
+                for (std::size_t i = 0; i < n1; ++i) s += 2.0 * C1[mu * n1 + i] * C1[nu * n1 + i];
+                D_occ[mu * nbf + nu] = s;
+            }
+        }
+        gpu::contract_fock(ev, D_occ.data(), J_ao.data(), K_ao.data(), gpu_ws, 0.0);
+        double e_fock = 0.0;
+        for (std::size_t idx = 0; idx < nbf * nbf; ++idx) {
+            e_fock += 0.5 * D_occ[idx] * (J_ao[idx] - 0.5 * K_ao[idx]);
+        }
+        st.check(e_mo, e_fock, 1e-12, 1e-12, "4c MO active-space 2e energy == 0.5*Tr[D*(J-0.5*K)]");
+    }
+
+    // 3. Non-Coulomb (`Operator::cgtg`) FallbackPolicy verification
+    {
+        const BasisContext b_sm(std::vector<Shell>{sh_d0[0], sh_d0[1]}, std::vector<int>{0, 1});
+        const ContractedGaussianGeminal cgtg_p{{1.0, 0.5}, {0.6, -0.2}};
+        Evaluator ev_nc(b_sm, Operator::cgtg, 0, 0.0, cgtg_p, BraKet::xx_xx);
+        const std::size_t nbf = b_sm.nbf();
+        std::vector<double> C_sm(nbf * 2u, 0.30);
+        std::vector<double> blk_fb(nbf * nbf * nbf * nbf, 0.0);
+        std::vector<double> half_fb(nbf * nbf * 4u, 0.0);
+        std::vector<double> mo_fb(16u, 0.0);
+
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::compute4c_block(ev_nc, 0, 2, 0, 2, 0, 2, 0, 2, blk_fb.data(), gpu_ws); },
+            "compute4c_block throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_4c_half_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, half_fb.data(), gpu_ws); },
+            "contract_4c_half_transform throws unsupported_operation on cgtg");
+        expect_throws<gpu::unsupported_operation>(
+            [&] { gpu::contract_4c_mo_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, mo_fb.data(), gpu_ws); },
+            "contract_4c_mo_transform throws unsupported_operation on cgtg");
+
+        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
+        gpu::compute4c_block(ev_nc, 0, 2, 0, 2, 0, 2, 0, 2, blk_fb.data(), fb_ws, 0.0);
+        gpu::contract_4c_half_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, half_fb.data(), fb_ws, 0.0);
+        gpu::contract_4c_mo_transform(
+            ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, mo_fb.data(), fb_ws, 0.0);
+        double ref_0000 = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+                ref_0000 += C_sm[mu * 2u] * C_sm[nu * 2u] * half_fb[(mu * nbf + nu) * 4u];
+            }
+        }
+        st.check(mo_fb[0], ref_0000, 1e-13, 1e-12, "Phase 18 cgtg CPU fallback consistency");
+    }
+
+    st.report("GPU Phase 18: 4c block evaluation (d0..d2) & O(N^5) non-RI 4c AO->MO transformation");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -4568,6 +4865,7 @@ int main()
     test_phase15_df_cphf_deriv1_gpu();
     test_phase16_3c_mo_deriv_gpu();
     test_phase17_rik_response_and_deriv1_gpu();
+    test_phase18_4c_block_and_mo_transform_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

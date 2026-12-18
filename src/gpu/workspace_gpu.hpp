@@ -216,6 +216,7 @@ struct Workspace::Impl {
 
     std::shared_ptr<const detail::GpuMathTablesView> tables;
     detail::DeviceBasisCache basis_cache;
+    detail::DeviceBasisCache basis_cache_b;
     detail::DeviceAuxBasisCache aux_cache_a;
     detail::DeviceAuxBasisCache aux_cache_b;
     detail::DeviceOneBodyBasisCache one_body_cache_a;
