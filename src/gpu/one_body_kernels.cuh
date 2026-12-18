@@ -1150,6 +1150,7 @@ void compute_one_body_matrix_block(
     int ket_sh_begin,
     int ket_sh_end,
     double* out,
-    Workspace& ws);
+    Workspace& ws,
+    bool out_is_device = false);
 
 }  // namespace libaoint::gpu::detail

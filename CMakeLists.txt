@@ -403,6 +403,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/cphf_deriv1.cu
     src/gpu/deriv1.cu
     src/gpu/deriv2.cu
+    src/gpu/device_api.cu
     src/gpu/device_tables.cu
     src/gpu/df.cu
     src/gpu/df_batch_half.cu
@@ -413,6 +414,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/df_rik_deriv1.cu
     src/gpu/eri4c_mo.cu
     src/gpu/fock.cu
+    src/gpu/general_2body.cu
     src/gpu/grid_potential.cu
     src/gpu/grid_potential_contraction.cu
     src/gpu/one_body.cu

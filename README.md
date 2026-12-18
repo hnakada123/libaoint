@@ -100,7 +100,7 @@ Examples for each integral (integral values, first derivatives, and second deriv
 
 ## Interfaces
 
-There are five interfaces for different uses.
+There are six interfaces for different uses.
 
 | Interface | Main classes and headers | Use |
 |---|---|---|
@@ -109,6 +109,7 @@ There are five interfaces for different uses.
 | Extended one-electron engines | `GridPotentialEngine`, `ThreeCenterOverlapEngine` | Electrostatic potential at grid points and three-center overlap. |
 | C ABI | `<libaoint/c_api.h>` | Calling from C99, Fortran (`iso_c_binding`), Python, and other languages. |
 | libint2 compatibility shim | `<libint2.hpp>` | Headers for building C++ code written for libint2 unchanged. |
+| CUDA GPU backend (optional) | `<libaoint/gpu.hpp>`, `<libaoint/gpu/device_api.h>`, `<libaoint/gpu/c_api.h>` | GPU-accelerated evaluation, contractions, AO→MO transforms, and zero-copy device-pointer drivers (`libaoint::gpu`, enabled with `-DLIBAOINT_ENABLE_CUDA=ON`). |
 
 Including `<libaoint.hpp>` makes the main C++ interfaces available at once.
 
@@ -147,6 +148,7 @@ The main CMake options are listed below. The defaults apply when libaoint is bui
 | `LIBAOINT_BUILD_TESTS` | `ON` | Builds the tests. |
 | `LIBAOINT_BUILD_EXAMPLES` | `ON` | Builds the examples. |
 | `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | Builds the accuracy verification against quadruple-precision reference values (requires libquadmath). |
+| `LIBAOINT_ENABLE_CUDA` | `OFF` | `ON` builds the optional CUDA GPU backend (`libaoint_gpu` / CMake target `libaoint::gpu` / pkg-config `libaoint_gpu.pc`), requiring only the CUDA Toolkit runtime (`CUDA::cudart`). |
 | `LIBAOINT_DATADIR` | Auto-detected | The default directory searched for basis set files (.g94). |
 
 All options and example configurations for different uses are in [Building libaoint and linking it to your program](docs/en/build.html).
@@ -229,6 +231,32 @@ cc -std=c99 -O3 -I"$PREFIX/include" app.c -L"$PREFIX/lib" -laoint -lstdc++ -lm -
 ```
 
 Examples for `add_subdirectory`, Makefiles, Fortran, Python, and more, together with fixes for common link errors, are in [Building libaoint and linking it to your program](docs/en/build.html).
+
+## CUDA GPU backend (optional)
+
+Passing `-DLIBAOINT_ENABLE_CUDA=ON` at configure time builds the optional companion library `libaoint_gpu` (CMake target `libaoint::gpu`, pkg-config `libaoint_gpu`). The default CPU library `libaoint::libaoint` remains completely unchanged and free of CUDA dependencies. `libaoint_gpu` links only against `libaoint` and the CUDA runtime (`CUDA::cudart`, without cuBLAS or cuSOLVER), and all public headers under `<libaoint/gpu/...>` are strict ISO C++17 (and pure ISO C99 for `<libaoint/gpu/c_api.h>`) without exposing `<cuda_runtime.h>` to callers.
+
+```bash
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j
+```
+
+When `CMAKE_CUDA_ARCHITECTURES` is not specified, CMake detects installed GPUs via `nvidia-smi` and otherwise defaults to `"75;80;86;89;90"` (all kernels stay within the 48 KB static shared-memory budget of Pascal `sm_61+`).
+
+- **Full 22-operator native GPU coverage (`deriv_order` 0–2)**: Natively accelerates all 11 one-electron `Operator`s (`overlap`, `kinetic`, `nuclear`, `erf_nuclear`, `erfc_nuclear`, `erfx_nuclear`, `emultipole1`–`emultipole3`, `sphemultipole`, `opVop`), `GridPotentialEngine`, `ThreeCenterOverlapEngine`, and all 11 two-electron `Operator`s (`coulomb`, `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`, F12/geminal `cgtg`, `cgtg_x_coulomb`, `delcgtg2`, `stg`, Yukawa `stg_x_coulomb` / `yukawa`, `delta`, and `r12`) across 2-center (`xs_xs`), 3-center (`xs_xx`, `xx_xs`), and 4-center (`xx_xx`) integrals.
+- **Matrix/block evaluation, direct contractions, and AO→MO transforms**: Provides whole-matrix and shell-slice block evaluators (`compute_matrix*`, `compute1e_block`, `compute1e_compact_block`, `compute2c_block`, `compute3c_block`, `compute4c_block`), single- and multi-density 4-center Fock, RHF/UHF nuclear gradient & Hessian, and CPHF/CPKS skeleton derivative builders (`contract_fock*`, `contract_2body_deriv{1,2}*`, `contract_fock_deriv1*`), 2c/3c density-fitting RI-J, RI-K, and MO-space derivative drivers (`contract_2c_*`, `contract_3c_*`), bounded-VRAM $O(N^5)$ 4-center 2-index and 4-index AO→MO transforms (`contract_4c_half_transform*`, `contract_4c_mo_transform*`), and GPU Cauchy–Schwarz bound builders (`compute_pair_schwarz_norms`, `compute_aux_schwarz_norms`).
+- **Zero-copy device-pointer API & C99 ABI**: `<libaoint/gpu/device_api.h>` (included by `<libaoint/gpu.hpp>`) provides `*_device` entry points that read and write caller-owned device buffers directly on `ws.cuda_stream()` for zero-copy interoperability with cuBLAS, cuSOLVER, Thrust, CuPy, and PyTorch. `<libaoint/gpu/c_api.h>` exposes the entire GPU backend (115 functions, including all `*_device` routines) as a pure ISO C99 ABI.
+
+```cpp
+#include <libaoint.hpp>
+#include <libaoint/gpu.hpp>
+
+if (libaoint::gpu::is_available()) {
+    libaoint::gpu::Workspace gpu_ws(/*device_id=*/0);
+    libaoint::Evaluator ev(obs_ctx, libaoint::Operator::coulomb);
+    libaoint::gpu::contract_fock(ev, D.data(), J.data(), K.data(), gpu_ws);
+}
+```
 
 ## Basis set data
 
@@ -331,9 +359,11 @@ The tests check the behavior of the API, the agreement of analytic derivatives w
 include/libaoint.hpp        Header that brings together the main C++ interfaces
 include/libaoint/           Public headers (the C ABI is c_api.h)
 include/libaoint/compat/    libint2 compatibility shim
+include/libaoint/gpu/       Public C++17 & C99 headers for the optional CUDA GPU backend
 src/                        Implementation of the public API
 src/engine/                 Integral engines
 src/engine/generated/       Generated kernels and tables (regenerated with tools/)
+src/gpu/                    CUDA kernels and drivers for libaoint_gpu
 examples/                   Examples
 tests/                      Tests
 benchmarks/                 Accuracy verification against quadruple-precision reference values

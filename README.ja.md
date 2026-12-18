@@ -100,7 +100,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 
 ## インターフェース
 
-用途に応じて 5 つのインターフェースがあります。
+用途に応じて 6 つのインターフェースがあります。
 
 | インターフェース | 主なクラス・ヘッダー | 用途 |
 |---|---|---|
@@ -109,6 +109,7 @@ libint2 用に書かれたコードは、`include/libaoint/compat` をインク�
 | 拡張一電子エンジン | `GridPotentialEngine`、`ThreeCenterOverlapEngine` | グリッド点での静電ポテンシャルと 3 中心重なり。 |
 | C ABI | `<libaoint/c_api.h>` | C99、Fortran（`iso_c_binding`）、Python などからの呼び出し。 |
 | libint2 互換シム | `<libint2.hpp>` | libint2 用に書かれた C++ コードをそのままビルドするためのヘッダー。 |
+| CUDA GPU バックエンド（オプション） | `<libaoint/gpu.hpp>`、`<libaoint/gpu/device_api.h>`、`<libaoint/gpu/c_api.h>` | GPU による積分評価・直接縮約・AO→MO 変換・ゼロコピー Device ポインタ API（`libaoint::gpu`、`-DLIBAOINT_ENABLE_CUDA=ON` で有効化）。 |
 
 `<libaoint.hpp>` をインクルードすると、C++ の主なインターフェースがまとめて使えます。
 
@@ -147,6 +148,7 @@ cmake --install build
 | `LIBAOINT_BUILD_TESTS` | `ON` | テストをビルドします。 |
 | `LIBAOINT_BUILD_EXAMPLES` | `ON` | 使用例をビルドします。 |
 | `LIBAOINT_BUILD_BENCHMARKS` | `OFF` | 4 倍精度の参照値による精度検証をビルドします（libquadmath が必要です）。 |
+| `LIBAOINT_ENABLE_CUDA` | `OFF` | `ON` でオプションの CUDA GPU バックエンド（`libaoint_gpu` / CMake ターゲット `libaoint::gpu` / pkg-config `libaoint_gpu.pc`）をビルドします（依存は `CUDA::cudart` のみ）。 |
 | `LIBAOINT_DATADIR` | 自動検出 | 基底関数ファイル（.g94）を探す既定のディレクトリです。 |
 
 すべてのオプションと用途別の設定例は [ビルド方法とプログラムへのリンク](docs/build.html) にあります。
@@ -229,6 +231,32 @@ cc -std=c99 -O3 -I"$PREFIX/include" app.c -L"$PREFIX/lib" -laoint -lstdc++ -lm -
 ```
 
 `add_subdirectory`、Makefile、Fortran、Python などの例と、よくあるリンクエラーの対処法は [ビルド方法とプログラムへのリンク](docs/build.html) にあります。
+
+## CUDA GPU バックエンド（オプション）
+
+CMake 設定時に `-DLIBAOINT_ENABLE_CUDA=ON` を指定すると、オプションの GPU バックエンドライブラリ `libaoint_gpu`（CMake ターゲット `libaoint::gpu`、pkg-config `libaoint_gpu`）がビルドされます。既定の CPU ライブラリ `libaoint::libaoint` は一切変更されず、CUDA 非依存のまま保たれます。`libaoint_gpu` の外部依存は `libaoint` と CUDA ランタイム（`CUDA::cudart` のみ、cuBLAS・cuSOLVER 不要）だけであり、公開ヘッダー `<libaoint/gpu/...>` は `<cuda_runtime.h>` を一切露出しない純粋な ISO C++17（`<libaoint/gpu/c_api.h>` は純粋な ISO C99）です。
+
+```bash
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j
+```
+
+`CMAKE_CUDA_ARCHITECTURES` 未指定時は `nvidia-smi` から搭載 GPU の Compute Capability を自動検出し、非搭載環境でのクロスビルド時は `"75;80;86;89;90"` を既定値とします（全カーネルの静的共有メモリは Pascal `sm_61` 以降の 48 KB 上限内に収められています）。
+
+- **全 22 演算子のネイティブ GPU 加速（微分次数 0〜2）**：全 11 種の一電子 `Operator`（`overlap`、`kinetic`、`nuclear`、`erf_nuclear`、`erfc_nuclear`、`erfx_nuclear`、`emultipole1`〜`emultipole3`、`sphemultipole`、`opVop`）、`GridPotentialEngine`、`ThreeCenterOverlapEngine`、および全 11 種の二電子 `Operator`（`coulomb`、`erf_coulomb`、`erfc_coulomb`、`erfx_coulomb`、F12・ジェミナル系 `cgtg`、`cgtg_x_coulomb`、`delcgtg2`、`stg`、湯川ポテンシャル `stg_x_coulomb` / `yukawa`、`delta`、`r12`）の 2 中心（`xs_xs`）・3 中心（`xs_xx`、`xx_xs`）・4 中心（`xx_xx`）積分すべてをネイティブ CUDA カーネルで評価します。
+- **行列・ブロック評価、直接縮約、省 VRAM AO→MO 変換**：全行列および 1e/2c/3c/4c シェルスライスブロック評価（`compute_matrix*`、`compute1e_block`、`compute1e_compact_block`、`compute2c_block`、`compute3c_block`、`compute4c_block`）、単一・複数密度 4 中心 Fock・RHF/UHF 核勾配・ヘシアン・CPHF/CPKS 骨格微分行列構築（`contract_fock*`、`contract_2body_deriv{1,2}*`、`contract_fock_deriv1*`）、2c/3c 密度フィッティング RI-J・RI-K・MO 空間微分縮約（`contract_2c_*`、`contract_3c_*`）、有界 VRAM $O(N^5)$ 4 中心 2 添字・4 添字 AO→MO 変換（`contract_4c_half_transform*`、`contract_4c_mo_transform*`）、および GPU Cauchy–Schwarz 上界構築（`compute_pair_schwarz_norms`、`compute_aux_schwarz_norms`）を提供します。
+- **ゼロコピー Device ポインタ API と Pure ISO C99 ABI**：`<libaoint/gpu/device_api.h>`（`<libaoint/gpu.hpp>` から自動インクルード）は、`ws.cuda_stream()` 上の呼び出し側デバイスメモリをホスト往復なしで直接入出力する `*_device` 関数群（cuBLAS・cuSOLVER・Thrust・CuPy・PyTorch 連携用）を提供します。`<libaoint/gpu/c_api.h>` は全 `*_device` ルーチンを含む全 115 関数を純粋な ISO C99 ABI として公開します。
+
+```cpp
+#include <libaoint.hpp>
+#include <libaoint/gpu.hpp>
+
+if (libaoint::gpu::is_available()) {
+    libaoint::gpu::Workspace gpu_ws(/*device_id=*/0);
+    libaoint::Evaluator ev(obs_ctx, libaoint::Operator::coulomb);
+    libaoint::gpu::contract_fock(ev, D.data(), J.data(), K.data(), gpu_ws);
+}
+```
 
 ## 基底関数データ
 
@@ -331,9 +359,11 @@ PH+MD 法のカーネルは、K. Ishimura, S. Nagase, *Theor. Chem. Acc.* **120*
 include/libaoint.hpp        C++ の主なインターフェースをまとめたヘッダー
 include/libaoint/           公開ヘッダー（C ABI は c_api.h）
 include/libaoint/compat/    libint2 互換シム
+include/libaoint/gpu/       オプションの CUDA GPU バックエンド用 C++17・C99 公開ヘッダー
 src/                        公開 API の実装
 src/engine/                 積分エンジン
 src/engine/generated/       生成済みのカーネルと数表（tools/ で再生成）
+src/gpu/                    libaoint_gpu の CUDA カーネルとドライバ実装
 examples/                   使用例
 tests/                      テスト
 benchmarks/                 4 倍精度の参照値による精度検証

@@ -684,7 +684,8 @@ void compute_one_body_matrix_block(
     int ket_sh_begin,
     int ket_sh_end,
     double* out,
-    Workspace& ws)
+    Workspace& ws,
+    bool out_is_device)
 {
     auto& ws_impl = GpuInternalAccess::impl(ws);
     const std::size_t ncomp = ev.nshellsets();
@@ -765,23 +766,27 @@ void compute_one_body_matrix_block(
         break;
     }
     default:
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            ev.compute_matrix_block(
-                bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end,
-                out, ws_impl.cpu_fallback_ws, -1.0);
-            return;
-        }
         throw unsupported_operation(
             "libaoint::gpu::compute_matrix_block: unsupported one-body operator");
     }
 
+    auto zero_return = [&]() {
+        if (out_is_device) {
+            ScopedCudaDevice dev_guard(ws_impl.device_id);
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(out, 0, total_elems * sizeof(double), ws_impl.stream));
+        } else {
+            std::fill_n(out, total_elems, 0.0);
+        }
+    };
+
     if (zero_op || !(abs_ps > 0.0)) {
-        std::fill_n(out, total_elems, 0.0);
+        zero_return();
         return;
     }
     if ((family == Family::nuclear || family == Family::opvop) &&
         (rsh.is_zero() || host_ncharges == 0)) {
-        std::fill_n(out, total_elems, 0.0);
+        zero_return();
         return;
     }
 
@@ -791,7 +796,12 @@ void compute_one_body_matrix_block(
     if (family == Family::nuclear || family == Family::opvop) {
         ws_impl.charge_cache.prepare(host_charges, host_ncharges, stream);
         if (ws_impl.charge_cache.active_ncharges == 0) {
-            std::fill_n(out, total_elems, 0.0);
+            if (out_is_device) {
+                LIBAOINT_CUDA_CHECK(
+                    cudaMemsetAsync(out, 0, total_elems * sizeof(double), stream));
+            } else {
+                std::fill_n(out, total_elems, 0.0);
+            }
             return;
         }
     }
@@ -815,7 +825,7 @@ void compute_one_body_matrix_block(
     // `opVop` components 1..3 (`p x Vp`) are skew-symmetric under `i <-> j`;
     // all other 1-body operators are symmetric on every component plane.
     const bool sym_oper = same_shells && (oper != Operator::opVop);
-    const bool single_pass = (total_elems <= kMaxOneBodyDeviceDoubles);
+    const bool single_pass = out_is_device || (total_elems <= kMaxOneBodyDeviceDoubles);
 
     const auto& b_sh2bf = bra_basis.shell2bf();
     const auto& k_sh2bf = ket_basis.shell2bf();
@@ -895,7 +905,15 @@ void compute_one_body_matrix_block(
             }
         }
 
-        ws_impl.d_df_out.zero(chunk_total_elems, stream);
+        double* d_out_target = nullptr;
+        if (out_is_device) {
+            d_out_target = out;
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(d_out_target, 0, chunk_total_elems * sizeof(double), stream));
+        } else {
+            ws_impl.d_df_out.zero(chunk_total_elems, stream);
+            d_out_target = ws_impl.d_df_out.data();
+        }
 
         const std::size_t n_t1 = tier1_tasks.size();
         const std::size_t n_t2 = tier2_tasks.size();
@@ -919,7 +937,7 @@ void compute_one_body_matrix_block(
                         ket_cache.d_shells.data(),
                         ket_cache.d_prims.data(),
                         prescale, tables_view,
-                        nbf_sub_ket, ws_impl.d_df_out.data());
+                        nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
@@ -934,7 +952,7 @@ void compute_one_body_matrix_block(
                         ket_cache.d_shells.data(),
                         ket_cache.d_prims.data(),
                         prescale, tables_view,
-                        nbf_sub_ket, ws_impl.d_df_out.data());
+                        nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else if (family == Family::multipole) {
@@ -964,7 +982,7 @@ void compute_one_body_matrix_block(
                     prescale, tables_view,
                     nbf_sub_ket, chunk_plane_elems,
                     scratch_ptr, blk_stride,
-                    ws_impl.d_df_out.data());
+                    d_out_target);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             } else if (family == Family::nuclear) {
                 if (n_t1 > 0) {
@@ -980,7 +998,7 @@ void compute_one_body_matrix_block(
                         ws_impl.charge_cache.d_charges.data(),
                         active_ncharges,
                         rsh, prescale, tables_view,
-                        nbf_sub_ket, ws_impl.d_df_out.data());
+                        nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
@@ -996,7 +1014,7 @@ void compute_one_body_matrix_block(
                         ws_impl.charge_cache.d_charges.data(),
                         active_ncharges,
                         rsh, prescale, tables_view,
-                        nbf_sub_ket, ws_impl.d_df_out.data());
+                        nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else {
@@ -1023,25 +1041,27 @@ void compute_one_body_matrix_block(
                     rsh, prescale, tables_view,
                     nbf_sub_ket, chunk_plane_elems,
                     scratch_ptr, blk_stride,
-                    ws_impl.d_df_out.data());
+                    d_out_target);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
         }
 
-        const std::size_t dst_row_off = bf_chunk_base - bf_bra_base;
-        if (single_pass) {
-            ws_impl.d_df_out.download(out, chunk_total_elems, stream);
-        } else {
-            for (std::size_t m = 0; m < ncomp; ++m) {
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                    out + m * mat_elems + dst_row_off * nbf_sub_ket,
-                    ws_impl.d_df_out.data() + m * chunk_plane_elems,
-                    chunk_plane_elems * sizeof(double),
-                    cudaMemcpyDeviceToHost,
-                    stream));
+        if (!out_is_device) {
+            const std::size_t dst_row_off = bf_chunk_base - bf_bra_base;
+            if (single_pass) {
+                ws_impl.d_df_out.download(out, chunk_total_elems, stream);
+            } else {
+                for (std::size_t m = 0; m < ncomp; ++m) {
+                    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+                        out + m * mat_elems + dst_row_off * nbf_sub_ket,
+                        ws_impl.d_df_out.data() + m * chunk_plane_elems,
+                        chunk_plane_elems * sizeof(double),
+                        cudaMemcpyDeviceToHost,
+                        stream));
+                }
             }
+            LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         }
-        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
 
         cur_bra = next_bra;
     }

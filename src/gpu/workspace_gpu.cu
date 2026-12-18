@@ -3,6 +3,7 @@
 #include "workspace_gpu.hpp"
 
 #include "libaoint/config.h"
+#include "libaoint/evaluator.h"
 #include "libaoint/operator_params.h"
 
 #include <algorithm>
@@ -113,21 +114,41 @@ void DeviceBasisCache::prepare(
     double rsh_erf,
     double rsh_omega,
     cudaStream_t stream,
-    int required_schwarz_deriv_order)
+    int required_schwarz_deriv_order,
+    const Evaluator* general_ev)
 {
     const bool gaussian_shg = (shg_order != SHGShellOrdering_Standard);
     const double eff_prec = (precision > 0.0 && std::isfinite(precision)) ? precision : 0.0;
-    const bool definite_rsh = rsh_is_definite_sign(rsh_full, rsh_erf, rsh_omega);
+
+    bool is_gen = (general_ev != nullptr);
+    const ::libaoint::detail::GpuKernelTerm* gen_terms = nullptr;
+    std::size_t gen_nterms = 0;
+    bool gen_definite = false;
+    if (is_gen) {
+        double rf = 0.0, re = 0.0, rw = 0.0;
+        if (general_ev->try_get_rsh_params(rf, re, rw)) {
+            is_gen = false;
+            rsh_full = rf;
+            rsh_erf = re;
+            rsh_omega = rw;
+        } else {
+            (void)::libaoint::detail::try_get_two_body_kernel_terms(
+                *general_ev, gen_terms, gen_nterms, gen_definite);
+        }
+    }
+    const bool definite_kernel =
+        is_gen ? gen_definite : rsh_is_definite_sign(rsh_full, rsh_erf, rsh_omega);
+
     const bool want_d1 = (required_schwarz_deriv_order >= 1);
     const bool want_d2 = (required_schwarz_deriv_order >= 2);
     const bool can_auto_sb =
-        (ext_sb == nullptr) && want_auto_schwarz && definite_rsh;
+        (ext_sb == nullptr) && want_auto_schwarz && definite_kernel;
     const bool can_auto_d1 =
-        want_d1 && want_auto_schwarz && definite_rsh &&
+        want_d1 && want_auto_schwarz && definite_kernel &&
         (basis.max_l() <= max_am(1)) &&
         (ext_sb == nullptr || !ext_sb->has_deriv1());
     const bool can_auto_d2 =
-        want_d2 && want_auto_schwarz && definite_rsh &&
+        want_d2 && want_auto_schwarz && definite_kernel &&
         (basis.max_l() <= max_am(2)) &&
         (ext_sb == nullptr || !ext_sb->has_deriv2());
     const bool use_schwarz = (ext_sb != nullptr) || can_auto_sb;
@@ -135,6 +156,18 @@ void DeviceBasisCache::prepare(
         want_d1 && ((ext_sb != nullptr && ext_sb->has_deriv1()) || can_auto_d1);
     const bool expect_d2 =
         want_d2 && ((ext_sb != nullptr && ext_sb->has_deriv2()) || can_auto_d2);
+
+    auto same_gen_terms = [&]() noexcept -> bool {
+        if (cached_kernel_terms.size() != gen_nterms) return false;
+        for (std::size_t t = 0; t < gen_nterms; ++t) {
+            if (cached_kernel_terms[t].kind != gen_terms[t].kind ||
+                cached_kernel_terms[t].coef != gen_terms[t].coef ||
+                cached_kernel_terms[t].param != gen_terms[t].param) {
+                return false;
+            }
+        }
+        return true;
+    };
 
     if (!cached_basis.empty() &&
         cached_basis.same_shells(basis) &&
@@ -150,45 +183,12 @@ void DeviceBasisCache::prepare(
          (ext_sb != nullptr &&
           (!expect_d1 || ext_sb->has_deriv1()) &&
           (!expect_d2 || ext_sb->has_deriv2())) ||
-         (cached_rsh_full == rsh_full &&
-          cached_rsh_erf == rsh_erf &&
-          cached_rsh_omega == rsh_omega))) {
+         (cached_is_general_kernel == is_gen &&
+          (is_gen ? same_gen_terms()
+                  : (cached_rsh_full == rsh_full &&
+                     cached_rsh_erf == rsh_erf &&
+                     cached_rsh_omega == rsh_omega))))) {
         return;
-    }
-
-    std::unique_ptr<SchwarzBounds> auto_sb;
-    const SchwarzBounds* sb_d0 = ext_sb;
-    double d0_scale = 1.0;
-    const SchwarzBounds* sb_d1 =
-        (ext_sb != nullptr && ext_sb->has_deriv1()) ? ext_sb : nullptr;
-    double d1_scale = 1.0;
-    const SchwarzBounds* sb_d2 =
-        (ext_sb != nullptr && ext_sb->has_deriv2()) ? ext_sb : nullptr;
-    double d2_scale = 1.0;
-
-    if (can_auto_sb || can_auto_d1 || can_auto_d2) {
-        int auto_order = 0;
-        if (want_d2 && basis.max_l() <= max_am(2)) {
-            auto_order = 2;
-        } else if (want_d1 && basis.max_l() <= max_am(1)) {
-            auto_order = 1;
-        }
-        double auto_scale = 1.0;
-        auto_sb = build_auto_rsh_schwarz_bounds(
-            basis, rsh_full, rsh_erf, rsh_omega, auto_order,
-            cart_norm, shg_order, auto_scale);
-        if (sb_d0 == nullptr) {
-            sb_d0 = auto_sb.get();
-            d0_scale = auto_scale;
-        }
-        if (sb_d1 == nullptr && auto_sb->has_deriv1()) {
-            sb_d1 = auto_sb.get();
-            d1_scale = auto_scale;
-        }
-        if (sb_d2 == nullptr && auto_sb->has_deriv2()) {
-            sb_d2 = auto_sb.get();
-            d2_scale = auto_scale;
-        }
     }
 
     const int nsh = basis.nshells();
@@ -213,6 +213,75 @@ void DeviceBasisCache::prepare(
         gs.center[1] = sh.O[1];
         gs.center[2] = sh.O[2];
         h_shells[su] = gs;
+    }
+
+    std::vector<double> gpu_auto_d0_norms;
+    bool have_gpu_auto_d0 = false;
+    std::unique_ptr<SchwarzBounds> auto_sb;
+    const SchwarzBounds* sb_d0 = ext_sb;
+    double d0_scale = 1.0;
+    const SchwarzBounds* sb_d1 =
+        (ext_sb != nullptr && ext_sb->has_deriv1()) ? ext_sb : nullptr;
+    double d1_scale = 1.0;
+    const SchwarzBounds* sb_d2 =
+        (ext_sb != nullptr && ext_sb->has_deriv2()) ? ext_sb : nullptr;
+    double d2_scale = 1.0;
+
+    if (can_auto_sb && !can_auto_d1 && !can_auto_d2 &&
+        (basis.empty() || basis.max_l() <= max_am(0))) {
+        ::libaoint::detail::GpuKernelTerm rsh_terms[2]{};
+        const ::libaoint::detail::GpuKernelTerm* terms_ptr = gen_terms;
+        std::size_t nterms_val = gen_nterms;
+        if (!is_gen) {
+            const GpuRshParams rsh = GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
+            std::size_t nt = 0;
+            if (rsh.has_full) {
+                rsh_terms[nt++] = {
+                    ::libaoint::detail::GpuKernelKind::coulomb, rsh.full_scale, 0.0};
+            }
+            if (rsh.has_lr) {
+                rsh_terms[nt++] = {
+                    ::libaoint::detail::GpuKernelKind::erf_coulomb,
+                    rsh.erf_scale,
+                    std::sqrt(rsh.omega2)};
+            }
+            terms_ptr = (nt > 0) ? rsh_terms : nullptr;
+            nterms_val = nt;
+        }
+        compute_auto_d0_pair_schwarz_norms_gpu(
+            device_id, multi_processor_count, stream, tables,
+            basis, h_shells, terms_ptr, nterms_val, gpu_auto_d0_norms);
+        have_gpu_auto_d0 = true;
+    } else if (can_auto_sb || can_auto_d1 || can_auto_d2) {
+        int auto_order = 0;
+        if (want_d2 && basis.max_l() <= max_am(2)) {
+            auto_order = 2;
+        } else if (want_d1 && basis.max_l() <= max_am(1)) {
+            auto_order = 1;
+        }
+        double auto_scale = 1.0;
+        if (is_gen) {
+            auto_sb = ::libaoint::detail::try_make_evaluator_schwarz_bounds(
+                *general_ev, basis, BasisContext(), auto_order);
+        } else {
+            auto_sb = build_auto_rsh_schwarz_bounds(
+                basis, rsh_full, rsh_erf, rsh_omega, auto_order,
+                cart_norm, shg_order, auto_scale);
+        }
+        if (auto_sb != nullptr) {
+            if (sb_d0 == nullptr) {
+                sb_d0 = auto_sb.get();
+                d0_scale = auto_scale;
+            }
+            if (sb_d1 == nullptr && auto_sb->has_deriv1()) {
+                sb_d1 = auto_sb.get();
+                d1_scale = auto_scale;
+            }
+            if (sb_d2 == nullptr && auto_sb->has_deriv2()) {
+                sb_d2 = auto_sb.get();
+                d2_scale = auto_scale;
+            }
+        }
     }
 
     const std::size_t npair_tri =
@@ -285,7 +354,9 @@ void DeviceBasisCache::prepare(
             if (npp <= 0) continue;
 
             double snorm = std::numeric_limits<double>::infinity();
-            if (sb_d0 != nullptr) {
+            if (have_gpu_auto_d0) {
+                snorm = gpu_auto_d0_norms[tri];
+            } else if (sb_d0 != nullptr) {
                 snorm = sb_d0->schwarz_norm(i, j) * d0_scale;
             }
 
@@ -310,7 +381,7 @@ void DeviceBasisCache::prepare(
                 d2norm = m2 * d2_scale;
             }
 
-            if (sb_d0 != nullptr && !(snorm > 0.0) &&
+            if ((have_gpu_auto_d0 || sb_d0 != nullptr) && !(snorm > 0.0) &&
                 (sb_d1 == nullptr || !(d1norm > 0.0)) &&
                 (sb_d2 == nullptr || !(d2norm > 0.0))) {
                 continue;
@@ -384,6 +455,12 @@ void DeviceBasisCache::prepare(
     cached_rsh_full = rsh_full;
     cached_rsh_erf = rsh_erf;
     cached_rsh_omega = rsh_omega;
+    cached_is_general_kernel = is_gen;
+    if (is_gen && gen_terms != nullptr && gen_nterms > 0) {
+        cached_kernel_terms.assign(gen_terms, gen_terms + gen_nterms);
+    } else {
+        cached_kernel_terms.clear();
+    }
     nshells = nsh;
     nbf = basis.nbf();
     max_l = basis.max_l();
@@ -573,24 +650,31 @@ void DeviceChargeCache::prepare(
 
     cached_raw.assign(charges, charges + ncharges);
     std::vector<GpuCharge1e> h_charges;
+    std::vector<GpuCharge1e> h_all_charges;
     h_charges.reserve(ncharges);
+    h_all_charges.reserve(ncharges);
     for (std::size_t i = 0; i < ncharges; ++i) {
         const auto& c = charges[i];
-        if (c.charge == 0.0) continue;
         const bool g = (c.zeta > 0.0 && std::isfinite(c.zeta));
         GpuCharge1e gc{};
         gc.center[0] = c.center[0];
         gc.center[1] = c.center[1];
         gc.center[2] = c.center[2];
-        gc.mq = -c.charge;
+        gc.mq = (c.charge == 0.0) ? 0.0 : (-c.charge);
         gc.zeta = g ? c.zeta : 0.0;
         gc.is_gauss = g ? 1u : 0u;
-        h_charges.push_back(gc);
+        h_all_charges.push_back(gc);
+        if (c.charge != 0.0) {
+            h_charges.push_back(gc);
+        }
     }
 
     active_ncharges = h_charges.size();
     if (active_ncharges > 0) {
         d_charges.upload(h_charges.data(), active_ncharges, stream);
+    }
+    if (ncharges > 0) {
+        d_all_charges.upload(h_all_charges.data(), ncharges, stream);
     }
 }
 
@@ -637,7 +721,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_one_body_tasks(dev_id),
       d_overlap_3c_tasks(dev_id),
       d_overlap_3c_contract_tasks(dev_id),
-      d_charge_atoms(dev_id)
+      d_charge_atoms(dev_id),
+      d_kernel_terms(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -664,6 +749,10 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
         }
         throw;
     }
+    basis_cache.multi_processor_count = multi_processor_count;
+    basis_cache.tables = tables.get();
+    basis_cache_b.multi_processor_count = multi_processor_count;
+    basis_cache_b.tables = tables.get();
 }
 
 Workspace::Impl::~Impl() noexcept
@@ -736,6 +825,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_overlap_3c_tasks.release();
     d_overlap_3c_contract_tasks.release();
     d_charge_atoms.release();
+    d_kernel_terms.release();
     cpu_fallback_ws.release();
 }
 

@@ -8,6 +8,7 @@
 #include "libaoint/shellpair.h"
 
 #include "eri4c_mo_kernels.cuh"
+#include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -1607,249 +1608,6 @@ __global__ void eri4c_stage4_permute_kernel(
     d_out_tile[idx] = W_in[(p * k_rs + rs) * q_len + q];
 }
 
-// ---------------------------------------------------------------------------
-// CPU fallback helpers (`ws.fallback_policy() == FallbackPolicy::cpu_fallback`)
-// ---------------------------------------------------------------------------
-void compute4c_block_cpu_fallback(
-    const Evaluator& ev,
-    int s1_begin, int s1_end,
-    int s2_begin, int s2_end,
-    int s3_begin, int s3_end,
-    int s4_begin, int s4_end,
-    std::size_t n2, std::size_t n3, std::size_t n4,
-    std::size_t vol, std::size_t nsets,
-    double* out,
-    ::libaoint::Workspace& cpu_ws,
-    double cutoff)
-{
-    std::fill_n(out, nsets * vol, 0.0);
-    const BasisContext& b_ctx = ev.bra_basis();
-    const BasisContext& k_ctx = ev.ket_basis();
-    const auto& b_sh2bf = b_ctx.shell2bf();
-    const auto& k_sh2bf = k_ctx.shell2bf();
-    const std::size_t bf1_base = b_sh2bf[static_cast<std::size_t>(s1_begin)];
-    const std::size_t bf2_base = b_sh2bf[static_cast<std::size_t>(s2_begin)];
-    const std::size_t bf3_base = k_sh2bf[static_cast<std::size_t>(s3_begin)];
-    const std::size_t bf4_base = k_sh2bf[static_cast<std::size_t>(s4_begin)];
-
-    std::vector<double> tile(ev.max_buffer_size(), 0.0);
-    for (int i1 = s1_begin; i1 < s1_end; ++i1) {
-        const std::size_t sz1 = b_ctx.shell_size(i1);
-        const std::size_t r1 = b_sh2bf[static_cast<std::size_t>(i1)] - bf1_base;
-        for (int i2 = s2_begin; i2 < s2_end; ++i2) {
-            const std::size_t sz2 = b_ctx.shell_size(i2);
-            const std::size_t r2 = b_sh2bf[static_cast<std::size_t>(i2)] - bf2_base;
-            for (int i3 = s3_begin; i3 < s3_end; ++i3) {
-                const std::size_t sz3 = k_ctx.shell_size(i3);
-                const std::size_t r3 = k_sh2bf[static_cast<std::size_t>(i3)] - bf3_base;
-                for (int i4 = s4_begin; i4 < s4_end; ++i4) {
-                    if (!ev.compute2(i1, i2, i3, i4, tile.data(), cpu_ws, cutoff)) {
-                        continue;
-                    }
-                    const std::size_t sz4 = k_ctx.shell_size(i4);
-                    const std::size_t r4 = k_sh2bf[static_cast<std::size_t>(i4)] - bf4_base;
-                    const std::size_t blk_sz = sz1 * sz2 * sz3 * sz4;
-                    for (std::size_t set = 0; set < nsets; ++set) {
-                        double* dst = out + set * vol;
-                        const double* src = tile.data() + set * blk_sz;
-                        for (std::size_t a = 0; a < sz1; ++a) {
-                            for (std::size_t b = 0; b < sz2; ++b) {
-                                for (std::size_t c = 0; c < sz3; ++c) {
-                                    std::copy_n(
-                                        src + ((a * sz2 + b) * sz3 + c) * sz4,
-                                        sz4,
-                                        dst + (((r1 + a) * n2 + (r2 + b)) * n3 + (r3 + c)) * n4 + r4);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-void contract_4c_half_transform_cpu_fallback(
-    const Evaluator& ev,
-    int bra_sh_begin,
-    int bra_sh_end,
-    const double* C_ket1_mo,
-    std::size_t nmo_ket1,
-    const double* C_ket2_mo,
-    std::size_t nmo_ket2,
-    double* half_out,
-    ::libaoint::Workspace& cpu_ws,
-    double cutoff)
-{
-    const BasisContext& basis = ev.bra_basis();
-    const int nsh = basis.nshells();
-    const std::size_t nbf = basis.nbf();
-    const std::size_t k_rs = nmo_ket1 * nmo_ket2;
-    const auto& sh2bf = basis.shell2bf();
-    const std::size_t bf_sub_base = sh2bf[static_cast<std::size_t>(bra_sh_begin)];
-
-    std::vector<double> tile(ev.max_buffer_size(), 0.0);
-    std::vector<double> t1(basis.max_shell_size() * nmo_ket2, 0.0);
-    std::vector<double> h_rs(k_rs, 0.0);
-
-    for (int i = bra_sh_begin; i < bra_sh_end; ++i) {
-        const std::size_t sz_i = basis.shell_size(i);
-        const std::size_t sub_i = sh2bf[static_cast<std::size_t>(i)] - bf_sub_base;
-        for (int j = 0; j < nsh; ++j) {
-            const std::size_t sz_j = basis.shell_size(j);
-            const std::size_t off_j = sh2bf[static_cast<std::size_t>(j)];
-            for (int k = 0; k < nsh; ++k) {
-                const std::size_t sz_k = basis.shell_size(k);
-                const std::size_t off_k = sh2bf[static_cast<std::size_t>(k)];
-                for (int l = 0; l <= k; ++l) {
-                    if (!ev.compute2(i, j, k, l, tile.data(), cpu_ws, cutoff)) {
-                        continue;
-                    }
-                    const std::size_t sz_l = basis.shell_size(l);
-                    const std::size_t off_l = sh2bf[static_cast<std::size_t>(l)];
-                    const std::size_t sz_kl = sz_k * sz_l;
-
-                    for (std::size_t a = 0; a < sz_i; ++a) {
-                        for (std::size_t b = 0; b < sz_j; ++b) {
-                            const double* blk_kl = tile.data() + (a * sz_j + b) * sz_kl;
-                            double* dst_rs = half_out + ((sub_i + a) * nbf + (off_j + b)) * k_rs;
-
-                            for (std::size_t c = 0; c < sz_k; ++c) {
-                                for (std::size_t s = 0; s < nmo_ket2; ++s) {
-                                    double sum = 0.0;
-                                    for (std::size_t d = 0; d < sz_l; ++d) {
-                                        sum += blk_kl[c * sz_l + d] *
-                                               C_ket2_mo[(off_l + d) * nmo_ket2 + s];
-                                    }
-                                    t1[c * nmo_ket2 + s] = sum;
-                                }
-                            }
-                            for (std::size_t r = 0; r < nmo_ket1; ++r) {
-                                for (std::size_t c = 0; c < sz_k; ++c) {
-                                    const double cr = C_ket1_mo[(off_k + c) * nmo_ket1 + r];
-                                    for (std::size_t s = 0; s < nmo_ket2; ++s) {
-                                        dst_rs[r * nmo_ket2 + s] += cr * t1[c * nmo_ket2 + s];
-                                    }
-                                }
-                            }
-
-                            if (k != l) {
-                                for (std::size_t d = 0; d < sz_l; ++d) {
-                                    for (std::size_t s = 0; s < nmo_ket2; ++s) {
-                                        double sum = 0.0;
-                                        for (std::size_t c = 0; c < sz_k; ++c) {
-                                            sum += blk_kl[c * sz_l + d] *
-                                                   C_ket2_mo[(off_k + c) * nmo_ket2 + s];
-                                        }
-                                        t1[d * nmo_ket2 + s] = sum;
-                                    }
-                                }
-                                for (std::size_t r = 0; r < nmo_ket1; ++r) {
-                                    for (std::size_t d = 0; d < sz_l; ++d) {
-                                        const double cr = C_ket1_mo[(off_l + d) * nmo_ket1 + r];
-                                        for (std::size_t s = 0; s < nmo_ket2; ++s) {
-                                            dst_rs[r * nmo_ket2 + s] += cr * t1[d * nmo_ket2 + s];
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-void contract_4c_mo_transform_cpu_fallback(
-    const Evaluator& ev,
-    std::size_t p_begin,
-    std::size_t p_end,
-    const double* C1_mo,
-    std::size_t nmo_1,
-    const double* C2_mo,
-    std::size_t nmo_2,
-    const double* C3_mo,
-    std::size_t nmo_3,
-    const double* C4_mo,
-    std::size_t nmo_4,
-    double* eri_mo_out,
-    ::libaoint::Workspace& cpu_ws,
-    double cutoff)
-{
-    const BasisContext& basis = ev.bra_basis();
-    const int nsh = basis.nshells();
-    const std::size_t nbf = basis.nbf();
-    const auto& sh2bf = basis.shell2bf();
-    const std::size_t p_len = p_end - p_begin;
-    const std::size_t k_rs = nmo_3 * nmo_4;
-
-    // Stream one bra shell `i` at a time in `O(max_sh * nbf * r_sub * s_sub)` host memory.
-    constexpr std::size_t kKetSubCap = 16u;
-    std::vector<double> half_buf;
-    std::vector<double> v_buf;
-
-    for (std::size_t r0 = 0; r0 < nmo_3; r0 += kKetSubCap) {
-        const std::size_t r_len = std::min<std::size_t>(kKetSubCap, nmo_3 - r0);
-        std::vector<double> c3_sub(nbf * r_len);
-        for (std::size_t ao = 0; ao < nbf; ++ao) {
-            std::copy_n(C3_mo + ao * nmo_3 + r0, r_len, c3_sub.data() + ao * r_len);
-        }
-
-        for (std::size_t s0 = 0; s0 < nmo_4; s0 += kKetSubCap) {
-            const std::size_t s_len = std::min<std::size_t>(kKetSubCap, nmo_4 - s0);
-            std::vector<double> c4_sub(nbf * s_len);
-            for (std::size_t ao = 0; ao < nbf; ++ao) {
-                std::copy_n(C4_mo + ao * nmo_4 + s0, s_len, c4_sub.data() + ao * s_len);
-            }
-
-            const std::size_t sub_rs = r_len * s_len;
-            v_buf.assign(p_len * nbf * sub_rs, 0.0);
-
-            for (int i = 0; i < nsh; ++i) {
-                const std::size_t sz_i = basis.shell_size(i);
-                const std::size_t off_i = sh2bf[static_cast<std::size_t>(i)];
-                half_buf.assign(sz_i * nbf * sub_rs, 0.0);
-                contract_4c_half_transform_cpu_fallback(
-                    ev, i, i + 1, c3_sub.data(), r_len, c4_sub.data(), s_len,
-                    half_buf.data(), cpu_ws, cutoff);
-
-                for (std::size_t p_rel = 0; p_rel < p_len; ++p_rel) {
-                    const std::size_t p = p_begin + p_rel;
-                    for (std::size_t a = 0; a < sz_i; ++a) {
-                        const double cp = C1_mo[(off_i + a) * nmo_1 + p];
-                        if (cp == 0.0) continue;
-                        const double* h_row = half_buf.data() + a * nbf * sub_rs;
-                        double* v_dst = v_buf.data() + p_rel * nbf * sub_rs;
-                        for (std::size_t idx = 0; idx < nbf * sub_rs; ++idx) {
-                            v_dst[idx] += cp * h_row[idx];
-                        }
-                    }
-                }
-            }
-
-            for (std::size_t p_rel = 0; p_rel < p_len; ++p_rel) {
-                const double* v_p = v_buf.data() + p_rel * nbf * sub_rs;
-                for (std::size_t q = 0; q < nmo_2; ++q) {
-                    double* dst_pq = eri_mo_out + (p_rel * nmo_2 + q) * k_rs;
-                    for (std::size_t nu = 0; nu < nbf; ++nu) {
-                        const double cq = C2_mo[nu * nmo_2 + q];
-                        if (cq == 0.0) continue;
-                        const double* v_p_nu = v_p + nu * sub_rs;
-                        for (std::size_t r = 0; r < r_len; ++r) {
-                            double* dst_row = dst_pq + (r0 + r) * nmo_4 + s0;
-                            const double* src_row = v_p_nu + r * s_len;
-                            for (std::size_t s = 0; s < s_len; ++s) {
-                                dst_row[s] += cq * src_row[s];
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 }  // namespace
 
 }  // namespace detail
@@ -1909,16 +1667,10 @@ void compute4c_block(
     const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
 
     if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            detail::compute4c_block_cpu_fallback(
-                ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end, s4_begin, s4_end,
-                n2, n3, n4, vol, nsets, out, ws_impl.cpu_fallback_ws, cutoff);
-            return;
-        }
-        throw unsupported_operation(
-            std::string(caller) + ": only Coulomb-family 4-centre integrals "
-            "(deriv_order 0, 1, or 2) are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+        detail::general_compute4c_block_gpu(
+            ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end, s4_begin, s4_end,
+            out, /*out_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =
@@ -2408,18 +2160,11 @@ void contract_4c_half_transform_bra_shell_range(
     const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
 
     if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            if (!zero_op) {
-                detail::contract_4c_half_transform_cpu_fallback(
-                    ev, bra_sh_begin, bra_sh_end,
-                    C_ket1_mo, nmo_ket1, C_ket2_mo, nmo_ket2,
-                    half_out, ws_impl.cpu_fallback_ws, cutoff);
-            }
-            return;
-        }
-        throw unsupported_operation(
-            std::string(caller) + ": only Coulomb-family 4-centre integrals are "
-            "supported natively on the GPU (set FallbackPolicy::cpu_fallback to delegate to CPU)");
+        detail::general_contract_4c_half_transform_bra_shell_range_gpu(
+            ev, bra_sh_begin, bra_sh_end,
+            C_ket1_mo, nmo_ket1, C_ket2_mo, nmo_ket2,
+            half_out, /*io_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =
@@ -2849,18 +2594,11 @@ void contract_4c_mo_transform_bra_mo_range(
     const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
 
     if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            if (!zero_op) {
-                detail::contract_4c_mo_transform_cpu_fallback(
-                    ev, p_begin, p_end,
-                    C1_mo, nmo_1, C2_mo, nmo_2, C3_mo, nmo_3, C4_mo, nmo_4,
-                    eri_mo_out, ws_impl.cpu_fallback_ws, cutoff);
-            }
-            return;
-        }
-        throw unsupported_operation(
-            std::string(caller) + ": only Coulomb-family 4-centre integrals are "
-            "supported natively on the GPU (set FallbackPolicy::cpu_fallback to delegate to CPU)");
+        detail::general_contract_4c_mo_transform_bra_mo_range_gpu(
+            ev, p_begin, p_end,
+            C1_mo, nmo_1, C2_mo, nmo_2, C3_mo, nmo_3, C4_mo, nmo_4,
+            eri_mo_out, /*io_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =

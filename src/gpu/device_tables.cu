@@ -23,6 +23,11 @@ struct OwnedDeviceMathTables {
     DeviceBuffer<::libaoint::detail::GpuFusedTransformTables> fused_xform;
     DeviceBuffer<::libaoint::detail::GpuHermiteTables12> hermite12;
     DeviceBuffer<::libaoint::detail::GpuSpheMultipoleCsr> sphe_multipole_csr;
+    DeviceBuffer<::libaoint::detail::GpuHermiteTables24> hermite24;
+    DeviceBuffer<double> erfcx_grid_cheb;
+    DeviceBuffer<double> erfcx_asymp_cheb;
+    DeviceBuffer<double> gl28_x;
+    DeviceBuffer<double> gl28_w;
     GpuMathTablesView view{};
 
     explicit OwnedDeviceMathTables(int device_id)
@@ -37,7 +42,12 @@ struct OwnedDeviceMathTables {
           rys_dat_w(device_id),
           fused_xform(device_id),
           hermite12(device_id),
-          sphe_multipole_csr(device_id)
+          sphe_multipole_csr(device_id),
+          hermite24(device_id),
+          erfcx_grid_cheb(device_id),
+          erfcx_asymp_cheb(device_id),
+          gl28_x(device_id),
+          gl28_w(device_id)
     {
         ScopedCudaDevice guard(device_id);
         const auto& src = ::libaoint::detail::builtin_gpu_table_views();
@@ -68,6 +78,11 @@ struct OwnedDeviceMathTables {
         upload_sync(fused_xform, src.fused_transform_tables, 1);
         upload_sync(hermite12, src.hermite_tables_12, 1);
         upload_sync(sphe_multipole_csr, src.sphe_multipole_csr, 1);
+        upload_sync(hermite24, src.hermite_tables_24, 1);
+        upload_sync(erfcx_grid_cheb, src.erfcx_grid_cheb, src.erfcx_grid_doubles);
+        upload_sync(erfcx_asymp_cheb, src.erfcx_asymp_cheb, src.erfcx_asymp_doubles);
+        upload_sync(gl28_x, src.gl28_x, src.gl28_count);
+        upload_sync(gl28_w, src.gl28_w, src.gl28_count);
 
         view.boys_grid_cheb = boys_grid.data();
         view.rys_tmax = rys_tmax.data();
@@ -81,6 +96,11 @@ struct OwnedDeviceMathTables {
         view.fused_xform = fused_xform.data();
         view.hermite12 = hermite12.data();
         view.sphe_multipole_csr = sphe_multipole_csr.data();
+        view.hermite24 = hermite24.data();
+        view.erfcx_grid_cheb = erfcx_grid_cheb.data();
+        view.erfcx_asymp_cheb = erfcx_asymp_cheb.data();
+        view.gl28_x = gl28_x.data();
+        view.gl28_w = gl28_w.data();
     }
 };
 

@@ -6,6 +6,7 @@
 #include "libaoint/schwarz.h"
 
 #include "fock_kernels.cuh"
+#include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -681,16 +682,10 @@ void contract_fock_range(
 
     double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            ::libaoint::contract_fock_range(
-                ev, bra_pair_begin, bra_pair_end, D, J, K,
-                ws_impl.cpu_fallback_ws, cutoff, dnorms);
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::contract_fock: only Coulomb and range-separated Coulomb operators "
-            "(coulomb, erf_coulomb, erfc_coulomb, erfx_coulomb) are supported on GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+        detail::general_contract_fock_batch_range_gpu(
+            ev, bra_pair_begin, bra_pair_end, 1u,
+            D, J, K, /*io_is_device=*/false, ws, cutoff, dnorms);
+        return;
     }
 
     const std::size_t nbf = basis.nbf();
@@ -1075,22 +1070,10 @@ void contract_fock_batch_range(
 
     double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            if (batch_elems == 0 || (!want_J && !want_K)) return;
-            for (std::size_t m = 0; m < ndens; ++m) {
-                ::libaoint::contract_fock_range(
-                    ev, bra_pair_begin, bra_pair_end,
-                    D_batch + m * mat_elems,
-                    want_J ? (J_batch + m * mat_elems) : nullptr,
-                    want_K ? (K_batch + m * mat_elems) : nullptr,
-                    ws_impl.cpu_fallback_ws, cutoff, nullptr);
-            }
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::contract_fock_batch: only Coulomb and range-separated Coulomb operators "
-            "(coulomb, erf_coulomb, erfc_coulomb, erfx_coulomb) are supported on GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+        detail::general_contract_fock_batch_range_gpu(
+            ev, bra_pair_begin, bra_pair_end, ndens,
+            D_batch, J_batch, K_batch, /*io_is_device=*/false, ws, cutoff, dnorms_envelope);
+        return;
     }
 
     if (batch_elems == 0 || (!want_J && !want_K)) return;

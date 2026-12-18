@@ -101,11 +101,7 @@ void test_workspace_and_fallback_policy()
 
     Evaluator ev_yuk(ctx, Operator::yukawa, 0, 1e-14, 0.6);
     std::vector<double> J_gpu(nbf * nbf), K_gpu(nbf * nbf);
-    expect_throws<gpu::unsupported_operation>(
-        [&] { gpu::contract_fock(ev_yuk, D.data(), J_gpu.data(), K_gpu.data(), ws); },
-        "FallbackPolicy::error throws unsupported_operation on Operator::yukawa");
-
-    ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
+    // Native GPU evaluation under default `FallbackPolicy::error`
     gpu::contract_fock(ev_yuk, D.data(), J_gpu.data(), K_gpu.data(), ws);
 
     Workspace cpu_ws;
@@ -113,10 +109,17 @@ void test_workspace_and_fallback_policy()
     contract_fock(ev_yuk, D.data(), J_cpu.data(), K_cpu.data(), cpu_ws);
     libaoint_test::Stats st;
     for (std::size_t i = 0; i < nbf * nbf; ++i) {
-        st.check(J_gpu[i], J_cpu[i], 1e-14, 1e-14, "yukawa fallback J");
-        st.check(K_gpu[i], K_cpu[i], 1e-14, 1e-14, "yukawa fallback K");
+        st.check(J_gpu[i], J_cpu[i], 1e-13, 1e-12, "yukawa native GPU J");
+        st.check(K_gpu[i], K_cpu[i], 1e-13, 1e-12, "yukawa native GPU K");
     }
-    st.report("GPU FallbackPolicy::cpu_fallback");
+
+    ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
+    gpu::contract_fock(ev_yuk, D.data(), J_gpu.data(), K_gpu.data(), ws);
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        st.check(J_gpu[i], J_cpu[i], 1e-13, 1e-12, "yukawa cpu_fallback policy J");
+        st.check(K_gpu[i], K_cpu[i], 1e-13, 1e-12, "yukawa cpu_fallback policy K");
+    }
+    st.report("GPU Workspace & native Yukawa Fock");
     if (st.failed > 0) ++g_failed;
 }
 
@@ -450,16 +453,16 @@ void test_df_2c_and_3c_gpu()
         }
     }
 
-    // Non-Coulomb 2-centre DF (`BraKet::xs_xs`) obeys `FallbackPolicy` on `gpu::compute_matrix`
+    // Non-Coulomb 2-centre DF (`BraKet::xs_xs`) runs natively under `FallbackPolicy::error`
     {
         Evaluator ev_yuk2c(aux_ctx_d0, Operator::yukawa, 0, 0.0, 0.5, BraKet::xs_xs);
         std::vector<double> Y_got(aux_ctx_d0.nbf() * aux_ctx_d0.nbf(), 0.0);
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::compute_matrix(ev_yuk2c, Y_got.data(), gpu_ws); },
-            "non-Coulomb 2c DF compute_matrix throws unsupported_operation under FallbackPolicy::error");
-        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
+        std::vector<double> Y_ref(aux_ctx_d0.nbf() * aux_ctx_d0.nbf(), 0.0);
         gpu::compute_matrix(ev_yuk2c, Y_got.data(), gpu_ws);
-        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::error);
+        ev_yuk2c.compute_matrix(Y_ref.data(), cpu_ws);
+        for (std::size_t idx = 0; idx < Y_got.size(); ++idx) {
+            st.check(Y_got[idx], Y_ref[idx], 1e-12, 1e-12, "native 2c yukawa compute_matrix");
+        }
     }
 
     // 2. 3-centre DF `compute3c_block` at `deriv_order == 0` (`l_aux <= 7, l_obs <= 6`)
@@ -863,12 +866,12 @@ void test_contract_2body_deriv2_gpu()
         }
 
         Evaluator yuk_ev(g_ctx, Operator::yukawa, 2, 0.0, 0.5);
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_2body_deriv2(yuk_ev, g_D.data(), h_got.data(), gpu_ws); },
-            "deriv2 FallbackPolicy::error throws unsupported_operation on Operator::yukawa");
-        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_2body_deriv2(yuk_ev, g_D.data(), h_got.data(), gpu_ws);
-        gpu_ws.set_fallback_policy(gpu::FallbackPolicy::error);
+        std::vector<double> h_yuk_ref(36, 0.0), h_yuk_got(36, 0.0);
+        contract_2body_deriv2(yuk_ev, g_D.data(), h_yuk_ref.data(), cpu_ws);
+        gpu::contract_2body_deriv2(yuk_ev, g_D.data(), h_yuk_got.data(), gpu_ws);
+        for (std::size_t idx = 0; idx < 36; ++idx) {
+            st.check(h_yuk_got[idx], h_yuk_ref[idx], 1e-10, 1e-10, "deriv2 native GPU yukawa");
+        }
     }
 
     st.report("GPU contract_2body_deriv2 (s..g shells, RSH, sym/gen, floating)");
@@ -1627,17 +1630,19 @@ void test_phase8_3c_df_contractions_gpu()
         Evaluator ev_nc0(aux_ctx, obs_ctx, Operator::cgtg, 0, 0.0, gem, BraKet::xs_xx);
         Evaluator ev_nc1(aux_ctx, obs_ctx, Operator::cgtg, 1, 0.0, gem, BraKet::xs_xx);
         std::vector<double> v_out(naux, 0.0), g_out(ncoords, 0.0);
-        bool threw = false;
-        try {
-            gpu::contract_3c_to_aux(ev_nc0, D.data(), v_out.data(), gpu_ws);
-        } catch (const gpu::unsupported_operation&) {
-            threw = true;
-        }
-        st.check(threw ? 1.0 : 0.0, 1.0, 0.0, 0.0, "contract_3c_to_aux throws unsupported_operation");
+        std::vector<double> v_ref(naux, 0.0), g_ref(ncoords, 0.0);
+        gpu::contract_3c_to_aux(ev_nc0, D.data(), v_out.data(), gpu_ws);
+        gpu::contract_3c_deriv1(ev_nc1, c_aux.data(), D.data(), g_out.data(), gpu_ws);
 
         gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_3c_to_aux(ev_nc0, D.data(), v_out.data(), fb_ws);
-        gpu::contract_3c_deriv1(ev_nc1, c_aux.data(), D.data(), g_out.data(), fb_ws);
+        gpu::contract_3c_to_aux(ev_nc0, D.data(), v_ref.data(), fb_ws);
+        gpu::contract_3c_deriv1(ev_nc1, c_aux.data(), D.data(), g_ref.data(), fb_ws);
+        for (std::size_t p = 0; p < naux; ++p) {
+            st.check(v_out[p], v_ref[p], 1e-12, 1e-12, "native 3c cgtg to_aux");
+        }
+        for (std::size_t x = 0; x < ncoords; ++x) {
+            st.check(g_out[x], g_ref[x], 1e-12, 1e-12, "native 3c cgtg deriv1");
+        }
     }
 
     st.report("GPU Phase 8: 3c DF direct RI-J (to_aux / from_aux) & d1/d2 contractions");
@@ -1913,20 +1918,9 @@ void test_phase9_batch_fock_and_uhf_deriv_gpu()
             std::vector<double> J2(2 * mat_elems, 0.0), K2(2 * mat_elems, 0.0);
             std::vector<double> g_fb(ncoords, 0.0), h_fb(nhess, 0.0);
 
-            expect_throws<gpu::unsupported_operation>(
-                [&] { gpu::contract_fock_batch(ev_nc0, 2, D2.data(), J2.data(), K2.data(), gpu_ws); },
-                "contract_fock_batch throws unsupported_operation on cgtg");
-            expect_throws<gpu::unsupported_operation>(
-                [&] { gpu::contract_2body_deriv1_uhf(ev_nc1, Da.data(), Db.data(), g_fb.data(), gpu_ws); },
-                "contract_2body_deriv1_uhf throws unsupported_operation on cgtg");
-            expect_throws<gpu::unsupported_operation>(
-                [&] { gpu::contract_2body_deriv2_uhf(ev_nc2, Da.data(), Db.data(), h_fb.data(), gpu_ws); },
-                "contract_2body_deriv2_uhf throws unsupported_operation on cgtg");
-
-            gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-            gpu::contract_fock_batch(ev_nc0, 2, D2.data(), J2.data(), K2.data(), fb_ws);
-            gpu::contract_2body_deriv1_uhf(ev_nc1, Da.data(), Db.data(), g_fb.data(), fb_ws);
-            gpu::contract_2body_deriv2_uhf(ev_nc2, Da.data(), Db.data(), h_fb.data(), fb_ws);
+            gpu::contract_fock_batch(ev_nc0, 2, D2.data(), J2.data(), K2.data(), gpu_ws);
+            gpu::contract_2body_deriv1_uhf(ev_nc1, Da.data(), Db.data(), g_fb.data(), gpu_ws);
+            gpu::contract_2body_deriv2_uhf(ev_nc2, Da.data(), Db.data(), h_fb.data(), gpu_ws);
 
             std::vector<double> g_j(ncoords), g_ka(ncoords), g_kb(ncoords);
             contract_2body_deriv1(ev_nc1, Dtot.data(), g_j.data(), cpu_ws, 1.0, 0.0, 0.0);
@@ -1934,7 +1928,7 @@ void test_phase9_batch_fock_and_uhf_deriv_gpu()
             contract_2body_deriv1(ev_nc1, Db.data(), g_kb.data(), cpu_ws, 0.0, 1.0, 0.0);
             for (std::size_t c = 0; c < ncoords; ++c) {
                 st.check(g_fb[c], g_j[c] + g_ka[c] + g_kb[c], 1e-12, 1e-12,
-                         "contract_2body_deriv1_uhf CPU fallback matches 3-pass CPU");
+                         "contract_2body_deriv1_uhf native GPU cgtg matches 3-pass CPU");
             }
         }
     }
@@ -2646,31 +2640,20 @@ void test_phase12_3c_batch_and_half_transform_gpu()
         std::vector<double> J_fb(2 * mat_elems, 0.0);
         std::vector<double> B_fb(naux * nbf * kNmo, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_to_aux_batch(ev_nc, 2, D_batch.data(), v_fb.data(), gpu_ws); },
-            "contract_3c_to_aux_batch throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_from_aux_batch(ev_nc, 2, c_aux_batch.data(), J_fb.data(), gpu_ws); },
-            "contract_3c_from_aux_batch throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_half_transform(ev_nc, C_mo.data(), kNmo, B_fb.data(), gpu_ws); },
-            "contract_3c_half_transform throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_3c_to_aux_batch(ev_nc, 2, D_batch.data(), v_fb.data(), fb_ws);
-        gpu::contract_3c_from_aux_batch(ev_nc, 2, c_aux_batch.data(), J_fb.data(), fb_ws);
-        gpu::contract_3c_half_transform(ev_nc, C_mo.data(), kNmo, B_fb.data(), fb_ws);
+        gpu::contract_3c_to_aux_batch(ev_nc, 2, D_batch.data(), v_fb.data(), gpu_ws);
+        gpu::contract_3c_from_aux_batch(ev_nc, 2, c_aux_batch.data(), J_fb.data(), gpu_ws);
+        gpu::contract_3c_half_transform(ev_nc, C_mo.data(), kNmo, B_fb.data(), gpu_ws);
 
         std::vector<double> v_single(naux, 0.0), J_single(mat_elems, 0.0);
-        gpu::contract_3c_to_aux(ev_nc, D_batch.data() + mat_elems, v_single.data(), fb_ws);
-        gpu::contract_3c_from_aux(ev_nc, c_aux_batch.data() + naux, J_single.data(), fb_ws);
+        gpu::contract_3c_to_aux(ev_nc, D_batch.data() + mat_elems, v_single.data(), gpu_ws);
+        gpu::contract_3c_from_aux(ev_nc, c_aux_batch.data() + naux, J_single.data(), gpu_ws);
         for (std::size_t p = 0; p < naux; ++p) {
             st.check(v_fb[naux + p], v_single[p], 1e-13, 1e-13,
-                     "contract_3c_to_aux_batch CPU fallback matches single-density");
+                     "contract_3c_to_aux_batch native GPU cgtg matches single-density");
         }
         for (std::size_t idx = 0; idx < mat_elems; ++idx) {
             st.check(J_fb[mat_elems + idx], J_single[idx], 1e-13, 1e-13,
-                     "contract_3c_from_aux_batch CPU fallback matches single-vector");
+                     "contract_3c_from_aux_batch native GPU cgtg matches single-vector");
         }
     }
 
@@ -2930,24 +2913,10 @@ void test_phase13_3c_mo_transform_and_ri_exchange_gpu()
         std::vector<double> B_fb(naux * kNocc * kNvir, 0.0);
         std::vector<double> K_fb(mat_elems, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] {
-                gpu::contract_3c_mo_transform(
-                    ev_nc, C_occ.data(), kNocc, C_vir.data(), kNvir, B_fb.data(), gpu_ws);
-            },
-            "contract_3c_mo_transform throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] {
-                gpu::contract_3c_ri_exchange(
-                    ev_nc, V_inv.data(), C_occ.data(), kNocc, K_fb.data(), gpu_ws);
-            },
-            "contract_3c_ri_exchange throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
         gpu::contract_3c_mo_transform(
-            ev_nc, C_occ.data(), kNocc, C_occ.data(), kNocc, B_fb.data(), fb_ws);
+            ev_nc, C_occ.data(), kNocc, C_occ.data(), kNocc, B_fb.data(), gpu_ws);
         gpu::contract_3c_ri_exchange(
-            ev_nc, V_inv.data(), C_occ.data(), kNocc, K_fb.data(), fb_ws);
+            ev_nc, V_inv.data(), C_occ.data(), kNocc, K_fb.data(), gpu_ws);
 
         double tr_dk_fb = 0.0;
         for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -3269,12 +3238,7 @@ void test_phase14_cphf_deriv1_matrices_gpu()
         std::vector<double> J_fb(nc4 * nbf4 * nbf4, 0.0);
         std::vector<double> K_fb(nc4 * nbf4 * nbf4, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_fock_deriv1(ev_nc, D4.data(), J_fb.data(), K_fb.data(), gpu_ws); },
-            "contract_fock_deriv1 throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_fock_deriv1(ev_nc, D4.data(), J_fb.data(), K_fb.data(), fb_ws, 0.0);
+        gpu::contract_fock_deriv1(ev_nc, D4.data(), J_fb.data(), K_fb.data(), gpu_ws, 0.0);
         std::vector<double> g_nc(nc4, 0.0);
         contract_2body_deriv1(ev_nc, D4.data(), g_nc.data(), cpu_ws, 1.15, 0.85, 0.0);
         for (std::size_t x = 0; x < nc4; ++x) {
@@ -3284,7 +3248,7 @@ void test_phase14_cphf_deriv1_matrices_gpu()
                       (1.15 * J_fb[x * nbf4 * nbf4 + idx] - 0.85 * K_fb[x * nbf4 * nbf4 + idx]);
             }
             st.check(tr, g_nc[x], 1e-11, 1e-11,
-                     "contract_fock_deriv1 CPU fallback matches contract_2body_deriv1");
+                     "contract_fock_deriv1 native GPU cgtg matches contract_2body_deriv1");
         }
     }
 
@@ -3718,20 +3682,9 @@ void test_phase15_df_cphf_deriv1_gpu()
         std::vector<double> v_fb(nc * naux, 0.0);
         std::vector<double> J_fb(nc * nbf * nbf, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_2c_deriv1_to_aux(ev2c_nc, c_v.data(), w_fb.data(), gpu_ws); },
-            "contract_2c_deriv1_to_aux throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_deriv1_to_aux(ev3c_nc, D_m.data(), v_fb.data(), gpu_ws); },
-            "contract_3c_deriv1_to_aux throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_deriv1_from_aux(ev3c_nc, c_v.data(), J_fb.data(), gpu_ws); },
-            "contract_3c_deriv1_from_aux throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_2c_deriv1_to_aux(ev2c_nc, c_v.data(), w_fb.data(), fb_ws, 0.0);
-        gpu::contract_3c_deriv1_to_aux(ev3c_nc, D_m.data(), v_fb.data(), fb_ws, 0.0);
-        gpu::contract_3c_deriv1_from_aux(ev3c_nc, c_v.data(), J_fb.data(), fb_ws, 0.0);
+        gpu::contract_2c_deriv1_to_aux(ev2c_nc, c_v.data(), w_fb.data(), gpu_ws, 0.0);
+        gpu::contract_3c_deriv1_to_aux(ev3c_nc, D_m.data(), v_fb.data(), gpu_ws, 0.0);
+        gpu::contract_3c_deriv1_from_aux(ev3c_nc, c_v.data(), J_fb.data(), gpu_ws, 0.0);
 
         for (std::size_t x = 0; x < nc; ++x) {
             double cv = 0.0, dj = 0.0;
@@ -4152,20 +4105,9 @@ void test_phase16_3c_mo_deriv_gpu()
         std::vector<double> h_fb(nc * nc, 0.0);
         std::vector<double> B_fb(nc * naux * 6u, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_mo_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), g_fb.data(), gpu_ws); },
-            "contract_3c_mo_deriv1 throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_mo_deriv2(ev2_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), h_fb.data(), gpu_ws); },
-            "contract_3c_mo_deriv2 throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_3c_mo_transform_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, B_fb.data(), gpu_ws); },
-            "contract_3c_mo_transform_deriv1 throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::contract_3c_mo_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), g_fb.data(), fb_ws, 0.0);
-        gpu::contract_3c_mo_deriv2(ev2_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), h_fb.data(), fb_ws, 0.0);
-        gpu::contract_3c_mo_transform_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, B_fb.data(), fb_ws, 0.0);
+        gpu::contract_3c_mo_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), g_fb.data(), gpu_ws, 0.0);
+        gpu::contract_3c_mo_deriv2(ev2_nc, C_b.data(), 2u, C_k.data(), 3u, G_m.data(), h_fb.data(), gpu_ws, 0.0);
+        gpu::contract_3c_mo_transform_deriv1(ev1_nc, C_b.data(), 2u, C_k.data(), 3u, B_fb.data(), gpu_ws, 0.0);
 
         for (std::size_t x = 0; x < nc; ++x) {
             double dot = 0.0;
@@ -4498,32 +4440,12 @@ void test_phase17_rik_response_and_deriv1_gpu()
         std::vector<double> Bhd_fb(nc * naux * nbf * 2u, 0.0);
         std::vector<double> Kd1_fb(nc * nbf * nbf, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] {
-                gpu::contract_3c_ri_exchange_asymmetric(
-                    ev3_0, M.data(), C_l.data(), C_r.data(), 2u, K_fb.data(), gpu_ws);
-            },
-            "contract_3c_ri_exchange_asymmetric throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] {
-                gpu::contract_3c_half_transform_deriv1(
-                    ev3_1, C_l.data(), 2u, Bhd_fb.data(), gpu_ws);
-            },
-            "contract_3c_half_transform_deriv1 throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] {
-                gpu::contract_3c_ri_exchange_deriv1(
-                    ev3_0, ev3_1, &ev2_1, M.data(), C_l.data(), 2u, Kd1_fb.data(), gpu_ws);
-            },
-            "contract_3c_ri_exchange_deriv1 throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
         gpu::contract_3c_ri_exchange_asymmetric(
-            ev3_0, M.data(), C_l.data(), C_r.data(), 2u, K_fb.data(), fb_ws, 0.0);
+            ev3_0, M.data(), C_l.data(), C_r.data(), 2u, K_fb.data(), gpu_ws, 0.0);
         gpu::contract_3c_half_transform_deriv1(
-            ev3_1, C_l.data(), 2u, Bhd_fb.data(), fb_ws, 0.0);
+            ev3_1, C_l.data(), 2u, Bhd_fb.data(), gpu_ws, 0.0);
         gpu::contract_3c_ri_exchange_deriv1(
-            ev3_0, ev3_1, &ev2_1, M.data(), C_l.data(), 2u, Kd1_fb.data(), fb_ws, 0.0);
+            ev3_0, ev3_1, &ev2_1, M.data(), C_l.data(), 2u, Kd1_fb.data(), gpu_ws, 0.0);
 
         for (int ax = 0; ax < 3; ++ax) {
             st.check(Kd1_fb[static_cast<std::size_t>(ax) * nbf * nbf] +
@@ -4806,31 +4728,224 @@ void test_phase18_4c_block_and_mo_transform_gpu()
         std::vector<double> half_fb(nbf * nbf * 4u, 0.0);
         std::vector<double> mo_fb(16u, 0.0);
 
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::compute4c_block(ev_nc, 0, 2, 0, 2, 0, 2, 0, 2, blk_fb.data(), gpu_ws); },
-            "compute4c_block throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_4c_half_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, half_fb.data(), gpu_ws); },
-            "contract_4c_half_transform throws unsupported_operation on cgtg");
-        expect_throws<gpu::unsupported_operation>(
-            [&] { gpu::contract_4c_mo_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, mo_fb.data(), gpu_ws); },
-            "contract_4c_mo_transform throws unsupported_operation on cgtg");
-
-        gpu::Workspace fb_ws(0, gpu::FallbackPolicy::cpu_fallback);
-        gpu::compute4c_block(ev_nc, 0, 2, 0, 2, 0, 2, 0, 2, blk_fb.data(), fb_ws, 0.0);
-        gpu::contract_4c_half_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, half_fb.data(), fb_ws, 0.0);
+        gpu::compute4c_block(ev_nc, 0, 2, 0, 2, 0, 2, 0, 2, blk_fb.data(), gpu_ws, 0.0);
+        gpu::contract_4c_half_transform(ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, half_fb.data(), gpu_ws, 0.0);
         gpu::contract_4c_mo_transform(
-            ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, mo_fb.data(), fb_ws, 0.0);
+            ev_nc, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, C_sm.data(), 2u, mo_fb.data(), gpu_ws, 0.0);
         double ref_0000 = 0.0;
         for (std::size_t mu = 0; mu < nbf; ++mu) {
             for (std::size_t nu = 0; nu < nbf; ++nu) {
                 ref_0000 += C_sm[mu * 2u] * C_sm[nu * 2u] * half_fb[(mu * nbf + nu) * 4u];
             }
         }
-        st.check(mo_fb[0], ref_0000, 1e-13, 1e-12, "Phase 18 cgtg CPU fallback consistency");
+        st.check(mo_fb[0], ref_0000, 1e-13, 1e-12, "Phase 18 cgtg native GPU consistency");
     }
 
     st.report("GPU Phase 18: 4c block evaluation (d0..d2) & O(N^5) non-RI 4c AO->MO transformation");
+    if (st.failed > 0) ++g_failed;
+}
+
+void test_complete_coverage_operators_blocks_schwarz_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+
+    const std::vector<Shell> obs_shells{
+        Shell({1.6, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+        Shell({1.1, 0.35}, {{1, false, {0.65, 0.45}}}, {{0.7, -0.3, 0.4}}),
+        Shell({0.85}, {{2, true, {1.0}}}, {{-0.4, 0.6, -0.2}}),
+    };
+    const std::vector<int> obs_atoms{0, 1, 2};
+    const BasisContext obs_ctx(obs_shells, obs_atoms);
+    const std::size_t nbf = obs_ctx.nbf();
+    const int nsh = obs_ctx.nshells();
+
+    const std::vector<Shell> aux_shells{
+        Shell({1.4}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}}),
+        Shell({0.95}, {{2, true, {1.0}}}, {{0.5, -0.2, 0.3}}),
+    };
+    const BasisContext aux_ctx(aux_shells, std::vector<int>{0, 1});
+    const std::size_t naux = aux_ctx.nbf();
+    const int naux_sh = aux_ctx.nshells();
+
+    gpu::Workspace gpu_ws(0, gpu::FallbackPolicy::error);
+    Workspace cpu_ws;
+
+    // 1. All 7 general two-body operators natively on GPU under FallbackPolicy::error
+    const ContractedGaussianGeminal gem_pos{{1.2, 0.55}, {0.45, 0.30}};
+    const ContractedGaussianGeminal gem_mix{{1.2, 0.55}, {0.45, -0.30}};
+    auto make_gen_ev = [&](int idx, const BasisContext& b1, const BasisContext& b2, BraKet bk, int d) {
+        switch (idx) {
+        case 0: return Evaluator(b1, b2, Operator::delta, d, 0.0, default_parameters{}, bk);
+        case 1: return Evaluator(b1, b2, Operator::cgtg, d, 0.0, gem_mix, bk);
+        case 2: return Evaluator(b1, b2, Operator::cgtg_x_coulomb, d, 0.0, gem_pos, bk);
+        case 3: return Evaluator(b1, b2, Operator::delcgtg2, d, 0.0, gem_mix, bk);
+        case 4: return Evaluator(b1, b2, Operator::r12, d, 0.0, default_parameters{}, bk);
+        case 5: return Evaluator(b1, b2, Operator::stg, d, 0.0, 0.75, bk);
+        default: return Evaluator(b1, b2, Operator::stg_x_coulomb, d, 0.0, 0.65, bk);
+        }
+    };
+
+    std::vector<double> D1(nbf * nbf, 0.0), D2(nbf * nbf, 0.0), D_batch(2 * nbf * nbf, 0.0);
+    for (std::size_t i = 0; i < nbf; ++i) {
+        for (std::size_t j = 0; j < nbf; ++j) {
+            D1[i * nbf + j] = 0.08 * static_cast<double>((i + 1) + (j + 1));
+            D2[i * nbf + j] = 0.05 * static_cast<double>(2 * (i + 1) - (j + 1));
+            D_batch[i * nbf + j] = D1[i * nbf + j];
+            D_batch[nbf * nbf + i * nbf + j] = D2[i * nbf + j];
+        }
+    }
+
+    for (int op_i = 0; op_i < 7; ++op_i) {
+        Evaluator ev2c = make_gen_ev(op_i, aux_ctx, aux_ctx, BraKet::xs_xs, 0);
+        std::vector<double> m_gpu(naux * naux, 0.0), m_cpu(naux * naux, 0.0);
+        gpu::compute2c_block(ev2c, 0, naux_sh, 0, naux_sh, m_gpu.data(), gpu_ws, 0.0);
+        ev2c.compute_matrix(m_cpu.data(), cpu_ws);
+        for (std::size_t k = 0; k < m_gpu.size(); ++k) {
+            st.check(m_gpu[k], m_cpu[k], 1e-12, 1e-12, "general 2c d0 op_" + std::to_string(op_i));
+        }
+
+        Evaluator ev4c = make_gen_ev(op_i, obs_ctx, obs_ctx, BraKet::xx_xx, 0);
+        std::vector<double> J_gpu(nbf * nbf, 0.0), K_gpu(nbf * nbf, 0.0);
+        std::vector<double> J_cpu(nbf * nbf, 0.0), K_cpu(nbf * nbf, 0.0);
+        gpu::contract_fock(ev4c, D1.data(), J_gpu.data(), K_gpu.data(), gpu_ws, 0.0);
+        contract_fock(ev4c, D1.data(), J_cpu.data(), K_cpu.data(), cpu_ws, 0.0);
+        for (std::size_t k = 0; k < nbf * nbf; ++k) {
+            st.check(J_gpu[k], J_cpu[k], 1e-12, 1e-12, "general 4c J op_" + std::to_string(op_i));
+            st.check(K_gpu[k], K_cpu[k], 1e-12, 1e-12, "general 4c K op_" + std::to_string(op_i));
+        }
+    }
+
+    // 2. `compute1e_block` & `compute1e_compact_block` (`d0..d2`, zero-charge center + opVop d2)
+    {
+        const PointCharges charges{
+            {4.0, {{0.0, 0.0, 0.0}}},
+            {0.0, {{0.35, -0.15, 0.20}}},
+            {2.5, {{0.7, -0.3, 0.4}}},
+        };
+        for (Operator op : {Operator::overlap, Operator::kinetic, Operator::emultipole2,
+                            Operator::sphemultipole, Operator::nuclear, Operator::opVop}) {
+            for (int d = 0; d <= 2; ++d) {
+                Evaluator ev1 = (op == Operator::nuclear || op == Operator::opVop)
+                                    ? Evaluator(obs_ctx, op, d, 0.0, charges)
+                                    : Evaluator(obs_ctx, op, d, 0.0);
+                const std::size_t sub_bra = obs_ctx.shell_range_nbf(0, 2);
+                const std::size_t sub_ket = obs_ctx.shell_range_nbf(1, 3);
+                const std::size_t nfull = ev1.nshellsets();
+                const std::size_t ncomp = ev1.ncompact_shellsets();
+
+                std::vector<double> got_full(nfull * sub_bra * sub_ket, -1.0);
+                std::vector<double> got_comp(ncomp * sub_bra * sub_ket, -2.0);
+                gpu::compute1e_block(ev1, 0, 2, 1, 3, got_full.data(), gpu_ws);
+                gpu::compute1e_compact_block(ev1, 0, 2, 1, 3, got_comp.data(), gpu_ws);
+
+                std::vector<double> sh_buf(ev1.max_buffer_size(), 0.0);
+                std::size_t r_off = 0;
+                for (int si = 0; si < 2; ++si) {
+                    const std::size_t ni = obs_ctx.shell_size(si);
+                    std::size_t c_off = 0;
+                    for (int sj = 1; sj < 3; ++sj) {
+                        const std::size_t nj = obs_ctx.shell_size(sj);
+                        ev1.compute1(si, sj, sh_buf.data(), cpu_ws);
+                        for (std::size_t set = 0; set < nfull; ++set) {
+                            for (std::size_t a = 0; a < ni; ++a) {
+                                for (std::size_t b = 0; b < nj; ++b) {
+                                    st.check(
+                                        got_full[(set * sub_bra + (r_off + a)) * sub_ket + (c_off + b)],
+                                        sh_buf[(set * ni + a) * nj + b],
+                                        1e-12, 1e-12, "compute1e_block vs compute1");
+                                }
+                            }
+                        }
+                        ev1.compute1_compact(si, sj, sh_buf.data(), cpu_ws);
+                        for (std::size_t set = 0; set < ncomp; ++set) {
+                            for (std::size_t a = 0; a < ni; ++a) {
+                                for (std::size_t b = 0; b < nj; ++b) {
+                                    st.check(
+                                        got_comp[(set * sub_bra + (r_off + a)) * sub_ket + (c_off + b)],
+                                        sh_buf[(set * ni + a) * nj + b],
+                                        1e-12, 1e-12, "compute1e_compact_block vs compute1_compact");
+                                }
+                            }
+                        }
+                        c_off += nj;
+                    }
+                    r_off += ni;
+                }
+            }
+        }
+    }
+
+    // 3. `contract_fock_deriv1_batch` & `contract_fock_deriv1_batch_coord_range`
+    for (int k = 0; k < 2; ++k) {
+        Evaluator ev_d1 = (k == 0)
+                              ? Evaluator(obs_ctx, Operator::coulomb, 1, 0.0)
+                              : Evaluator(obs_ctx, Operator::stg_x_coulomb, 1, 0.0, 0.65);
+        const std::size_t nc = 3u * static_cast<std::size_t>(obs_ctx.natoms());
+        const std::size_t slice = nc * nbf * nbf;
+        std::vector<double> Jb(2 * slice, 0.0), Kb(2 * slice, 0.0);
+        gpu::contract_fock_deriv1_batch(
+            ev_d1, 2u, D_batch.data(), Jb.data(), Kb.data(), gpu_ws, 0.0);
+
+        std::vector<double> J1(slice, 0.0), K1(slice, 0.0), J2(slice, 0.0), K2(slice, 0.0);
+        gpu::contract_fock_deriv1(ev_d1, D1.data(), J1.data(), K1.data(), gpu_ws, 0.0);
+        gpu::contract_fock_deriv1(ev_d1, D2.data(), J2.data(), K2.data(), gpu_ws, 0.0);
+        for (std::size_t i = 0; i < slice; ++i) {
+            st.check(Jb[i], J1[i], 1e-12, 1e-12, "contract_fock_deriv1_batch J[0]");
+            st.check(Kb[i], K1[i], 1e-12, 1e-12, "contract_fock_deriv1_batch K[0]");
+            st.check(Jb[slice + i], J2[i], 1e-12, 1e-12, "contract_fock_deriv1_batch J[1]");
+            st.check(Kb[slice + i], K2[i], 1e-12, 1e-12, "contract_fock_deriv1_batch K[1]");
+        }
+
+        const std::size_t sub_c = 4u;
+        std::vector<double> Jsub(2 * sub_c * nbf * nbf, 0.0), Ksub(2 * sub_c * nbf * nbf, 0.0);
+        gpu::contract_fock_deriv1_batch_coord_range(
+            ev_d1, 2u, 2u + sub_c, 2u, D_batch.data(), Jsub.data(), Ksub.data(), gpu_ws, 0.0);
+        for (std::size_t d = 0; d < 2u; ++d) {
+            for (std::size_t idx = 0; idx < sub_c * nbf * nbf; ++idx) {
+                st.check(Jsub[d * sub_c * nbf * nbf + idx],
+                         Jb[d * slice + 2u * nbf * nbf + idx],
+                         1e-13, 1e-13, "contract_fock_deriv1_batch_coord_range J");
+                st.check(Ksub[d * sub_c * nbf * nbf + idx],
+                         Kb[d * slice + 2u * nbf * nbf + idx],
+                         1e-13, 1e-13, "contract_fock_deriv1_batch_coord_range K");
+            }
+        }
+    }
+
+    // 4. `compute_pair_schwarz_norms` & `compute_aux_schwarz_norms`
+    {
+        const std::size_t npairs =
+            static_cast<std::size_t>(nsh) * (static_cast<std::size_t>(nsh) + 1u) / 2u;
+        SchwarzBounds sb_yuk(obs_ctx, aux_ctx, Operator::stg_x_coulomb, 0, 0.65);
+        Evaluator ev4_yuk(obs_ctx, Operator::stg_x_coulomb, 0, 0.0, 0.65);
+        Evaluator ev3_yuk(aux_ctx, obs_ctx, Operator::stg_x_coulomb, 0, 0.0, 0.65, BraKet::xs_xx);
+        std::vector<double> pnorms(npairs, 0.0), anorms(static_cast<std::size_t>(naux_sh), 0.0);
+        gpu::compute_pair_schwarz_norms(ev4_yuk, pnorms.data(), gpu_ws);
+        gpu::compute_aux_schwarz_norms(ev3_yuk, anorms.data(), gpu_ws);
+        std::size_t tri = 0;
+        for (int i = 0; i < nsh; ++i) {
+            for (int j = 0; j <= i; ++j, ++tri) {
+                st.check(pnorms[tri], sb_yuk.schwarz_norm(i, j), 1e-13, 1e-12,
+                         "compute_pair_schwarz_norms vs SchwarzBounds");
+            }
+        }
+        for (int p = 0; p < naux_sh; ++p) {
+            st.check(anorms[static_cast<std::size_t>(p)], sb_yuk.aux_schwarz_norm(p), 1e-13, 1e-12,
+                     "compute_aux_schwarz_norms vs SchwarzBounds");
+        }
+
+        Evaluator ev_r12(obs_ctx, Operator::r12, 0, 0.0);
+        Evaluator ev_mix(obs_ctx, Operator::cgtg, 0, 0.0, gem_mix);
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::compute_pair_schwarz_norms(ev_r12, pnorms.data(), gpu_ws); },
+            "compute_pair_schwarz_norms rejects indefinite r12");
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::compute_pair_schwarz_norms(ev_mix, pnorms.data(), gpu_ws); },
+            "compute_pair_schwarz_norms rejects mixed-sign cgtg");
+    }
+
+    st.report("GPU Complete Coverage: 22 operators, 1e d0..d2 blocks, batch Fock deriv1 & GPU Schwarz");
     if (st.failed > 0) ++g_failed;
 }
 
@@ -4866,6 +4981,7 @@ int main()
     test_phase16_3c_mo_deriv_gpu();
     test_phase17_rik_response_and_deriv1_gpu();
     test_phase18_4c_block_and_mo_transform_gpu();
+    test_complete_coverage_operators_blocks_schwarz_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

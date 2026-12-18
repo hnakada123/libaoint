@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// GPU-accelerated direct density-matrix contraction drivers:
-//   - 4-centre two-electron Coulomb / RSH (`BraKet::xx_xx`):
+// GPU-accelerated direct density-matrix & MO contraction drivers across all 22
+// `libaoint::Operator`s (11 one-body + 11 two-body operators):
+//   - 4-centre two-electron (`BraKet::xx_xx`, all 11 two-body operators):
 //       Fock (`J`/`K`, single-density & multi-density batch `d0`),
+//       1st-derivative skeleton Fock (`d1`, single-density & multi-density batch),
 //       nuclear gradient (`d1`, closed-shell / general & open-shell UHF),
-//       nuclear Hessian (`d2`, closed-shell / general & open-shell UHF)
+//       nuclear Hessian (`d2`, closed-shell / general & open-shell UHF),
+//       2-index / 4-index AO->MO transformations (`d0`)
 //   - 1-electron operators (`BraKet::x_x`, all 11 one-body operators):
-//       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
-//   - 2-centre density-fitting metric (`BraKet::xs_xs`, Coulomb / RSH):
-//       nuclear gradient (`d1`) and nuclear Hessian (`d2`)
-//   - 3-centre density-fitting (`BraKet::xs_xx`, `BraKet::xx_xs`, Coulomb / RSH):
+//       nuclear gradient (`d1`), nuclear Hessian (`d2`), 1st-derivative matrices
+//   - 2-centre density-fitting metric (`BraKet::xs_xs`, all 11 two-body operators):
+//       nuclear gradient (`d1`), nuclear Hessian (`d2`), skeleton 1st-derivative
+//   - 3-centre density-fitting (`BraKet::xs_xx`, `BraKet::xx_xs`, all 11 two-body):
 //       RI-J auxiliary projection & Coulomb assembly (`d0`, single & multi-density
-//       batch), MO half-transformation (`d0`, RI-K / RI-MP2 / RI-TDDFT),
+//       batch), MO half/full transformation (`d0`, `d1`), RI-K exchange (`d0`, `d1`),
 //       nuclear gradient (`d1`), and nuclear Hessian (`d2`)
 
 #pragma once
@@ -24,16 +27,14 @@
 
 namespace libaoint::gpu {
 
-/// Contracts 4-centre 2-body Coulomb-family integrals (`ev.braket() == BraKet::xx_xx`,
+/// Contracts 4-centre 2-body integrals (`ev.braket() == BraKet::xx_xx`,
 /// `ev.deriv_order() == 0`, matching `bra_basis()` and `ket_basis()`) on the GPU
 /// directly with an `nbf x nbf` row-major host density matrix `D` into host
 /// Coulomb matrix `J` and/or Exchange matrix `K`, exploiting 8-fold permutation
-/// symmetry, angular-momentum pair bucketing, and density-weighted Schwarz screening.
-///
-/// If `ev.oper()` is not a Coulomb-family operator (`coulomb`, `erf_coulomb`,
-/// `erfc_coulomb`, `erfx_coulomb`), throws `gpu::unsupported_operation` when
-/// `ws.fallback_policy() == FallbackPolicy::error`, or delegates to CPU
-/// `libaoint::contract_fock` when `ws.fallback_policy() == FallbackPolicy::cpu_fallback`.
+/// symmetry, angular-momentum pair bucketing, and density-weighted Schwarz
+/// screening across all 11 two-body operators (`coulomb`, `erf_coulomb`,
+/// `erfc_coulomb`, `erfx_coulomb`, `delta`, `cgtg`, `cgtg_x_coulomb`,
+/// `delcgtg2`, `r12`, `stg`, `stg_x_coulomb` / `yukawa`).
 void contract_fock(
     const Evaluator& ev,
     const double* D,
@@ -626,6 +627,47 @@ void contract_fock_deriv1_coord_range(
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms = nullptr);
 
+/// Multi-density batched 4-centre 1st nuclear derivative skeleton Fock builder
+/// (`ev.braket() == BraKet::xx_xx`, `ev.deriv_order() == 1`, matching
+/// `bra_basis()` and `ket_basis()`, `nbf = ev.bra_basis().nbf()`,
+/// `natoms = max(0, ev.bra_basis().natoms())`) across all 11 two-body operators
+/// (`l <= 5`). Evaluates 1st-derivative quartet integrals once per unique
+/// quartet and contracts simultaneously against `ndens` packed `[nbf, nbf]`
+/// row-major density matrices `D_batch` (`[ndens, nbf, nbf]`, each individually
+/// symmetric or non-symmetric, e.g. UHF `(D_alpha, D_beta)` or CPHF/TDDFT trial
+/// batches), writing zero-initialized row-major host `J_deriv_batch_out` and/or
+/// `K_deriv_batch_out` of shape `[ndens, 3 * natoms, nbf, nbf]` (at least one
+/// non-null when `ndens * natoms * nbf > 0`):
+///   `J_deriv_batch_out[((d * (3*natoms) + x) * nbf + mu) * nbf + nu] =`
+///   `    sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D_batch[d, kap, lam]`,
+///   `K_deriv_batch_out[((d * (3*natoms) + x) * nbf + mu) * nbf + kap] =`
+///   `    sum_{nu, lam}  (d(mu nu | kap lam)/dR_x) * D_batch[d, nu, lam]`.
+void contract_fock_deriv1_batch(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_batch,
+    double* J_deriv_batch_out,
+    double* K_deriv_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `contract_fock_deriv1_batch` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `J_deriv_batch_out` and/or
+/// `K_deriv_batch_out` of shape `[ndens, coord_end - coord_begin, nbf, nbf]`.
+void contract_fock_deriv1_batch_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    std::size_t ndens,
+    const double* D_batch,
+    double* J_deriv_batch_out,
+    double* K_deriv_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
+
 // ---------------------------------------------------------------------------
 // 2-centre & 3-centre DF 1st nuclear derivative skeleton contractions
 // (RI-CPHF / RI-CPKS & analytical RI-Hessian)
@@ -1090,5 +1132,34 @@ void contract_4c_mo_transform_bra_mo_range(
     double* eri_mo_out,
     Workspace& ws,
     double cutoff = -1.0);
+
+/// Evaluates `N * (N + 1) / 2` (`N = ev.bra_basis().nshells()`) canonical
+/// triangular (`i * (i + 1) / 2 + j`, `0 <= j <= i < N`) unprescaled diagonal
+/// Cauchy-Schwarz shell-pair self-bounds
+/// `upper_sqrt(max_{mu in i, nu in j} |(mu nu | mu nu)|)` on the GPU for any
+/// definite-sign 4-centre two-body operator (`coulomb`, `erf_coulomb`,
+/// `erfc_coulomb`, same-sign `erfx_coulomb`, `delta`, `stg`, `stg_x_coulomb` /
+/// `yukawa`, same-sign `cgtg`, same-sign `cgtg_x_coulomb`; `BraKet::xx_xx`,
+/// matching `bra_basis()` and `ket_basis()`, `l <= 6`), writing host
+/// `pair_norms_out` matching `SchwarzBounds::schwarz_norm(i, j)`.
+/// Throws `std::invalid_argument` if the operator/parameters do not define a
+/// definite-sign Cauchy-Schwarz kernel.
+void compute_pair_schwarz_norms(
+    const Evaluator& ev,
+    double* pair_norms_out,
+    Workspace& ws);
+
+/// Evaluates `naux_shells` (`aux_basis = (ev.braket() == BraKet::xx_xs) ? ev.ket_basis() : ev.bra_basis()`)
+/// unprescaled diagonal 2-centre auxiliary Cauchy-Schwarz shell self-bounds
+/// `upper_sqrt(max_{P_a in P} |(P_a | P_a)|)` on the GPU for any definite-sign
+/// two-body operator (`ev.braket()` in `{BraKet::xs_xs, BraKet::xs_xx, BraKet::xx_xs}`,
+/// `l <= 7`), writing host `aux_norms_out` matching
+/// `SchwarzBounds::aux_schwarz_norm(P)`.
+/// Throws `std::invalid_argument` if the operator/parameters do not define a
+/// definite-sign Cauchy-Schwarz kernel.
+void compute_aux_schwarz_norms(
+    const Evaluator& ev,
+    double* aux_norms_out,
+    Workspace& ws);
 
 }  // namespace libaoint::gpu

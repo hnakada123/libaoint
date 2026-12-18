@@ -14,6 +14,7 @@
 #include "libaoint/schwarz.h"
 
 #include "df_cphf_deriv1_kernels.cuh"
+#include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -1089,64 +1090,16 @@ void contract_2c_deriv1_to_aux_coord_range(
     }
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
-    const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-    if (!native_supported && ws_impl.policy != FallbackPolicy::cpu_fallback) {
-        throw unsupported_operation(
-            std::string(kCaller) +
-            ": only Coulomb-family 2-centre integrals are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_contract_2c_deriv1_to_aux_coord_range_gpu(
+            ev, coord_begin, coord_end, c_aux, w_aux_deriv_out, ws, cutoff);
+        return;
     }
 
     if (out_elems == 0 || zero_op) return;
 
     const std::vector<double> c_l1 =
         detail::compute_aux_l1_norms_dfcphf(aux_basis, c_aux, kCaller);
-
-    if (!native_supported) {
-        const int nsh = aux_basis.nshells();
-        const auto& sh2bf = aux_basis.shell2bf();
-        std::vector<double> tile(ev.max_buffer_size(), 0.0);
-        for (int p = 0; p < nsh; ++p) {
-            const int ap = aux_basis.shell_atom(p);
-            const std::size_t sz_p = aux_basis.shell_size(p);
-            const std::size_t bf_p = sh2bf[static_cast<std::size_t>(p)];
-            for (int q = 0; q < p; ++q) {
-                const int aq = aux_basis.shell_atom(q);
-                if (ap == aq) continue;
-                if (!(c_l1[static_cast<std::size_t>(p)] > 0.0 ||
-                      c_l1[static_cast<std::size_t>(q)] > 0.0)) {
-                    continue;
-                }
-                if (!ev.compute2c(p, q, tile.data(), ws_impl.cpu_fallback_ws, cutoff)) {
-                    continue;
-                }
-                const std::size_t sz_q = aux_basis.shell_size(q);
-                const std::size_t bf_q = sh2bf[static_cast<std::size_t>(q)];
-                const std::size_t blk_sz = sz_p * sz_q;
-                const int atoms_pq[2] = {ap, aq};
-                for (int slot = 0; slot < 2; ++slot) {
-                    const int at = atoms_pq[slot];
-                    if (at < 0) continue;
-                    for (int ax = 0; ax < 3; ++ax) {
-                        const auto x = static_cast<std::size_t>(3 * at + ax);
-                        if (x < coord_begin || x >= coord_end) continue;
-                        double* dst = w_aux_deriv_out + (x - coord_begin) * naux;
-                        const double* blk =
-                            tile.data() + static_cast<std::size_t>(3 * slot + ax) * blk_sz;
-                        for (std::size_t a = 0; a < sz_p; ++a) {
-                            const double cpa = c_aux[bf_p + a];
-                            for (std::size_t b = 0; b < sz_q; ++b) {
-                                const double v = blk[a * sz_q + b];
-                                dst[bf_p + a] += v * c_aux[bf_q + b];
-                                dst[bf_q + b] += v * cpa;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return;
-    }
 
     const detail::GpuRshParams rsh =
         detail::GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
@@ -1385,12 +1338,10 @@ void contract_3c_deriv1_to_aux_coord_range(
     }
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
-    const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-    if (!native_supported && ws_impl.policy != FallbackPolicy::cpu_fallback) {
-        throw unsupported_operation(
-            std::string(kCaller) +
-            ": only Coulomb-family 3-centre integrals are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_contract_3c_deriv1_to_aux_coord_range_gpu(
+            ev, coord_begin, coord_end, D, v_aux_deriv_out, ws, cutoff, dnorms);
+        return;
     }
 
     if (out_elems == 0 || nbf == 0 || zero_op) return;
@@ -1403,75 +1354,6 @@ void contract_3c_deriv1_to_aux_coord_range(
     }
     const ShellBlockNorms& dn = *dn_ptr;
     if (!(dn.global_l1_max > 0.0)) return;
-
-    if (!native_supported) {
-        const int nsh_aux = aux_basis.nshells();
-        const int nsh_obs = obs_basis.nshells();
-        const auto& aux_sh2bf = aux_basis.shell2bf();
-        const auto& obs_sh2bf = obs_basis.shell2bf();
-        std::vector<double> tile(ev.max_buffer_size(), 0.0);
-        for (int i = 0; i < nsh_obs; ++i) {
-            const int ai = obs_basis.shell_atom(i);
-            const std::size_t sz_i = obs_basis.shell_size(i);
-            const std::size_t bf_i = obs_sh2bf[static_cast<std::size_t>(i)];
-            for (int j = 0; j <= i; ++j) {
-                const double w_l1 =
-                    ((i == j) ? 1.0 : 2.0) *
-                    dn.pair_l1[static_cast<std::size_t>(i * nsh_obs + j)];
-                if (!(w_l1 > 0.0)) continue;
-                const int aj = obs_basis.shell_atom(j);
-                const std::size_t sz_j = obs_basis.shell_size(j);
-                const std::size_t bf_j = obs_sh2bf[static_cast<std::size_t>(j)];
-                for (int p = 0; p < nsh_aux; ++p) {
-                    const int ap = aux_basis.shell_atom(p);
-                    if (ap == ai && ai == aj) continue;
-                    const bool ok = is_xs_xx
-                        ? ev.compute3c(p, i, j, tile.data(), ws_impl.cpu_fallback_ws, cutoff)
-                        : ev.compute3c(i, j, p, tile.data(), ws_impl.cpu_fallback_ws, cutoff);
-                    if (!ok) continue;
-
-                    const std::size_t sz_p = aux_basis.shell_size(p);
-                    const std::size_t bf_p = aux_sh2bf[static_cast<std::size_t>(p)];
-                    const std::size_t blk_sz = sz_p * sz_i * sz_j;
-                    const int slot_atoms[3] = {
-                        is_xs_xx ? ap : ai,
-                        is_xs_xx ? ai : aj,
-                        is_xs_xx ? aj : ap,
-                    };
-
-                    for (int slot = 0; slot < 3; ++slot) {
-                        const int at = slot_atoms[slot];
-                        if (at < 0) continue;
-                        for (int ax = 0; ax < 3; ++ax) {
-                            const auto x = static_cast<std::size_t>(3 * at + ax);
-                            if (x < coord_begin || x >= coord_end) continue;
-                            double* dst = v_aux_deriv_out + (x - coord_begin) * naux + bf_p;
-                            const double* blk =
-                                tile.data() + static_cast<std::size_t>(3 * slot + ax) * blk_sz;
-                            for (std::size_t a = 0; a < sz_p; ++a) {
-                                double acc = 0.0;
-                                for (std::size_t b = 0; b < sz_i; ++b) {
-                                    const std::size_t mu = bf_i + b;
-                                    for (std::size_t c = 0; c < sz_j; ++c) {
-                                        const std::size_t nu = bf_j + c;
-                                        const double w_obs = (i == j)
-                                            ? D[mu * nbf + nu]
-                                            : (D[mu * nbf + nu] + D[nu * nbf + mu]);
-                                        const std::size_t elem = is_xs_xx
-                                            ? ((a * sz_i + b) * sz_j + c)
-                                            : ((b * sz_j + c) * sz_p + a);
-                                        acc = std::fma(w_obs, blk[elem], acc);
-                                    }
-                                }
-                                dst[a] += acc;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return;
-    }
 
     const detail::GpuRshParams rsh =
         detail::GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
@@ -1734,80 +1616,16 @@ void contract_3c_deriv1_from_aux_coord_range(
     }
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
-    const bool native_supported = ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-    if (!native_supported && ws_impl.policy != FallbackPolicy::cpu_fallback) {
-        throw unsupported_operation(
-            std::string(kCaller) +
-            ": only Coulomb-family 3-centre integrals are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_contract_3c_deriv1_from_aux_coord_range_gpu(
+            ev, coord_begin, coord_end, c_aux, J_3c_deriv_out, ws, cutoff);
+        return;
     }
 
     if (out_elems == 0 || naux == 0 || zero_op) return;
 
     const std::vector<double> c_l1 =
         detail::compute_aux_l1_norms_dfcphf(aux_basis, c_aux, kCaller);
-
-    if (!native_supported) {
-        const int nsh_aux = aux_basis.nshells();
-        const int nsh_obs = obs_basis.nshells();
-        const auto& aux_sh2bf = aux_basis.shell2bf();
-        const auto& obs_sh2bf = obs_basis.shell2bf();
-        std::vector<double> tile(ev.max_buffer_size(), 0.0);
-        for (int i = 0; i < nsh_obs; ++i) {
-            const int ai = obs_basis.shell_atom(i);
-            const std::size_t sz_i = obs_basis.shell_size(i);
-            const std::size_t bf_i = obs_sh2bf[static_cast<std::size_t>(i)];
-            for (int j = 0; j < nsh_obs; ++j) {
-                const int aj = obs_basis.shell_atom(j);
-                const std::size_t sz_j = obs_basis.shell_size(j);
-                const std::size_t bf_j = obs_sh2bf[static_cast<std::size_t>(j)];
-                for (int p = 0; p < nsh_aux; ++p) {
-                    if (!(c_l1[static_cast<std::size_t>(p)] > 0.0)) continue;
-                    const int ap = aux_basis.shell_atom(p);
-                    if (ap == ai && ai == aj) continue;
-                    const bool ok = is_xs_xx
-                        ? ev.compute3c(p, i, j, tile.data(), ws_impl.cpu_fallback_ws, cutoff)
-                        : ev.compute3c(i, j, p, tile.data(), ws_impl.cpu_fallback_ws, cutoff);
-                    if (!ok) continue;
-
-                    const std::size_t sz_p = aux_basis.shell_size(p);
-                    const std::size_t bf_p = aux_sh2bf[static_cast<std::size_t>(p)];
-                    const std::size_t blk_sz = sz_p * sz_i * sz_j;
-                    const int slot_atoms[3] = {
-                        is_xs_xx ? ap : ai,
-                        is_xs_xx ? ai : aj,
-                        is_xs_xx ? aj : ap,
-                    };
-                    for (int slot = 0; slot < 3; ++slot) {
-                        const int at = slot_atoms[slot];
-                        if (at < 0) continue;
-                        for (int ax = 0; ax < 3; ++ax) {
-                            const auto x = static_cast<std::size_t>(3 * at + ax);
-                            if (x < coord_begin || x >= coord_end) continue;
-                            double* J_plane = J_3c_deriv_out + (x - coord_begin) * nbf2;
-                            const double* blk =
-                                tile.data() + static_cast<std::size_t>(3 * slot + ax) * blk_sz;
-                            for (std::size_t b = 0; b < sz_i; ++b) {
-                                const std::size_t mu = bf_i + b;
-                                for (std::size_t c = 0; c < sz_j; ++c) {
-                                    const std::size_t nu = bf_j + c;
-                                    double acc = 0.0;
-                                    for (std::size_t a = 0; a < sz_p; ++a) {
-                                        const std::size_t elem = is_xs_xx
-                                            ? ((a * sz_i + b) * sz_j + c)
-                                            : ((b * sz_j + c) * sz_p + a);
-                                        acc = std::fma(c_aux[bf_p + a], blk[elem], acc);
-                                    }
-                                    J_plane[mu * nbf + nu] += acc;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return;
-    }
 
     const detail::GpuRshParams rsh =
         detail::GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);

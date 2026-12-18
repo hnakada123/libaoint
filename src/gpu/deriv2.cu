@@ -7,6 +7,7 @@
 #include "libaoint/schwarz.h"
 
 #include "deriv2_kernels.cuh"
+#include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -619,16 +620,11 @@ void contract_2body_deriv2_range(
 
     double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            ::libaoint::contract_2body_deriv2_range(
-                ev, bra_pair_begin, bra_pair_end, D, hess_out,
-                ws_impl.cpu_fallback_ws, j_scale, k_scale, cutoff, dnorms);
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::contract_2body_deriv2: only Coulomb and range-separated Coulomb "
-            "operators (coulomb, erf_coulomb, erfc_coulomb, erfx_coulomb) are supported on GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+        detail::general_contract_2body_deriv2_uhf_range_gpu(
+            ev, bra_pair_begin, bra_pair_end,
+            D, /*Db_or_d_Db=*/nullptr, hess_out, /*io_is_device=*/false,
+            ws, j_scale, k_scale, cutoff, dnorms, nullptr);
+        return;
     }
 
     const int natoms = basis.natoms();
@@ -987,43 +983,11 @@ void contract_2body_deriv2_uhf_range(
 
     double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            if (natoms <= 0) return;
-            std::fill_n(hess_out, hess_elems, 0.0);
-            if (nbf == 0 || zero_op || (j_scale == 0.0 && k_scale == 0.0) ||
-                bra_pair_begin == bra_pair_end) {
-                return;
-            }
-            if (j_scale != 0.0) {
-                std::vector<double> d_tot(mat_elems, 0.0);
-                for (std::size_t p = 0; p < mat_elems; ++p) {
-                    d_tot[p] = D_alpha[p] + D_beta[p];
-                }
-                ::libaoint::contract_2body_deriv2_range(
-                    ev, bra_pair_begin, bra_pair_end,
-                    d_tot.data(), hess_out,
-                    ws_impl.cpu_fallback_ws, j_scale, 0.0, cutoff, nullptr);
-            }
-            if (k_scale != 0.0) {
-                std::vector<double> tmp(hess_elems, 0.0);
-                ::libaoint::contract_2body_deriv2_range(
-                    ev, bra_pair_begin, bra_pair_end,
-                    D_alpha, tmp.data(),
-                    ws_impl.cpu_fallback_ws, 0.0, k_scale, cutoff, dnorms_alpha);
-                for (std::size_t c = 0; c < hess_elems; ++c) hess_out[c] += tmp[c];
-
-                ::libaoint::contract_2body_deriv2_range(
-                    ev, bra_pair_begin, bra_pair_end,
-                    D_beta, tmp.data(),
-                    ws_impl.cpu_fallback_ws, 0.0, k_scale, cutoff, dnorms_beta);
-                for (std::size_t c = 0; c < hess_elems; ++c) hess_out[c] += tmp[c];
-            }
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::contract_2body_deriv2_uhf: only Coulomb and range-separated Coulomb "
-            "operators (coulomb, erf_coulomb, erfc_coulomb, erfx_coulomb) are supported on GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+        detail::general_contract_2body_deriv2_uhf_range_gpu(
+            ev, bra_pair_begin, bra_pair_end,
+            D_alpha, D_beta, hess_out, /*io_is_device=*/false,
+            ws, j_scale, k_scale, cutoff, dnorms_alpha, dnorms_beta);
+        return;
     }
 
     if (natoms <= 0) return;

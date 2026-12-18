@@ -1102,7 +1102,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void scatter_fock_deriv1_ao_block_serial_device(
     }
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial_device(
+LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_batch_serial_device(
     const GpuShellPairEntry& bp_entry,
     const GpuShellPairEntry& kp_entry,
     const GpuShellData* __restrict__ shells,
@@ -1113,15 +1113,17 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial
     std::size_t nbf,
     std::size_t sub_c0,
     std::size_t sub_c1,
-    const double* __restrict__ D,
-    bool d_is_sym,
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
     double* __restrict__ cart_scratch,   // [>= 9 * ncart_4]
     double* __restrict__ xform_scratch,  // [>= 2 * ncart_4]
     double* __restrict__ vrr_buf,        // [>= 3 * vrr_vol]
-    double* __restrict__ J_sub_out,      // [sub_nc * nbf * nbf] or nullptr
+    double* __restrict__ J_sub_out,      // [ndens * sub_nc * nbf * nbf] or nullptr
     double* __restrict__ K_sub_out) noexcept
 {
-    if (sub_c0 >= sub_c1 || (J_sub_out == nullptr && K_sub_out == nullptr)) return;
+    if (ndens == 0 || sub_c0 >= sub_c1 || (J_sub_out == nullptr && K_sub_out == nullptr)) return;
 
     const int i = bp_entry.i;
     const int j = bp_entry.j;
@@ -1338,6 +1340,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial
     const double scale = deg * prescale;
     const int total_out = si.dim_out * sj.dim_out * sk.dim_out * sl.dim_out;
     const std::size_t mat_elems = nbf * nbf;
+    const std::size_t sub_nc = sub_c1 - sub_c0;
 
     double* xform_tmp = xform_scratch;
     double* ao_skip = xform_scratch + ncart_4;
@@ -1360,10 +1363,16 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial
             if (scatter_kept[s][ax]) {
                 const std::size_t rel_x =
                     static_cast<std::size_t>(3 * atom_of_slot[s] + ax) - sub_c0;
-                scatter_fock_deriv1_ao_block_serial_device(
-                    si, sj, sk, sl, scale, nbf, ao_s, D, d_is_sym,
-                    (J_sub_out != nullptr) ? (J_sub_out + rel_x * mat_elems) : nullptr,
-                    (K_sub_out != nullptr) ? (K_sub_out + rel_x * mat_elems) : nullptr);
+                for (std::size_t dm = 0; dm < ndens; ++dm) {
+                    const double* D_dm = D_batch + dm * mat_elems;
+                    const bool sym_dm =
+                        (d_sym_flags != nullptr) ? (d_sym_flags[dm] != 0u) : single_d_is_sym;
+                    const std::size_t p_off = (dm * sub_nc + rel_x) * mat_elems;
+                    scatter_fock_deriv1_ao_block_serial_device(
+                        si, sj, sk, sl, scale, nbf, ao_s, D_dm, sym_dm,
+                        (J_sub_out != nullptr) ? (J_sub_out + p_off) : nullptr,
+                        (K_sub_out != nullptr) ? (K_sub_out + p_off) : nullptr);
+                }
             }
             if (need_skip[ax]) {
                 for (int m = 0; m < total_out; ++m) {
@@ -1374,12 +1383,43 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial
         if (need_skip[ax]) {
             const std::size_t rel_x =
                 static_cast<std::size_t>(3 * skip_atom + ax) - sub_c0;
-            scatter_fock_deriv1_ao_block_serial_device(
-                si, sj, sk, sl, scale, nbf, ao_skip, D, d_is_sym,
-                (J_sub_out != nullptr) ? (J_sub_out + rel_x * mat_elems) : nullptr,
-                (K_sub_out != nullptr) ? (K_sub_out + rel_x * mat_elems) : nullptr);
+            for (std::size_t dm = 0; dm < ndens; ++dm) {
+                const double* D_dm = D_batch + dm * mat_elems;
+                const bool sym_dm =
+                    (d_sym_flags != nullptr) ? (d_sym_flags[dm] != 0u) : single_d_is_sym;
+                const std::size_t p_off = (dm * sub_nc + rel_x) * mat_elems;
+                scatter_fock_deriv1_ao_block_serial_device(
+                    si, sj, sk, sl, scale, nbf, ao_skip, D_dm, sym_dm,
+                    (J_sub_out != nullptr) ? (J_sub_out + p_off) : nullptr,
+                    (K_sub_out != nullptr) ? (K_sub_out + p_off) : nullptr);
+            }
         }
     }
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void eval_and_scatter_fock_deriv1_quartet_serial_device(
+    const GpuShellPairEntry& bp_entry,
+    const GpuShellPairEntry& kp_entry,
+    const GpuShellData* __restrict__ shells,
+    const GpuRysPreparedPair* __restrict__ prim_pairs,
+    const GpuRshParams& rsh,
+    double prescale,
+    const GpuMathTablesView& tables,
+    std::size_t nbf,
+    std::size_t sub_c0,
+    std::size_t sub_c1,
+    const double* __restrict__ D,
+    bool d_is_sym,
+    double* __restrict__ cart_scratch,
+    double* __restrict__ xform_scratch,
+    double* __restrict__ vrr_buf,
+    double* __restrict__ J_sub_out,
+    double* __restrict__ K_sub_out) noexcept
+{
+    eval_and_scatter_fock_deriv1_quartet_batch_serial_device(
+        bp_entry, kp_entry, shells, prim_pairs, rsh, prescale, tables,
+        nbf, sub_c0, sub_c1, 1u, D, nullptr, d_is_sym,
+        cart_scratch, xform_scratch, vrr_buf, J_sub_out, K_sub_out);
 }
 
 LIBAOINT_GPU_HOST_DEVICE inline void symmetrize_folded_fock_batch_serial_device(

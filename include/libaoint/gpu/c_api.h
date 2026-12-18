@@ -379,6 +379,32 @@ int libaoint_gpu_evaluator_compute_matrix_block(
     libaoint_gpu_workspace_t* ws,
     double cutoff);
 
+/* Evaluate the 1-electron shell-slice block
+ * `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)` of `ev`
+ * (`braket == LIBAOINT_BRAKET_X_X`, all 11 one-body operators, `deriv_order`
+ * in {0, 1, 2}, single or dual basis) into row-major host buffer `out` of
+ * shape `[nshellsets, nbf_sub_bra, nbf_sub_ket]` (full libint2 layout,
+ * zero-filling identically-vanishing 2nd-derivative cross-charge blocks).
+ */
+int libaoint_gpu_evaluator_compute1e_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Compact 1-electron shell-slice block variant writing row-major host buffer
+ * `out` of shape `[ncompact_shellsets, nbf_sub_bra, nbf_sub_ket]` (omitting
+ * identically-vanishing 2nd-derivative cross-charge blocks for `nuclear`-family
+ * and `opVop`, matching `libaoint_evaluator_compute1_compact`).
+ */
+int libaoint_gpu_evaluator_compute1e_compact_block(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin, int bra_sh_end,
+    int ket_sh_begin, int ket_sh_end,
+    double* out,
+    libaoint_gpu_workspace_t* ws);
+
 /* Evaluate the 2-center DF shell-slice block
  * `[bra_sh_begin, bra_sh_end) x [ket_sh_begin, ket_sh_end)` of `ev`
  * (`braket == LIBAOINT_BRAKET_XS_XS`, `deriv_order` in {0, 1, 2}) into
@@ -987,6 +1013,41 @@ int libaoint_gpu_contract_fock_deriv1_coord_range(
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms);
 
+/* Multi-density / open-shell UHF batched 4-center 2-electron 1st nuclear
+ * derivative skeleton Coulomb and/or Exchange AO matrix assembly
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`, all 11 two-body
+ * operators) contracting `ndens` packed `nbf x nbf` row-major host density
+ * matrices `D_batch` (`[ndens, nbf, nbf]`) into zero-initialized row-major host
+ * `J_deriv_batch_out` and/or `K_deriv_batch_out` of shape
+ * `[ndens, 3 * natoms, nbf, nbf]`. Optional `dnorms_envelope` may be NULL.
+ */
+int libaoint_gpu_contract_fock_deriv1_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    double* J_deriv_batch_out,
+    double* K_deriv_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Nuclear-coordinate-slice partitioned `libaoint_gpu_contract_fock_deriv1_batch`
+ * over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+ * writing zero-initialized row-major host `J_deriv_batch_out` and/or
+ * `K_deriv_batch_out` of shape `[ndens, coord_end - coord_begin, nbf, nbf]`.
+ */
+int libaoint_gpu_contract_fock_deriv1_batch_coord_range(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    size_t ndens,
+    const double* D_batch,
+    double* J_deriv_batch_out,
+    double* K_deriv_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
 /* -------------------------------------------------------------------------
  * 2-center & 3-center DF 1st nuclear derivative skeleton contractions
  * (RI-CPHF / RI-CPKS & analytical RI-Hessian)
@@ -1394,6 +1455,280 @@ int libaoint_gpu_contract_4c_mo_transform_bra_mo_range(
     double* eri_mo_out,
     libaoint_gpu_workspace_t* ws,
     double cutoff);
+
+/* -------------------------------------------------------------------------
+ * GPU Cauchy-Schwarz diagonal self-bound construction (host output)
+ * ------------------------------------------------------------------------- */
+
+/* Evaluate `N * (N + 1) / 2` (`N = nshells(bra_basis)`) canonical triangular
+ * (`i * (i + 1) / 2 + j`, `0 <= j <= i < N`) unprescaled diagonal Cauchy-Schwarz
+ * shell-pair self-bounds `upper_sqrt(max_{mu in i, nu in j} |(mu nu | mu nu)|)`
+ * on the GPU (`braket == LIBAOINT_BRAKET_XX_XX`, matching `bra_basis` and
+ * `ket_basis`, any definite-sign two-body operator, `l <= 6`), writing host
+ * `pair_norms_out`.
+ */
+int libaoint_gpu_compute_pair_schwarz_norms(
+    const libaoint_evaluator_t* ev,
+    double* pair_norms_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Evaluate `naux_shells` unprescaled diagonal 2-center auxiliary Cauchy-Schwarz
+ * shell self-bounds `upper_sqrt(max_{P_a in P} |(P_a | P_a)|)` on the GPU
+ * (`braket` in {LIBAOINT_BRAKET_XS_XS, LIBAOINT_BRAKET_XS_XX,
+ * LIBAOINT_BRAKET_XX_XS}, any definite-sign two-body operator, `l <= 7`),
+ * writing host `aux_norms_out`.
+ */
+int libaoint_gpu_compute_aux_schwarz_norms(
+    const libaoint_evaluator_t* ev,
+    double* aux_norms_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* -------------------------------------------------------------------------
+ * Zero-copy device-resident pointer API (`*_device`)
+ * All pointer parameters prefixed with `d_` MUST reside on the CUDA device
+ * associated with `ws` (or CUDA managed / unified memory accessible there).
+ * ------------------------------------------------------------------------- */
+
+/* Device-resident `libaoint_gpu_evaluator_compute_matrix` (`deriv_order == 0`,
+ * `braket` in {LIBAOINT_BRAKET_X_X, LIBAOINT_BRAKET_XS_XS}, all 22 one- and
+ * two-body operators).
+ */
+int libaoint_gpu_evaluator_compute_matrix_device(
+    const libaoint_evaluator_t* ev,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_evaluator_compute1e_block`
+ * (`braket == LIBAOINT_BRAKET_X_X`, all 11 one-body operators, `deriv_order`
+ * in {0, 1, 2}, single or dual basis).
+ */
+int libaoint_gpu_evaluator_compute1e_block_device(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    int ket_sh_begin,
+    int ket_sh_end,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_evaluator_compute2c_block`
+ * (`braket == LIBAOINT_BRAKET_XS_XS`, all 11 two-body operators, `deriv_order`
+ * in {0, 1, 2}).
+ */
+int libaoint_gpu_evaluator_compute2c_block_device(
+    const libaoint_evaluator_t* ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    int ket_sh_begin,
+    int ket_sh_end,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_evaluator_compute3c_block`
+ * (`braket` in {LIBAOINT_BRAKET_XS_XX, LIBAOINT_BRAKET_XX_XS}, all 11 two-body
+ * operators, `deriv_order` in {0, 1, 2}).
+ */
+int libaoint_gpu_evaluator_compute3c_block_device(
+    const libaoint_evaluator_t* ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_evaluator_compute4c_block`
+ * (`braket == LIBAOINT_BRAKET_XX_XX`, all 11 two-body operators, `deriv_order`
+ * in {0, 1, 2}).
+ */
+int libaoint_gpu_evaluator_compute4c_block_device(
+    const libaoint_evaluator_t* ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    int s4_begin,
+    int s4_end,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_fock` (`deriv_order == 0`,
+ * `braket == LIBAOINT_BRAKET_XX_XX`, all 11 two-body operators).
+ */
+int libaoint_gpu_contract_fock_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_J_out,
+    double* d_K_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Device-resident `libaoint_gpu_contract_fock_batch` (`[ndens, nbf, nbf]`). */
+int libaoint_gpu_contract_fock_batch_device(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* d_D_batch,
+    double* d_J_batch_out,
+    double* d_K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Device-resident `libaoint_gpu_contract_2body_deriv1` (`3 * natoms` doubles). */
+int libaoint_gpu_contract_2body_deriv1_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_grad_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Device-resident `libaoint_gpu_contract_2body_deriv2`
+ * (`(3 * natoms) x (3 * natoms)` doubles).
+ */
+int libaoint_gpu_contract_2body_deriv2_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_hess_out,
+    libaoint_gpu_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Device-resident `libaoint_gpu_contract_3c_to_aux` (`naux` doubles). */
+int libaoint_gpu_contract_3c_to_aux_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_v_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Device-resident `libaoint_gpu_contract_3c_to_aux_batch` (`[ndens, naux]`). */
+int libaoint_gpu_contract_3c_to_aux_batch_device(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* d_D_batch,
+    double* d_v_aux_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Device-resident `libaoint_gpu_contract_3c_from_aux` (`nbf x nbf`). */
+int libaoint_gpu_contract_3c_from_aux_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_c_aux,
+    double* d_J_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_3c_from_aux_batch` (`[nvecs, nbf, nbf]`). */
+int libaoint_gpu_contract_3c_from_aux_batch_device(
+    const libaoint_evaluator_t* ev,
+    size_t nvecs,
+    const double* d_c_aux_batch,
+    double* d_J_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_3c_half_transform` (`[naux, nbf, nmo]`). */
+int libaoint_gpu_contract_3c_half_transform_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_C_mo,
+    size_t nmo,
+    double* d_B_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_3c_mo_transform`
+ * (`[naux, nmo_bra, nmo_ket]`).
+ */
+int libaoint_gpu_contract_3c_mo_transform_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_C_bra_mo,
+    size_t nmo_bra,
+    const double* d_C_ket_mo,
+    size_t nmo_ket,
+    double* d_B_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_3c_ri_exchange` (`nbf x nbf`). */
+int libaoint_gpu_contract_3c_ri_exchange_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_metric_inv_aux,
+    const double* d_C_mo,
+    size_t nmo,
+    double* d_K_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_3c_ri_exchange_asymmetric_batch`
+ * (`[nvecs, nbf, nbf]`).
+ */
+int libaoint_gpu_contract_3c_ri_exchange_asymmetric_batch_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_metric_inv_aux,
+    const double* d_C_left_mo,
+    size_t nmo,
+    size_t nvecs,
+    const double* d_C_right_batch,
+    double* d_K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_4c_half_transform`
+ * (`[nbf, nbf, nmo_ket1, nmo_ket2]`).
+ */
+int libaoint_gpu_contract_4c_half_transform_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_C_ket1_mo,
+    size_t nmo_ket1,
+    const double* d_C_ket2_mo,
+    size_t nmo_ket2,
+    double* d_half_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_contract_4c_mo_transform`
+ * (`[nmo_1, nmo_2, nmo_3, nmo_4]`).
+ */
+int libaoint_gpu_contract_4c_mo_transform_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_C1_mo,
+    size_t nmo_1,
+    const double* d_C2_mo,
+    size_t nmo_2,
+    const double* d_C3_mo,
+    size_t nmo_3,
+    const double* d_C4_mo,
+    size_t nmo_4,
+    double* d_eri_mo_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff);
+
+/* Device-resident `libaoint_gpu_compute_pair_schwarz_norms` (`N*(N+1)/2`). */
+int libaoint_gpu_compute_pair_schwarz_norms_device(
+    const libaoint_evaluator_t* ev,
+    double* d_pair_norms_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_compute_aux_schwarz_norms` (`naux_shells`). */
+int libaoint_gpu_compute_aux_schwarz_norms_device(
+    const libaoint_evaluator_t* ev,
+    double* d_aux_norms_out,
+    libaoint_gpu_workspace_t* ws);
 
 #ifdef __cplusplus
 }

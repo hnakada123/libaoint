@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #if defined(_WIN32) && defined(LIBAOINT_SHARED_BUILD)
 #define LIBAOINT_GPU_BRIDGE_API __declspec(dllexport)
@@ -21,7 +22,33 @@
 #define LIBAOINT_GPU_BRIDGE_API
 #endif
 
+namespace libaoint {
+class BasisContext;
+class Evaluator;
+class SchwarzBounds;
+}  // namespace libaoint
+
 namespace libaoint::detail {
+
+// Binary-identical C++17 POD mirror of `libaoint::engine::KernelKind`.
+enum class GpuKernelKind {
+    coulomb,           // 1 / r
+    erf_coulomb,       // erf(omega r) / r
+    gaussian,          // exp(-gamma r^2)
+    gaussian_coulomb,  // exp(-gamma r^2) / r
+    r2_gaussian,       // r^2 exp(-gamma r^2)
+    delta,             // delta(r), 3D Dirac delta
+    r12,               // r
+    yukawa,            // exp(-zeta r) / r
+    slater,            // exp(-zeta r)
+};
+
+// Binary-identical C++17 POD mirror of `libaoint::engine::KernelTerm`.
+struct GpuKernelTerm {
+    GpuKernelKind kind = GpuKernelKind::coulomb;
+    double coef = 1.0;
+    double param = 0.0;
+};
 
 // Binary-identical C++17 POD mirror of `libaoint::engine::PureCsrMatrix`
 // (verified via compile-time `static_assert` in `src/gpu_table_bridge.cpp`).
@@ -61,6 +88,21 @@ struct GpuFusedTransformTables {
 struct GpuHermiteTables12 {
     static constexpr int kMaxOrder = 12;
     static constexpr int kMaxTerms = (kMaxOrder + 1) * (kMaxOrder + 2) * (kMaxOrder + 3) / 6;  // 455
+
+    std::array<short, kMaxTerms> lower1{};
+    std::array<short, kMaxTerms> lower2{};
+    std::array<unsigned char, kMaxTerms> axis{};
+    std::array<double, kMaxTerms> coef{};
+    short index[kMaxOrder + 1][kMaxOrder + 1][kMaxOrder + 1]{};
+    short shift1[3][kMaxTerms]{};
+    short shift2[6][kMaxTerms]{};
+};
+
+// Binary-identical C++17 POD mirror of `libaoint::engine::TetrahedralHermiteTables<24, true>`
+// covering all 2c, 3c, and 4c general two-body Hermite recurrences (`L <= 24`).
+struct GpuHermiteTables24 {
+    static constexpr int kMaxOrder = 24;
+    static constexpr int kMaxTerms = (kMaxOrder + 1) * (kMaxOrder + 2) * (kMaxOrder + 3) / 6;  // 2925
 
     std::array<short, kMaxTerms> lower1{};
     std::array<short, kMaxTerms> lower2{};
@@ -111,8 +153,42 @@ struct BuiltinGpuTableViews {
     // Spherical multipole Racah projection CSR (`src/engine/one_electron.cpp`)
     const GpuSpheMultipoleCsr* sphe_multipole_csr = nullptr;
     std::size_t sphe_multipole_csr_bytes = 0;
+
+    // TetrahedralHermiteTables<24, true> POD (`src/engine/hermite.hpp`)
+    const GpuHermiteTables24* hermite_tables_24 = nullptr;
+    std::size_t hermite_tables_24_bytes = 0;
+
+    // Yukawa / Slater Chebyshev `erfcx` grid ([128][8]) & asymptotic ([9]) tables
+    const double* erfcx_grid_cheb = nullptr;
+    std::size_t erfcx_grid_doubles = 0;
+    const double* erfcx_asymp_cheb = nullptr;
+    std::size_t erfcx_asymp_doubles = 0;
+
+    // 28-point Gauss-Legendre nodes & weights on [0, 1] for Yukawa quadrature
+    const double* gl28_x = nullptr;
+    const double* gl28_w = nullptr;
+    std::size_t gl28_count = 0;
 };
 
 LIBAOINT_GPU_BRIDGE_API const BuiltinGpuTableViews& builtin_gpu_table_views();
+
+// Extracts baked general two-body `GpuKernelTerm`s (`delta`, `cgtg`,
+// `cgtg_x_coulomb`, `delcgtg2`, `r12`, `stg`, `stg_x_coulomb` / `yukawa`) from
+// `ev`, returning `false` for one-body or RSH Coulomb-family evaluators.
+LIBAOINT_GPU_BRIDGE_API bool try_get_two_body_kernel_terms(
+    const Evaluator& ev,
+    const GpuKernelTerm*& terms_out,
+    std::size_t& nterms_out,
+    bool& is_definite_sign_out);
+
+// Builds an auto-screening `SchwarzBounds` matching `ev`'s definite-sign
+// two-body operator (RSH Coulomb-family or general two-body) and conventions
+// (returns `nullptr` if `ev` is indefinite or exceeds `max_deriv_order`
+// angular-momentum limits).
+LIBAOINT_GPU_BRIDGE_API std::unique_ptr<SchwarzBounds> try_make_evaluator_schwarz_bounds(
+    const Evaluator& ev,
+    const BasisContext& obs_basis,
+    const BasisContext& aux_basis,
+    int max_deriv_order);
 
 }  // namespace libaoint::detail

@@ -8,6 +8,7 @@
 #include "libaoint/shellpair.h"
 
 #include "df_kernels.cuh"
+#include "general_2body_kernels.cuh"
 #include "one_body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -2082,21 +2083,11 @@ void compute_matrix_block(
     double rsh_full = 0.0;
     double rsh_erf = 0.0;
     double rsh_omega = 0.0;
-    const bool native_supported =
-        (ev.braket() == BraKet::xs_xs) &&
-        ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-
-    if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            ev.compute_matrix_block(
-                bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end,
-                out, ws_impl.cpu_fallback_ws, cutoff);
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::compute_matrix_block: non-Coulomb two-centre "
-            "(BraKet::xs_xs) evaluators are not supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_compute2c_block_gpu(
+            ev, bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end,
+            out, /*out_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =
@@ -2338,24 +2329,18 @@ void compute3c_block(
     }
 
     const int deriv = ev.deriv_order();
+    if (deriv < 0 || deriv > 2) {
+        throw std::logic_error(
+            "libaoint::gpu::compute3c_block: requires deriv_order in {0, 1, 2}");
+    }
     double rsh_full = 0.0;
     double rsh_erf = 0.0;
     double rsh_omega = 0.0;
-    const bool native_supported =
-        (deriv >= 0 && deriv <= 2) &&
-        ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-
-    if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            ev.compute3c_block(
-                s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
-                out, ws_impl.cpu_fallback_ws, cutoff);
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::compute3c_block: only Coulomb-family 3-centre integrals "
-            "(deriv_order 0, 1, or 2) are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_compute3c_block_gpu(
+            ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
+            out, /*out_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =
@@ -2777,53 +2762,18 @@ void compute2c_block(
             "libaoint::gpu::compute2c_block: null output buffer");
     }
 
+    if (deriv < 0 || deriv > 2) {
+        throw std::logic_error(
+            "libaoint::gpu::compute2c_block: requires deriv_order in {0, 1, 2}");
+    }
     double rsh_full = 0.0;
     double rsh_erf = 0.0;
     double rsh_omega = 0.0;
-    const bool native_supported =
-        (deriv == 1 || deriv == 2) &&
-        ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
-
-    if (!native_supported) {
-        if (ws_impl.policy == FallbackPolicy::cpu_fallback) {
-            std::fill_n(out, total_elems, 0.0);
-            const auto& b_sh2bf = bra_basis.shell2bf();
-            const auto& k_sh2bf = ket_basis.shell2bf();
-            const std::size_t bf_bra_base =
-                b_sh2bf[static_cast<std::size_t>(bra_sh_begin)];
-            const std::size_t bf_ket_base =
-                k_sh2bf[static_cast<std::size_t>(ket_sh_begin)];
-            std::vector<double> tile(ev.max_buffer_size(), 0.0);
-            for (int i = bra_sh_begin; i < bra_sh_end; ++i) {
-                const auto si = static_cast<std::size_t>(i);
-                const std::size_t ni = bra_basis.shell_size(i);
-                const std::size_t off_i = b_sh2bf[si] - bf_bra_base;
-                for (int j = ket_sh_begin; j < ket_sh_end; ++j) {
-                    const auto sj = static_cast<std::size_t>(j);
-                    const std::size_t nj = ket_basis.shell_size(j);
-                    const std::size_t off_j = k_sh2bf[sj] - bf_ket_base;
-                    if (!ev.compute2c(i, j, tile.data(), ws_impl.cpu_fallback_ws, cutoff)) {
-                        continue;
-                    }
-                    const std::size_t blk_sz = ni * nj;
-                    for (std::size_t s = 0; s < nsets; ++s) {
-                        double* plane = out + s * mat_elems;
-                        const double* src = tile.data() + s * blk_sz;
-                        for (std::size_t a = 0; a < ni; ++a) {
-                            std::copy_n(
-                                src + a * nj,
-                                nj,
-                                plane + (off_i + a) * nbf_sub_ket + off_j);
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        throw unsupported_operation(
-            "libaoint::gpu::compute2c_block: only Coulomb-family 2-centre integrals "
-            "(deriv_order 0, 1, or 2) are supported natively on the GPU "
-            "(set FallbackPolicy::cpu_fallback to delegate other operators to CPU)");
+    if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
+        detail::general_compute2c_block_gpu(
+            ev, bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end,
+            out, /*out_is_device=*/false, ws, cutoff);
+        return;
     }
 
     const detail::GpuRshParams rsh =
@@ -3130,79 +3080,10 @@ void contract_2c_deriv_common(
         ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
 
     if (!native_supported) {
-        if (ws_impl.policy != FallbackPolicy::cpu_fallback) {
-            throw unsupported_operation(
-                std::string(caller) + ": only Coulomb-family 2-centre integrals are "
-                "supported natively on the GPU (set FallbackPolicy::cpu_fallback to delegate to CPU)");
-        }
-        if (zero_op) return;
-        const int nsh = aux_basis.nshells();
-        const auto& sh2bf = aux_basis.shell2bf();
-        std::vector<double> tile(ev.max_buffer_size(), 0.0);
-        for (int p = 0; p < nsh; ++p) {
-            const int ap = aux_basis.shell_atom(p);
-            const std::size_t sz_p = aux_basis.shell_size(p);
-            const std::size_t bf_p = sh2bf[static_cast<std::size_t>(p)];
-            for (int q = 0; q <= p; ++q) {
-                const int aq = aux_basis.shell_atom(q);
-                if (ap == aq) continue;
-                if (!ev.compute2c(p, q, tile.data(), ws_impl.cpu_fallback_ws, cutoff)) {
-                    continue;
-                }
-                const std::size_t sz_q = aux_basis.shell_size(q);
-                const std::size_t bf_q = sh2bf[static_cast<std::size_t>(q)];
-                const std::size_t blk_sz = sz_p * sz_q;
-                if (required_deriv == 1) {
-                    double dot[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-                    for (std::size_t a = 0; a < sz_p; ++a) {
-                        for (std::size_t b = 0; b < sz_q; ++b) {
-                            const std::size_t pa = bf_p + a;
-                            const std::size_t qb = bf_q + b;
-                            const double w = (p == q)
-                                ? D_aux[pa * naux + qb]
-                                : (D_aux[pa * naux + qb] + D_aux[qb * naux + pa]);
-                            const std::size_t elem = a * sz_q + b;
-                            for (int s = 0; s < 6; ++s) {
-                                dot[s] += w * tile[static_cast<std::size_t>(s) * blk_sz + elem];
-                            }
-                        }
-                    }
-                    for (int ax = 0; ax < 3; ++ax) {
-                        if (ap >= 0) out_buf[3 * ap + ax] += dot[ax];
-                        if (aq >= 0) out_buf[3 * aq + ax] += dot[3 + ax];
-                    }
-                } else {
-                    double dot[21]{};
-                    for (std::size_t a = 0; a < sz_p; ++a) {
-                        for (std::size_t b = 0; b < sz_q; ++b) {
-                            const std::size_t pa = bf_p + a;
-                            const std::size_t qb = bf_q + b;
-                            const double w = (p == q)
-                                ? D_aux[pa * naux + qb]
-                                : (D_aux[pa * naux + qb] + D_aux[qb * naux + pa]);
-                            const std::size_t elem = a * sz_q + b;
-                            for (int s = 0; s < 21; ++s) {
-                                dot[s] += w * tile[static_cast<std::size_t>(s) * blk_sz + elem];
-                            }
-                        }
-                    }
-                    const int atoms_pq[2] = {ap, aq};
-                    int s = 0;
-                    for (int c1 = 0; c1 < 6; ++c1) {
-                        const int a1 = atoms_pq[c1 / 3];
-                        const int ax1 = c1 % 3;
-                        for (int c2 = c1; c2 < 6; ++c2, ++s) {
-                            const int a2 = atoms_pq[c2 / 3];
-                            const int ax2 = c2 % 3;
-                            if (a1 < 0 || a2 < 0) continue;
-                            const std::size_t i1 = static_cast<std::size_t>(3 * a1 + ax1);
-                            const std::size_t i2 = static_cast<std::size_t>(3 * a2 + ax2);
-                            out_buf[i1 * ncoords + i2] += dot[s];
-                            if (c1 != c2) out_buf[i2 * ncoords + i1] += dot[s];
-                        }
-                    }
-                }
-            }
+        if (required_deriv == 1) {
+            detail::general_contract_2c_deriv1_gpu(ev, D_aux, out_buf, ws, cutoff, dnorms);
+        } else {
+            detail::general_contract_2c_deriv2_gpu(ev, D_aux, out_buf, ws, cutoff, dnorms);
         }
         return;
     }

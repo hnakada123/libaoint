@@ -20,16 +20,25 @@
 namespace libaoint::gpu::detail {
 
 inline constexpr double kGpuPi = 3.14159265358979323846;
+inline constexpr double kGpuSqrtPi = 1.772453850905516027298167483341145182798;
 inline constexpr double kGpuTwoPi52 = 34.98683665524973;  // 2 * pi^2.5
 
 inline constexpr int kGpuMaxL = 6;
 inline constexpr int kGpuGeneralMaxL = 8;
+inline constexpr int kGpuMaxHermiteOrder = 24;
+inline constexpr int kGpuMaxHermiteTerms = 2925;  // (24 + 1)*(24 + 2)*(24 + 3)/6
 inline constexpr int kGpuBoysMaxM = 15;
 inline constexpr int kGpuBoysOrder = 7;
 inline constexpr int kGpuBoysNGrid = 320;
 inline constexpr double kGpuBoysInvDelta = 8.0;
 inline constexpr double kGpuBoysTMax = 40.0;
 inline constexpr double kGpuBoysExactMidTMax = 72.0;
+
+inline constexpr double kGpuErfcxMaxX = 8.0;
+inline constexpr double kGpuErfcxInvStep = 16.0;
+inline constexpr int kGpuErfcxNGrid = 128;
+inline constexpr int kGpuErfcxGridOrder = 7;
+inline constexpr int kGpuErfcxAsympOrder = 8;
 
 inline constexpr int kGpuRysNMax = 13;
 inline constexpr int kGpuRysMSub = 154;
@@ -147,6 +156,11 @@ struct GpuMathTablesView {
     const ::libaoint::detail::GpuFusedTransformTables* fused_xform = nullptr;
     const ::libaoint::detail::GpuHermiteTables12* hermite12 = nullptr;
     const ::libaoint::detail::GpuSpheMultipoleCsr* sphe_multipole_csr = nullptr;
+    const ::libaoint::detail::GpuHermiteTables24* hermite24 = nullptr;
+    const double* erfcx_grid_cheb = nullptr;  // [128 * 8]
+    const double* erfcx_asymp_cheb = nullptr; // [9]
+    const double* gl28_x = nullptr;           // [28]
+    const double* gl28_w = nullptr;           // [28]
 };
 
 #if defined(__CUDACC__) || defined(__CUDA__) || defined(LIBAOINT_USE_CUDA_RUNTIME)
@@ -205,6 +219,658 @@ LIBAOINT_GPU_HOST_DEVICE inline void boys_func_exact_device(
         s = std::fma(t, s, gpu_ldg(c + 1));
         s = std::fma(t, s, gpu_ldg(c + 0));
         F[m] = s;
+    }
+}
+
+// General Boys function F_m(T) for arbitrary 0 <= max_m <= 24 (uses Chebyshev
+// table for max_m <= 15 and exact upward / downward recurrence for 16 <= max_m <= 24,
+// matching `libaoint::engine::boys_core_integrals`).
+LIBAOINT_GPU_HOST_DEVICE inline void boys_core_integrals_device(
+    double T,
+    int max_m,
+    double* __restrict__ F,
+    const double* __restrict__ boys_grid_cheb) noexcept
+{
+    if (max_m <= kGpuBoysMaxM) {
+        boys_func_exact_device(T, max_m, F, boys_grid_cheb);
+        return;
+    }
+    if (!(T >= 1.0e-15)) {
+        if (std::isnan(T)) {
+            for (int m = 0; m <= max_m; ++m) F[m] = T;
+            return;
+        }
+        for (int m = 0; m <= max_m; ++m) F[m] = 1.0 / static_cast<double>(2 * m + 1);
+        return;
+    }
+    if (T >= kGpuBoysExactMidTMax) {
+        F[0] = 0.5 * std::sqrt(kGpuPi / T);
+        const double inv2T = 0.5 / T;
+        for (int m = 0; m < max_m; ++m) {
+            F[m + 1] = F[m] * static_cast<double>(2 * m + 1) * inv2T;
+        }
+        return;
+    }
+    const double expT = std::exp(-T);
+    if (T > static_cast<double>(max_m) + 12.0) {
+        const double st = std::sqrt(T);
+#if defined(__CUDA_ARCH__)
+        const double erf_st = ::erf(st);
+#else
+        const double erf_st = std::erf(st);
+#endif
+        F[0] = 0.5 * kGpuSqrtPi * erf_st / st;
+        const double inv2T = 0.5 / T;
+        for (int m = 0; m < max_m; ++m) {
+            F[m + 1] = std::fma(static_cast<double>(2 * m + 1), F[m], -expT) * inv2T;
+        }
+        return;
+    }
+    double denom = static_cast<double>(2 * max_m + 1);
+    double term = 1.0 / denom;
+    double sum = term;
+    const double twoT = 2.0 * T;
+    for (int k = 0; k < 256; ++k) {
+        denom += 2.0;
+        term *= twoT / denom;
+        sum += term;
+        if (term < 1.0e-17 * sum) break;
+    }
+    F[max_m] = expT * sum;
+    for (int m = max_m; m > 0; --m) {
+        F[m - 1] = std::fma(twoT, F[m], expT) / static_cast<double>(2 * m - 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compensated exponential, Chebyshev `erfcx`, Yukawa / Slater 3-regime core
+// integrals, and unified 9-kind `eval_kernel_terms_core_device` (`nmax <= 24`)
+// ---------------------------------------------------------------------------
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_ldexp_d(double x, int e) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::ldexp(x, e);
+#else
+    return std::ldexp(x, e);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_frexp_d(double x, int* e) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::frexp(x, e);
+#else
+    return std::frexp(x, e);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_rint_d(double x) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::rint(x);
+#else
+    return std::rint(x);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_floor_d(double x) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::floor(x);
+#else
+    return std::floor(x);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_hypot_d(double x, double y) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::hypot(x, y);
+#else
+    return std::hypot(x, y);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double gpu_erfc_d(double x) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::erfc(x);
+#else
+    return std::erfc(x);
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double exp_compensated_device(
+    double x_hi,
+    double x_lo) noexcept
+{
+    if (!(x_hi > -745.2)) return std::isnan(x_hi) ? x_hi : 0.0;
+    if (x_hi >= 709.782712893384) return 1.0 / 0.0;
+    constexpr double kInvLn2 = 1.442695040888963407359924681001892137427;
+    constexpr double kLn2Hi = 0.69314718055966295651160180568695068359375;
+    constexpr double kLn2Lo = 2.8235290563031577122588448175013436025525e-13;
+    const double n_d = gpu_rint_d(x_hi * kInvLn2);
+    const double r = ((x_hi - n_d * kLn2Hi) + x_lo) - n_d * kLn2Lo;
+    return gpu_ldexp_d(std::exp(r), static_cast<int>(n_d));
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double fast_erfcx_device(
+    double x,
+    const double* __restrict__ erfcx_grid_cheb,
+    const double* __restrict__ erfcx_asymp_cheb) noexcept
+{
+    if (x >= 0.0 && x < kGpuErfcxMaxX) {
+        const double scaled = x * kGpuErfcxInvStep;
+        int ig = static_cast<int>(scaled);
+        if (ig >= kGpuErfcxNGrid) ig = kGpuErfcxNGrid - 1;
+        const double u = scaled - static_cast<double>(ig);
+        const double* c = erfcx_grid_cheb + ig * (kGpuErfcxGridOrder + 1);
+        double s = gpu_ldg(c + 7);
+        s = std::fma(s, u, gpu_ldg(c + 6));
+        s = std::fma(s, u, gpu_ldg(c + 5));
+        s = std::fma(s, u, gpu_ldg(c + 4));
+        s = std::fma(s, u, gpu_ldg(c + 3));
+        s = std::fma(s, u, gpu_ldg(c + 2));
+        s = std::fma(s, u, gpu_ldg(c + 1));
+        s = std::fma(s, u, gpu_ldg(c + 0));
+        return s;
+    }
+    if (!(x >= 0.0)) {
+        return std::isnan(x) ? x : (std::exp(x * x) * gpu_erfc_d(x));
+    }
+    if (x > 1.0e150) return 0.0;
+    const double inv_x = 1.0 / x;
+    const double t = kGpuErfcxMaxX * inv_x;
+    const double z = t * t;
+    const double* c = erfcx_asymp_cheb;
+    double s = gpu_ldg(c + 8);
+    s = std::fma(s, z, gpu_ldg(c + 7));
+    s = std::fma(s, z, gpu_ldg(c + 6));
+    s = std::fma(s, z, gpu_ldg(c + 5));
+    s = std::fma(s, z, gpu_ldg(c + 4));
+    s = std::fma(s, z, gpu_ldg(c + 3));
+    s = std::fma(s, z, gpu_ldg(c + 2));
+    s = std::fma(s, z, gpu_ldg(c + 1));
+    s = std::fma(s, z, gpu_ldg(c + 0));
+    return s * inv_x;
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline double pow_uint_device(double base, int exp) noexcept
+{
+    double res = 1.0;
+    int e = exp;
+    double b = base;
+    while (e > 0) {
+        if ((e & 1) != 0) res *= b;
+        b *= b;
+        e >>= 1;
+    }
+    return res;
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void solve_yukawa_bvp_device(
+    double T,
+    double U,
+    double expT,
+    int k0,
+    double twoU_lower,
+    int kmax,
+    double* __restrict__ G) noexcept
+{
+    if (k0 > kmax) return;
+    if (T == 0.0) {
+        double prev_2U = twoU_lower;
+        for (int k = k0; k <= kmax; ++k) {
+            const double gk = (1.0 - prev_2U) / static_cast<double>(2 * k + 1);
+            G[k + 1] = gk;
+            prev_2U = 2.0 * U * gk;
+        }
+        return;
+    }
+    if (expT == 0.0 && twoU_lower == 0.0) {
+        for (int k = k0; k <= kmax; ++k) G[k + 1] = 0.0;
+        return;
+    }
+
+    int N = kmax;
+    if (T <= 30.0 && kmax <= 24) {
+        const int t_int = static_cast<int>(T) + 1;
+        const int k_start = (kmax > t_int) ? kmax : t_int;
+        N = k_start + 22 + static_cast<int>(9.0 * std::sqrt(T));
+    } else {
+        double damping = 1.0;
+        const double inv2T = 0.5 / T;
+        const double ratio = std::sqrt(U / T);
+        while (damping < 1.0e18 && N < kmax + 8192) {
+            ++N;
+            const double c = static_cast<double>(2 * N + 1) * inv2T;
+            const double half_c_r = 0.5 * c + ratio;
+            const double r = (c > half_c_r) ? c : half_c_r;
+            if (r > 1.0) damping *= r;
+        }
+    }
+
+    const int target_exp = (T > 650.0) ? 512 : 0;
+    const double fourTU = 4.0 * T * U;
+    const double twoT = 2.0 * T;
+    const double twoU = 2.0 * U;
+    double Dk2 = 0.0;
+    double Dk1 = gpu_ldexp_d(1.0, target_exp);
+    double Bk1 = 0.0;
+
+    for (int k = N; k > kmax; --k) {
+        const double Dk = std::fma(static_cast<double>(2 * k + 1), Dk1, fourTU * Dk2);
+        const double Bk = std::fma(expT, Dk1, twoT * Bk1);
+        Dk2 = Dk1;
+        Dk1 = Dk;
+        Bk1 = Bk;
+        if (Dk1 > 1.0e230) {
+            Dk2 = gpu_ldexp_d(Dk2, -256);
+            Dk1 = gpu_ldexp_d(Dk1, -256);
+            Bk1 = gpu_ldexp_d(Bk1, -256);
+        }
+    }
+
+    int cur_exp = 0;
+    (void)gpu_frexp_d(Dk1, &cur_exp);
+    const int shift_exp = target_exp - cur_exp;
+    if (shift_exp != 0) {
+        Dk2 = gpu_ldexp_d(Dk2, shift_exp);
+        Dk1 = gpu_ldexp_d(Dk1, shift_exp);
+        Bk1 = gpu_ldexp_d(Bk1, shift_exp);
+    }
+
+    double D_keep[kGpuMaxHermiteOrder + 3];
+    double B_keep[kGpuMaxHermiteOrder + 3];
+    D_keep[kmax - k0 + 1] = Dk1;
+    for (int k = kmax; k >= k0; --k) {
+        const double Dk = std::fma(static_cast<double>(2 * k + 1), Dk1, fourTU * Dk2);
+        const double Bk = std::fma(expT, Dk1, twoT * Bk1);
+        D_keep[k - k0] = Dk;
+        B_keep[k - k0] = Bk;
+        Dk2 = Dk1;
+        Dk1 = Dk;
+        Bk1 = Bk;
+    }
+
+    double gk = std::fma(-D_keep[1], twoU_lower, B_keep[0]) / D_keep[0];
+    G[k0 + 1] = gk;
+    for (int k = k0 + 1; k <= kmax; ++k) {
+        const int idx = k - k0;
+        gk = std::fma(-twoU * D_keep[idx + 1], gk, B_keep[idx]) / D_keep[idx];
+        G[k + 1] = gk;
+    }
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void yukawa_quadrature_device(
+    double T,
+    double U,
+    double expT,
+    int K,
+    const GpuMathTablesView& tables,
+    double& GK,
+    double& GK1) noexcept
+{
+    constexpr double cutoff = 46.0;
+    const double Bq = (U - T + static_cast<double>(K)) - cutoff;
+    const double disc = gpu_hypot_d(Bq, 2.0 * std::sqrt(U) * std::sqrt(cutoff));
+    const double wmax = (Bq >= 0.0) ? (2.0 * cutoff / (Bq + disc))
+                                    : ((-Bq + disc) / (2.0 * U));
+    const double sq1w = std::sqrt(1.0 + wmax);
+    const double raw_smax = wmax / (sq1w * (1.0 + sq1w));
+    const double smax = (raw_smax < 0.999999999) ? raw_smax : 0.999999999;
+
+    double acc0 = 0.0;
+    double acc1 = 0.0;
+    for (int i = 0; i < 28; ++i) {
+        const double s = smax * gpu_ldg(tables.gl28_x + i);
+        const double wv = gpu_ldg(tables.gl28_w + i);
+        const double s2 = s * (2.0 - s);
+        const double t2 = 1.0 - s2;
+        const double q = (U * s2) / t2 - T * s2;
+        const double ex = std::exp(-q);
+        const double tk = pow_uint_device(t2, K);
+        const double f = wv * (tk * ex);
+        acc0 += f;
+        acc1 = std::fma(f, t2, acc1);
+    }
+    const double scale = expT * smax;
+    GK = scale * acc0;
+    GK1 = scale * acc1;
+}
+
+// Evaluates `G[m + 1] = G_m(T, U)` for `m = -1 .. mmax` (`-1 <= mmax <= 24`,
+// `T >= 0, U > 0`), matching `libaoint::engine::yukawa_core_integrals`.
+LIBAOINT_GPU_HOST_DEVICE inline void yukawa_core_integrals_device(
+    double T,
+    double U,
+    int mmax,
+    const GpuMathTablesView& tables,
+    double* __restrict__ G) noexcept
+{
+    if (!std::isfinite(T) || !std::isfinite(U) || !(T >= 0.0) || !(U > 0.0)) {
+        for (int m = 0; m <= mmax + 1; ++m) G[m] = 0.0;
+        return;
+    }
+    const double a = std::sqrt(T);
+    const double b = std::sqrt(U);
+    const double expT = std::exp(-T);
+
+    double E1 = 0.0;
+    if (b >= a) {
+        E1 = expT * fast_erfcx_device(b - a, tables.erfcx_grid_cheb, tables.erfcx_asymp_cheb);
+    } else {
+        const double p_hi = (-2.0 * a) * b;
+        const double p_lo = std::fma(-2.0 * a, b, -p_hi);
+        const double s_hi = U + p_hi;
+        const double v_ts = s_hi - U;
+        const double s_lo = (U - (s_hi - v_ts)) + (p_hi - v_ts);
+        const double corr = (b / a) * std::fma(-a, a, T) +
+                            (b > 0.0 ? (a / b) * std::fma(-b, b, U) : 0.0);
+        E1 = std::fma(
+            2.0,
+            exp_compensated_device(s_hi, (s_lo + p_lo) - corr),
+            -expT * fast_erfcx_device(a - b, tables.erfcx_grid_cheb, tables.erfcx_asymp_cheb));
+    }
+    const double E2 =
+        expT * fast_erfcx_device(a + b, tables.erfcx_grid_cheb, tables.erfcx_asymp_cheb);
+    const double E_sum = E1 + E2;
+    G[0] = (0.25 * kGpuSqrtPi / b) * E_sum;
+    const double twoU_Gm1 = 0.5 * kGpuSqrtPi * b * E_sum;
+    if (mmax < 0) return;
+
+    if (T - U >= static_cast<double>(mmax) + 12.0) {
+        G[1] = (0.25 * kGpuSqrtPi / a) * (E1 - E2);
+        const double inv2T = 0.5 / T;
+        if (mmax >= 1) G[2] = (G[1] + twoU_Gm1 - expT) * inv2T;
+        for (int k = 1; k < mmax; ++k) {
+            G[k + 2] =
+                (static_cast<double>(2 * k + 1) * G[k + 1] + 2.0 * U * G[k] - expT) * inv2T;
+        }
+        return;
+    }
+
+    if (U - T <= 2.8) {
+        solve_yukawa_bvp_device(T, U, expT, 0, twoU_Gm1, mmax, G);
+        return;
+    }
+
+    const double k_est = gpu_floor_d(U - T - 0.5);
+    const int K = (k_est >= static_cast<double>(mmax))
+                      ? mmax
+                      : ((k_est <= 0.0) ? 0 : static_cast<int>(k_est));
+    double GK = 0.0;
+    double GK1 = 0.0;
+    yukawa_quadrature_device(T, U, expT, K, tables, GK, GK1);
+    G[K + 1] = GK;
+    double upper = GK1;
+    const double inv2U = 0.5 / U;
+    for (int k = K; k >= 1; --k) {
+        const double below =
+            (expT - static_cast<double>(2 * k + 1) * G[k + 1] + 2.0 * T * upper) * inv2U;
+        upper = G[k + 1];
+        G[k] = below;
+    }
+    if (K + 1 <= mmax) {
+        G[K + 2] = GK1;
+        solve_yukawa_bvp_device(T, U, expT, K + 2, 2.0 * U * GK1, mmax, G);
+    }
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void normalize_gpu_kernel_term_device(
+    ::libaoint::detail::GpuKernelKind& kind,
+    double& coef,
+    double& param) noexcept
+{
+    using ::libaoint::detail::GpuKernelKind;
+    if (kind == GpuKernelKind::erf_coulomb) {
+        if (param < 0.0) {
+            param = -param;
+            coef = -coef;
+        }
+        if (!std::isnan(param) && !std::isfinite(param * param)) {
+            kind = GpuKernelKind::coulomb;
+            param = 0.0;
+        }
+    } else if (kind == GpuKernelKind::yukawa && 0.25 * param * param == 0.0) {
+        kind = GpuKernelKind::coulomb;
+        param = 0.0;
+    } else if (kind == GpuKernelKind::slater && 0.25 * param * param == 0.0) {
+        kind = GpuKernelKind::gaussian;
+        param = 0.0;
+    }
+}
+
+// Unified device evaluator for all 9 `GpuKernelKind`s (`0 <= nmax <= 24`),
+// scaling the resulting `G_out[0 .. nmax]` by `scale * (-2 * rho)^n` when
+// `apply_hermite_rho_powers == true` (directly ready for `eval_tetrahedral_hermite_r*`).
+LIBAOINT_GPU_HOST_DEVICE inline void eval_kernel_terms_core_device(
+    const ::libaoint::detail::GpuKernelTerm* __restrict__ terms,
+    int nterms,
+    double rho,
+    double T,
+    int nmax,
+    double scale,
+    bool apply_hermite_rho_powers,
+    const GpuMathTablesView& tables,
+    double* __restrict__ G_out) noexcept
+{
+    using ::libaoint::detail::GpuKernelKind;
+
+    for (int n = 0; n <= nmax; ++n) G_out[n] = 0.0;
+    if (nterms <= 0 || scale == 0.0) return;
+
+    double F_buf[kGpuMaxHermiteOrder + 3];
+    double Y_buf[kGpuMaxHermiteOrder + 3];
+    const double inv_rho = 1.0 / rho;
+
+    for (int it = 0; it < nterms; ++it) {
+        double c = terms[it].coef;
+        if (c == 0.0) continue;
+        GpuKernelKind kind = terms[it].kind;
+        double param = terms[it].param;
+        normalize_gpu_kernel_term_device(kind, c, param);
+
+        switch (kind) {
+        case GpuKernelKind::coulomb: {
+            boys_core_integrals_device(T, nmax, F_buf, tables.boys_grid_cheb);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = std::fma(c, F_buf[n], G_out[n]);
+            }
+            break;
+        }
+        case GpuKernelKind::erf_coulomb: {
+            const double w2 = param * param;
+            if (!(w2 > 0.0)) break;
+            const double theta2 = w2 / (w2 + rho);
+            boys_core_integrals_device(theta2 * T, nmax, F_buf, tables.boys_grid_cheb);
+            double power = c * std::sqrt(theta2);
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = std::fma(power, F_buf[n], G_out[n]);
+                power *= theta2;
+            }
+            break;
+        }
+        case GpuKernelKind::gaussian: {
+            if (param == 0.0) {
+                G_out[0] += (c * 0.5 * kGpuSqrtPi) * std::sqrt(inv_rho);
+                break;
+            }
+            const double sum = rho + param;
+            const double inv_sum = 1.0 / sum;
+            const double x = param * inv_sum;
+            double value = ((c * 0.5 * kGpuSqrtPi) * rho) *
+                           (inv_sum * std::sqrt(inv_sum)) * std::exp(-(T * x));
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] += value;
+                value *= x;
+            }
+            break;
+        }
+        case GpuKernelKind::gaussian_coulomb: {
+            if (param == 0.0) {
+                boys_core_integrals_device(T, nmax, F_buf, tables.boys_grid_cheb);
+                for (int n = 0; n <= nmax; ++n) {
+                    G_out[n] = std::fma(c, F_buf[n], G_out[n]);
+                }
+                break;
+            }
+            const double sum = rho + param;
+            const double inv_sum = 1.0 / sum;
+            const double x = param * inv_sum;
+            const double y = rho * inv_sum;
+            boys_core_integrals_device(T * y, nmax, F_buf, tables.boys_grid_cheb);
+            double power = 1.0;
+            for (int k = 0; k <= nmax; ++k) {
+                Y_buf[k] = power * F_buf[k];
+                power *= y;
+            }
+            const double pref = c * y * std::exp(-(T * x));
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = std::fma(pref, Y_buf[0], G_out[n]);
+                for (int k = 0; k < nmax - n; ++k) {
+                    Y_buf[k] = std::fma(x, Y_buf[k], Y_buf[k + 1]);
+                }
+            }
+            break;
+        }
+        case GpuKernelKind::r2_gaussian: {
+            if (param == 0.0) {
+                const double pref = (c * 0.5 * kGpuSqrtPi) * inv_rho * std::sqrt(inv_rho);
+                G_out[0] = std::fma(pref, T + 1.5, G_out[0]);
+                if (nmax >= 1) G_out[1] -= pref;
+                break;
+            }
+            const double sum = rho + param;
+            const double inv_sum = 1.0 / sum;
+            const double inv_sum2 = inv_sum * inv_sum;
+            const double x = param * inv_sum;
+            const double y = rho * inv_sum;
+            const double pref = ((c * 0.5 * kGpuSqrtPi) * rho) *
+                                (inv_sum2 * std::sqrt(inv_sum)) * std::exp(-(T * x));
+            const double linear = std::fma(y, T, 1.5);
+            double xn = 1.0;
+            double xm = 0.0;
+            for (int n = 0; n <= nmax; ++n) {
+                G_out[n] = std::fma(pref, std::fma(xn, linear, -(xm * y)), G_out[n]);
+                xm = static_cast<double>(n + 1) * xn;
+                xn *= x;
+            }
+            break;
+        }
+        case GpuKernelKind::delta: {
+            if (T <= 750.0) {
+                const double value = (c / (2.0 * kGpuPi)) * rho * std::exp(-T);
+                for (int n = 0; n <= nmax; ++n) G_out[n] += value;
+            }
+            break;
+        }
+        case GpuKernelKind::r12: {
+            boys_core_integrals_device(T, nmax, F_buf, tables.boys_grid_cheb);
+            const double sc = (c * 0.5) * inv_rho;
+            const double exp_mT = std::exp(-T);
+            G_out[0] = std::fma(sc, std::fma(T + T + 1.0, F_buf[0], exp_mT), G_out[0]);
+            for (int n = 1; n <= nmax; ++n) {
+                G_out[n] = std::fma(sc, F_buf[n] - F_buf[n - 1], G_out[n]);
+            }
+            break;
+        }
+        case GpuKernelKind::yukawa: {
+            const double U = (0.25 * param * param) * inv_rho;
+            if (std::isinf(U)) break;
+            if (U == 0.0) {
+                boys_core_integrals_device(T, nmax, F_buf, tables.boys_grid_cheb);
+                for (int n = 0; n <= nmax; ++n) {
+                    G_out[n] = std::fma(c, F_buf[n], G_out[n]);
+                }
+            } else {
+                yukawa_core_integrals_device(T, U, nmax, tables, Y_buf);
+                for (int n = 0; n <= nmax; ++n) {
+                    G_out[n] = std::fma(c, Y_buf[n + 1], G_out[n]);
+                }
+            }
+            break;
+        }
+        case GpuKernelKind::slater: {
+            const double U = (0.25 * param * param) * inv_rho;
+            if (std::isinf(U)) break;
+            if (U == 0.0) {
+                G_out[0] += c * 0.5 * kGpuSqrtPi * std::sqrt(inv_rho);
+            } else {
+                yukawa_core_integrals_device(T, U, nmax, tables, Y_buf);
+                const double sc = (0.5 * c * param) * inv_rho;
+                for (int n = 0; n <= nmax; ++n) {
+                    G_out[n] = std::fma(sc, Y_buf[n] - Y_buf[n + 1], G_out[n]);
+                }
+            }
+            break;
+        }
+        }
+    }
+
+    if (apply_hermite_rho_powers) {
+        double fac = scale;
+        const double neg2rho = -2.0 * rho;
+        for (int n = 0; n <= nmax; ++n) {
+            G_out[n] *= fac;
+            fac *= neg2rho;
+        }
+    } else if (scale != 1.0) {
+        for (int n = 0; n <= nmax; ++n) G_out[n] *= scale;
+    }
+}
+
+// In-place single-buffer tetrahedral Hermite recurrence (`0 <= L <= 24`)
+// exploiting `H.lower1[h] < h` and `H.lower2[h] < h` by sweeping `h` downward.
+LIBAOINT_GPU_HOST_DEVICE inline void eval_tetrahedral_hermite_r_inplace_serial_device(
+    int L,
+    const ::libaoint::detail::GpuHermiteTables24& H,
+    const double* __restrict__ G,
+    const double PQ[3],
+    double* __restrict__ R) noexcept
+{
+    const double px = PQ[0], py = PQ[1], pz = PQ[2];
+    if (L <= 0) {
+        R[0] = G[0];
+        return;
+    }
+    if (L == 1) {
+        const double g1 = G[1];
+        R[0] = G[0];
+        R[1] = px * g1;
+        R[2] = py * g1;
+        R[3] = pz * g1;
+        return;
+    }
+    if (L == 2) {
+        const double g1 = G[1], g2 = G[2];
+        const double pxg2 = px * g2, pyg2 = py * g2, pzg2 = pz * g2;
+        R[0] = G[0];
+        R[1] = px * g1;
+        R[2] = py * g1;
+        R[3] = pz * g1;
+        R[4] = std::fma(px, pxg2, g1);
+        R[5] = px * pyg2;
+        R[6] = px * pzg2;
+        R[7] = std::fma(py, pyg2, g1);
+        R[8] = py * pzg2;
+        R[9] = std::fma(pz, pzg2, g1);
+        return;
+    }
+
+    R[0] = G[L];
+    for (int m = L - 1; m >= 0; --m) {
+        const int n = gpu_num_hermite(L - m);
+        for (int h = n - 1; h >= 1; --h) {
+            const int ax = static_cast<int>(H.axis[h]);
+            const double cf = H.coef[h];
+            if (cf != 0.0) {
+                R[h] = std::fma(PQ[ax], R[H.lower1[h]], cf * R[H.lower2[h]]);
+            } else {
+                R[h] = PQ[ax] * R[H.lower1[h]];
+            }
+        }
+        R[0] = G[m];
     }
 }
 

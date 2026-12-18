@@ -26,6 +26,10 @@
 namespace libaoint::gpu::detail {
 
 struct DeviceBasisCache {
+    int device_id = 0;
+    int multi_processor_count = 1;
+    const GpuMathTablesView* tables = nullptr;
+
     BasisContext cached_basis;
     double cached_precision = -1.0;
     CartesianShellNormalization cached_cart_norm = CartesianShellNormalization::standard;
@@ -37,6 +41,8 @@ struct DeviceBasisCache {
     double cached_rsh_full = 0.0;
     double cached_rsh_erf = 0.0;
     double cached_rsh_omega = 0.0;
+    bool cached_is_general_kernel = false;
+    std::vector<::libaoint::detail::GpuKernelTerm> cached_kernel_terms;
 
     int nshells = 0;
     std::size_t nbf = 0;
@@ -54,10 +60,11 @@ struct DeviceBasisCache {
     DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
     DeviceBuffer<GpuShellPairEntry> d_shell_pairs;
 
-    explicit DeviceBasisCache(int device_id) noexcept
-        : d_shells(device_id),
-          d_prim_pairs(device_id),
-          d_shell_pairs(device_id)
+    explicit DeviceBasisCache(int dev_id) noexcept
+        : device_id(dev_id),
+          d_shells(dev_id),
+          d_prim_pairs(dev_id),
+          d_shell_pairs(dev_id)
     {
     }
 
@@ -69,6 +76,8 @@ struct DeviceBasisCache {
         cached_has_deriv1_schwarz = false;
         cached_has_deriv2_schwarz = false;
         cached_ext_sb = nullptr;
+        cached_is_general_kernel = false;
+        cached_kernel_terms.clear();
         nshells = 0;
         nbf = 0;
         max_l = -1;
@@ -95,7 +104,8 @@ struct DeviceBasisCache {
         double rsh_erf,
         double rsh_omega,
         cudaStream_t stream,
-        int required_schwarz_deriv_order = 0);
+        int required_schwarz_deriv_order = 0,
+        const Evaluator* general_ev = nullptr);
 };
 
 struct DeviceAuxBasisCache {
@@ -179,9 +189,11 @@ struct DeviceChargeCache {
     std::vector<GaussianCharge> cached_raw;
     std::size_t active_ncharges = 0;
     DeviceBuffer<GpuCharge1e> d_charges;
+    DeviceBuffer<GpuCharge1e> d_all_charges;
 
     explicit DeviceChargeCache(int device_id) noexcept
-        : d_charges(device_id)
+        : d_charges(device_id),
+          d_all_charges(device_id)
     {
     }
 
@@ -190,6 +202,7 @@ struct DeviceChargeCache {
         cached_raw.clear();
         active_ncharges = 0;
         d_charges.release();
+        d_all_charges.release();
     }
 
     void prepare(
@@ -202,6 +215,17 @@ struct GpuInternalAccess {
     static Workspace::Impl& impl(Workspace& ws) { return ws.impl(); }
     static const Workspace::Impl& impl(const Workspace& ws) { return ws.impl(); }
 };
+
+void compute_auto_d0_pair_schwarz_norms_gpu(
+    int device_id,
+    int sm_count,
+    cudaStream_t stream,
+    const GpuMathTablesView* tables_opt,
+    const BasisContext& basis,
+    const std::vector<GpuShellData>& h_shells,
+    const ::libaoint::detail::GpuKernelTerm* terms,
+    std::size_t nterms,
+    std::vector<double>& out_tri_norms);
 
 }  // namespace libaoint::gpu::detail
 
@@ -258,6 +282,7 @@ struct Workspace::Impl {
     detail::DeviceBuffer<detail::Overlap3cTask> d_overlap_3c_tasks;
     detail::DeviceBuffer<detail::Overlap3cContractTask> d_overlap_3c_contract_tasks;
     detail::DeviceBuffer<int> d_charge_atoms;
+    detail::DeviceBuffer<::libaoint::detail::GpuKernelTerm> d_kernel_terms;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`
     ::libaoint::Workspace cpu_fallback_ws;
