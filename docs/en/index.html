@@ -43,6 +43,7 @@
           <li><a href="build.html">Build</a></li>
           <li><a href="#guides">Embedding guides</a></li>
           <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="gpu.html">GPU</a></li>
           <li><a href="api.html">API reference</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
           <li><a class="nav-share" href="https://x.com/intent/post?text=libaoint%20is%20an%20integral%20library%20for%20Gaussian-type%20orbitals.%20It%20computes%20one-%20and%20two-electron%20integrals%2C%20such%20as%20overlap%20and%20electron%20repulsion%2C%20and%20their%20first%20and%20second%20derivatives.%20No%20external%20dependencies%3B%20use%20it%20from%20C%2B%2B%20or%20C.%0Ahttps%3A%2F%2Fhnakada123.github.io%2Flibaoint%2Fen%2Findex.html" target="_blank" rel="noopener noreferrer" aria-label="Post on X (opens in a new tab)" title="Post on X"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a></li>
@@ -233,7 +234,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">Documentation</h2>
       <p class="section-intro">If you are new to libaoint, start with 01. Follow the platform walkthrough for <a href="build-linux.html">Linux</a>, <a href="build-macos.html">macOS</a>, or <a href="build-msvc.html">Windows (MSVC)</a> to build, install, and verify the library, and see <a href="build.html">Building libaoint and linking it to your program</a> for shared integration options (CMake options, FetchContent, multi-language linking). To embed libaoint in an SCF program or similar, read embedding guides 02 through 05 in order.
-        The embedding guides describe steps common to all integrals. <a href="parallelization.html">Parallelization and multithreading</a> covers the design and implementation patterns for multithreading and SIMD, and the <a href="api.html">API reference</a> gives the specifications of all classes, functions, and the C ABI. You can reach the guides for each integral from the <a href="integral-guides.html">Guides by integral</a> list or from the “Guides” links in the <a href="#integrals">Supported integrals</a> tables. <a href="theory.html">Theory and implementation notes</a> covers the theory and implementation of the computational methods.</p>
+        The embedding guides describe steps common to all integrals. <a href="parallelization.html">Parallelization and multithreading</a> covers the design and implementation patterns for multithreading and SIMD, <a href="gpu.html">GPU (CUDA) backend</a> explains how to use the optional CUDA backend, and the <a href="api.html">API reference</a> gives the specifications of all classes, functions, and the C ABI. You can reach the guides for each integral from the <a href="integral-guides.html">Guides by integral</a> list or from the “Guides” links in the <a href="#integrals">Supported integrals</a> tables. <a href="theory.html">Theory and implementation notes</a> covers the theory and implementation of the computational methods.</p>
 
       <h3 class="guide-group">Getting started and build</h3>
       <ul class="card-grid guide-cards guide-cards-pair">
@@ -317,8 +318,8 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
         </li>
       </ul>
 
-      <h3 class="guide-group">Parallelization and API reference</h3>
-      <ul class="card-grid guide-cards guide-cards-pair">
+      <h3 class="guide-group">Parallelization, GPU, and API reference</h3>
+      <ul class="card-grid guide-cards guide-cards-trio">
         <li>
           <a class="link-card" href="parallelization.html">
             <span class="link-card-label">Note · Multithreading / SIMD</span>
@@ -328,10 +329,18 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
           </a>
         </li>
         <li>
+          <a class="link-card" href="gpu.html">
+            <span class="link-card-label">Note · CUDA / multiple GPUs</span>
+            <span class="link-card-title">GPU (CUDA) backend</span>
+            <span class="link-card-desc">Building and linking the optional libaoint_gpu, working with gpu::Workspace, matrix and block evaluation, direct contraction for Fock matrices, gradients, Hessians, and density fitting, the API that reads and writes device arrays directly, splitting work across several GPUs, and the C ABI.</span>
+            <span class="link-card-more">Read →</span>
+          </a>
+        </li>
+        <li>
           <a class="link-card" href="api.html">
-            <span class="link-card-label">Reference · C++ / C ABI / libint2 compatibility</span>
+            <span class="link-card-label">Reference · C++ / C ABI / libint2 compatibility / GPU</span>
             <span class="link-card-title">API reference</span>
-            <span class="link-card-desc">List of public headers and, with search, the complete specifications of BasisContext, Evaluator, Workspace, SchwarzBounds, and the quartet screeners; Shell, BasisSet, and Engine; the extended one-electron engines; the C99-compatible C ABI; and the libint2 compatibility shim.</span>
+            <span class="link-card-desc">List of public headers and, with search, the complete specifications of BasisContext, Evaluator, Workspace, SchwarzBounds, and the quartet screeners; Shell, BasisSet, and Engine; the extended one-electron engines; the C99-compatible C ABI; the libint2 compatibility shim; and the GPU backend.</span>
             <span class="link-card-more">View the reference →</span>
           </a>
         </li>

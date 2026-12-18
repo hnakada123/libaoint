@@ -1,0 +1,1373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPU (CUDA) backend | libaoint</title>
+  <meta name="description" content="Guide to libaoint_gpu (libaoint::gpu), the optional CUDA GPU backend of libaoint. Covers building and linking, gpu::Workspace, matrix and block evaluation, direct contraction for Fock matrices, gradients, Hessians, and density fitting, the API that reads and writes device arrays directly, splitting work across several GPUs, and the C99-compatible C ABI.">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="../gpu.html">
+  <link rel="alternate" hreflang="en" href="gpu.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="Site">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">Supported integrals</a></li>
+          <li><a href="overlap.html">Getting started</a></li>
+          <li><a href="build.html">Build</a></li>
+          <li><a href="index.html#guides">Embedding guides</a></li>
+          <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="gpu.html" aria-current="page">GPU</a></li>
+          <li><a href="api.html">API reference</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="../gpu.html" lang="ja" hreflang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><a href="index.html">Home</a></li>
+            <li aria-current="page">GPU (CUDA) backend</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">ARCHITECTURE &amp; GUIDE · GPU BACKEND</p>
+        <h1>GPU (CUDA) backend</h1>
+        <p class="lead">libaoint can evaluate and contract integrals on NVIDIA GPUs through <code>libaoint_gpu</code> (namespace <code>libaoint::gpu</code>), an optional CUDA backend. You pass the <code>BasisContext</code> and <code>Evaluator</code> objects you already build for the CPU functions, and replace only the workspace with a <code>gpu::Workspace</code>. This page covers building and linking, how to handle <code>gpu::Workspace</code>, matrix and block evaluation, direct contraction for Fock matrices and gradients, the API that reads and writes device arrays directly, splitting work across several GPUs, and the C ABI.</p>
+      </div>
+      <aside class="def-card" aria-label="Summary of the GPU backend">
+        <p class="eyebrow">GPU BACKEND</p>
+        <span class="math"><code>namespace libaoint::gpu</code> · <code>libaoint_gpu_*</code></span>
+        <p><strong>Enable with</strong>: <code>-DLIBAOINT_ENABLE_CUDA=ON</code> (default <code>OFF</code>)<br>
+          <strong>Depends on</strong>: <code>libaoint</code> and the CUDA runtime (<code>cudart</code>) only<br>
+          <strong>Coverage</strong>: 11 one-electron + 11 two-electron operators, derivative orders 0 to 2<br>
+          <strong>Public headers</strong>: C++17 / C99 (no <code>&lt;cuda_runtime.h&gt;</code>)</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="On this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#overview"><span class="toc-num">01</span>Overview and CPU mapping</a></li>
+        <li><a href="#build"><span class="toc-num">02</span>Build and link</a></li>
+        <li><a href="#workspace"><span class="toc-num">03</span>gpu::Workspace</a></li>
+        <li><a href="#evaluation"><span class="toc-num">04</span>Matrices and blocks</a></li>
+        <li><a href="#contraction"><span class="toc-num">05</span>Direct contraction</a></li>
+        <li><a href="#device-api"><span class="toc-num">06</span>Device-array API</a></li>
+        <li><a href="#multi-gpu"><span class="toc-num">07</span>Several GPUs and partitions</a></li>
+        <li><a href="#c-api"><span class="toc-num">08</span>C ABI</a></li>
+        <li><a href="#limits"><span class="toc-num">09</span>Limits, verification, sources</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 Overview and CPU mapping                                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="overview" aria-labelledby="overview-title">
+      <h2 class="section-title" id="overview-title"><span class="sec-num">01</span>Overview and mapping to the CPU API</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">22 operators</span><span class="acc-stat-label">All 11 one-electron and 11 two-electron operators have CUDA kernels, for derivative orders 0 to 2</span></li>
+        <li><span class="acc-stat-value">Separate library</span><span class="acc-stat-label"><code>libaoint_gpu</code> is an optional add-on. The CPU library <code>libaoint</code> stays independent of CUDA</span></li>
+        <li><span class="acc-stat-value">cudart only</span><span class="acc-stat-label">The only external dependency is the CUDA runtime. cuBLAS and cuSOLVER are not used</span></li>
+        <li><span class="acc-stat-value">Same arguments</span><span class="acc-stat-label">The <code>Evaluator</code> and the output layouts are those of the CPU API. Only the workspace becomes a <code>gpu::Workspace</code></span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 The CPU objects are used as they are</h3>
+        <p>The GPU functions are free functions in the <code>libaoint::gpu</code> namespace. They take the <code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">GridPotentialEngine</code>, and <code class="libaoint-api">ThreeCenterOverlapEngine</code> objects that you create for the CPU functions. Operators, parameters, derivative orders, and bra-kets are specified in the same way, and the output arrays have the same shapes and ordering. Two things differ from the CPU API.</p>
+        <ul>
+          <li>The workspace is a <code class="libaoint-api">gpu::Workspace</code> instead of a <code class="libaoint-api">Workspace</code> (<a href="#workspace">Section 03</a>).</li>
+          <li>Instead of one shell tuple per call, a call computes a range of shells (a block) or the whole basis, so that each call hands the GPU a large amount of work.</li>
+        </ul>
+        <p>There are two families of functions: those that take and return host arrays, and those that read and write arrays on the device directly (their names end in <code>_device</code>; <a href="#device-api">Section 06</a>).</p>
+      </div>
+
+      <h3 class="acc-caption">Table 1-1. CPU functions and their GPU counterparts</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="CPU functions and their GPU counterparts">
+          <thead>
+            <tr><th scope="col">Computation</th><th scope="col">CPU</th><th scope="col">GPU (<code>libaoint::gpu</code>)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">One-electron and two-center matrices (no derivatives)</th>
+              <td><code>Evaluator::compute_matrix</code><br><code>Evaluator::compute_matrix_block</code></td>
+              <td><code class="libaoint-api">compute_matrix</code><br><code class="libaoint-api">compute_matrix_block</code></td>
+            </tr>
+            <tr>
+              <th scope="row">One-electron integrals and their derivatives</th>
+              <td><code>Evaluator::compute1</code><br><code>Evaluator::compute1_compact</code> (per shell pair)</td>
+              <td><code class="libaoint-api">compute1e_block</code><br><code class="libaoint-api">compute1e_compact_block</code> (shell ranges)</td>
+            </tr>
+            <tr>
+              <th scope="row">Two-, three-, and four-center two-electron integrals and their derivatives</th>
+              <td><code>Evaluator::compute2c</code><br><code>Evaluator::compute3c</code><br><code>Evaluator::compute3c_block</code><br><code>Evaluator::compute2</code></td>
+              <td><code class="libaoint-api">compute2c_block</code><br><code class="libaoint-api">compute3c_block</code><br><code class="libaoint-api">compute4c_block</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Direct contraction for Fock matrices, gradients, and Hessians</th>
+              <td><code>contract_fock</code><br><code>contract_2body_deriv1</code><br><code>contract_2body_deriv2</code></td>
+              <td><code class="libaoint-api">contract_fock</code> and so on, under the same names. There are also functions for density fitting, transformation to molecular orbitals, and response calculations (<a href="#contraction">Section 05</a>)</td>
+            </tr>
+            <tr>
+              <th scope="row">Electrostatic potential at grid points</th>
+              <td><code>GridPotentialEngine::compute</code></td>
+              <td><code class="libaoint-api">compute_grid_potential</code>, <code class="libaoint-api">contract_grid_potential_to_grids</code>, and others</td>
+            </tr>
+            <tr>
+              <th scope="row">Three-center overlap</th>
+              <td><code>ThreeCenterOverlapEngine::compute</code></td>
+              <td><code class="libaoint-api">compute_overlap_3c_block</code>, <code class="libaoint-api">contract_overlap_3c_to_aux</code>, and others</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>1.2 What lives on the host and on the device</h3>
+        <p>The basis, the operator settings, and the Schwarz bound tables remain host-side objects, the same ones the CPU functions use. A <code class="libaoint-api">gpu::Workspace</code> uploads the parts a computation needs, keeps them on the device, and queues the work on a CUDA stream.</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="Data flow of the GPU backend">
+        <svg viewBox="0 0 880 404" role="img" aria-label="Diagram with the host-side objects at the top (BasisContext, Evaluator, SchwarzBounds and ShellBlockNorms, input arrays), a per-thread gpu::Workspace in the middle (CUDA stream, device tables, cached basis data, scratch buffers), the CUDA kernels below it, and at the bottom the two kinds of output, host arrays and device arrays.">
+          <!-- top tier: host-side objects -->
+          <rect x="16" y="14" width="848" height="112" rx="10" fill="#e3eeea" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="34" y="38" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#0e5e56" letter-spacing="1">HOST · THE SAME OBJECTS AS THE CPU API (PASSED AS THEY ARE)</text>
+
+          <rect x="34" y="50" width="190" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="48" y="72" font-family="'IBM Plex Mono', monospace" font-size="12.5" font-weight="600" fill="#1b4f95">BasisContext</text>
+          <text x="48" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">Shells and their atoms</text>
+          <text x="48" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">Orbital and auxiliary bases</text>
+
+          <rect x="238" y="50" width="190" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="252" y="72" font-family="'IBM Plex Mono', monospace" font-size="12.5" font-weight="600" fill="#1b4f95">const Evaluator</text>
+          <text x="252" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">Operator and parameters</text>
+          <text x="252" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">Derivative order, bra-ket</text>
+
+          <rect x="442" y="50" width="212" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="456" y="70" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">SchwarzBounds</text>
+          <text x="456" y="86" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">ShellBlockNorms</text>
+          <text x="456" y="104" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">Screening bounds (optional)</text>
+
+          <rect x="668" y="50" width="178" height="62" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="682" y="72" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">D, C, grids, ...</text>
+          <text x="682" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#5a3a1a">Densities, MO coefficients,</text>
+          <text x="682" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">grid points, other inputs</text>
+
+          <!-- arrows -->
+          <path d="M180 126 V152 M440 126 V152 M700 126 V152" stroke="#0e5e56" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <polygon points="180,156 175,148 185,148" fill="#0e5e56"/>
+          <polygon points="440,156 435,148 445,148" fill="#0e5e56"/>
+          <polygon points="700,156 695,148 705,148" fill="#0e5e56"/>
+
+          <!-- middle tier: gpu::Workspace -->
+          <rect x="16" y="158" width="848" height="106" rx="10" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="34" y="181" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#0e5e56" letter-spacing="1">gpu::Workspace · ONE PER HOST THREAD (CUDA STREAM)</text>
+
+          <rect x="34" y="192" width="190" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="46" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">CUDA stream</text>
+          <text x="46" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">Created by the workspace,</text>
+          <text x="46" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">or bound to the caller's</text>
+
+          <rect x="238" y="192" width="190" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="250" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">Device tables</text>
+          <text x="250" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">Constant tables read by</text>
+          <text x="250" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">the kernels</text>
+
+          <rect x="442" y="192" width="212" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="454" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">Cached basis data</text>
+          <text x="454" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">Uploaded shells and shell-pair</text>
+          <text x="454" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">tables sorted by Schwarz bound</text>
+
+          <rect x="668" y="192" width="178" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="680" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">Scratch buffers</text>
+          <text x="680" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">Grow on demand and are</text>
+          <text x="680" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">reused across calls</text>
+
+          <!-- bottom tier: CUDA kernels -->
+          <rect x="16" y="278" width="848" height="42" rx="8" fill="#14232c"/>
+          <text x="34" y="296" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">CUDA KERNELS</text>
+          <text x="34" y="312" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">One-electron, grid, three-center overlap  ·  two-, three-, four-center two-electron  ·  direct contraction</text>
+
+          <!-- outputs -->
+          <path d="M230 320 V340 M650 320 V340" stroke="#0e5e56" stroke-width="1.5"/>
+          <polygon points="230,344 225,336 235,336" fill="#0e5e56"/>
+          <polygon points="650,344 645,336 655,336" fill="#0e5e56"/>
+
+          <rect x="16" y="346" width="420" height="46" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="30" y="365" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">double* out (host array)</text>
+          <text x="30" y="382" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">Results are downloaded; the call returns when they are complete</text>
+
+          <rect x="444" y="346" width="420" height="46" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="458" y="365" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">double* d_out (device array, *_device)</text>
+          <text x="458" y="382" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">Written on the stream, without passing through the host</text>
+        </svg>
+        <figcaption><strong>Figure 1-1. Data flow of the GPU backend.</strong> The basis and the operator settings are passed as host-side objects. A <code>gpu::Workspace</code> holds the CUDA stream, the device tables, the uploaded basis data, and the scratch buffers. The kernels write their results either to a host array or to a device array.</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>1.3 Headers</h3>
+        <p>The GPU API is not part of <code>&lt;libaoint.hpp&gt;</code>. Source files that use the GPU additionally include <code>&lt;libaoint/gpu.hpp&gt;</code>. None of the headers pulls in <code>&lt;cuda_runtime.h&gt;</code>, so they compile with an ordinary C++17 compiler; the CUDA compiler (<code>nvcc</code>) is not needed. CUDA streams are passed as <code>void*</code>.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 1-2. Public headers of the GPU backend</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Public headers of the GPU backend">
+          <thead>
+            <tr><th scope="col">Header</th><th scope="col">Contents</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code>&lt;libaoint/gpu.hpp&gt;</code></th><td>Umbrella header that includes the six C++ headers below</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/workspace.h&gt;</code></th><td><code class="libaoint-api">gpu::Workspace</code>, <code class="libaoint-api">is_available</code>, <code class="libaoint-api">device_count</code>, <code class="libaoint-api">FallbackPolicy</code>, <code class="libaoint-api">unsupported_operation</code> (<a href="#workspace">Section 03</a>)</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/evaluator.h&gt;</code></th><td>Evaluation of whole matrices and shell-range blocks (<a href="#evaluation">Section 04</a>)</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/grid_potential.h&gt;</code><br><code>&lt;libaoint/gpu/overlap_3c.h&gt;</code></th><td>Evaluation and contraction of the electrostatic potential at grid points and of three-center overlaps (<a href="#evaluation">Section 04</a>)</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/contraction.h&gt;</code></th><td>Direct contraction with density matrices and molecular-orbital coefficients, and the unified API that takes option structs (<a href="#contraction">Section 05</a>)</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/device_api.h&gt;</code></th><td>The <code>*_device</code> functions, which read and write device arrays directly (<a href="#device-api">Section 06</a>)</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/c_api.h&gt;</code></th><td>The C99-compatible C ABI (<code>libaoint_gpu_*</code>). It is not included by <code>gpu.hpp</code>; include it separately (<a href="#c-api">Section 08</a>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>The arguments and outputs of every function are listed in <a href="api.html#gpu">Section 13 of the API reference</a>.</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 Build and link                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build" aria-labelledby="build-title">
+      <h2 class="section-title" id="build-title"><span class="sec-num">02</span>Building and linking</h2>
+      <div class="prose acc-prose">
+        <p>The GPU backend is not built by default. When you configure with <code>LIBAOINT_ENABLE_CUDA=ON</code>, CMake builds <code>libaoint_gpu</code> in addition to the CPU library <code>libaoint</code>. The contents of the CPU library do not depend on this option.</p>
+
+        <h3>2.1 Requirements</h3>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Requirements for building and running the GPU backend">
+          <thead>
+            <tr><th scope="col">Requirement</th><th scope="col">Needed</th><th scope="col">Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">CUDA Toolkit (<code>nvcc</code>)</th><td class="acc-nw">To build</td><td>CMake enables the CUDA language and looks for the toolkit with <code>find_package(CUDAToolkit)</code>. Put <code>nvcc</code> on <code>PATH</code>, or point <code>CUDAToolkit_ROOT</code> at the toolkit.</td></tr>
+            <tr><th scope="row">A C++20 compiler and CMake 3.20 or later</th><td class="acc-nw">To build</td><td>The same as for the CPU library (<a href="build.html">Building libaoint and linking it to your program</a>).</td></tr>
+            <tr><th scope="row">An NVIDIA GPU and its driver</th><td class="acc-nw">To run</td><td>The machine that runs the program needs a GPU of a generation selected at build time (<code>CMAKE_CUDA_ARCHITECTURES</code>). On a machine without a GPU, <code class="libaoint-api">is_available</code>() returns <code>false</code>.</td></tr>
+            <tr><th scope="row">The CUDA runtime (<code>cudart</code>)</th><td class="acc-nw">To link and run</td><td><code>cudart</code> is the only CUDA library that <code>libaoint_gpu</code> uses.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>2.2 Build and install</h3>
+        <pre><code>cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j
+cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
+        <p>The installation then contains the following in addition to the CPU files. An installation built with <code>LIBAOINT_ENABLE_CUDA=OFF</code> does not contain the GPU headers either.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 2-1. What a CUDA-enabled build adds</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="What a CUDA-enabled build adds">
+          <thead>
+            <tr><th scope="col">Kind</th><th scope="col">Name</th><th scope="col">Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Library</th><td class="acc-mono">libaoint_gpu.a</td><td>A static library by default, and a shared library with <code>BUILD_SHARED_LIBS=ON</code>.</td></tr>
+            <tr><th scope="row">CMake target</th><td class="acc-mono">libaoint::gpu</td><td>It has <code>libaoint::libaoint</code> as a public dependency, so linking this one target also links the CPU library.</td></tr>
+            <tr><th scope="row">pkg-config</th><td class="acc-mono">libaoint_gpu</td><td><code>libaoint_gpu.pc</code>, with <code>Requires: libaoint</code>.</td></tr>
+            <tr><th scope="row">Headers</th><td class="acc-mono">libaoint/gpu.hpp, libaoint/gpu/*.h</td><td>The eight headers of <a href="#overview">Table 1-2</a>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3 id="cuda-arch">2.3 Target GPU generations (<code>CMAKE_CUDA_ARCHITECTURES</code>)</h3>
+        <p>The GPU generations the generated code targets are set by the standard CMake variable <code>CMAKE_CUDA_ARCHITECTURES</code>. When you do not set it, it is chosen as follows.</p>
+        <ol>
+          <li>If <code>nvidia-smi</code> is available, the compute capability of the GPUs in the build machine is queried and used (for example, 8.6 gives <code>86</code>).</li>
+          <li>Otherwise <code>75;80;86;89;90</code> is used.</li>
+        </ol>
+        <p>When the build machine and the machine that runs the program differ, set the variable explicitly for the GPUs of the latter.</p>
+        <pre><code># the GPUs that run the program have compute capabilities 8.0 and 9.0
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
+
+        <h3 id="link-gpu">2.4 Linking your program</h3>
+        <p>A program built with CMake links <code>libaoint::gpu</code>. The consuming project does not have to enable the CUDA language; its sources are compiled by the ordinary C++ compiler. <code>find_package</code> for a CUDA-enabled libaoint also looks for the CUDA Toolkit, so the toolkit must be installed on the machine that builds your program.</p>
+        <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_app LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE libaoint::gpu)    # also links libaoint::libaoint</code></pre>
+        <p>Without CMake, use the pkg-config module <code>libaoint_gpu</code>. Add <code>--static</code> because the libraries are static. If the CUDA libraries are not on the linker's default search path, add their location with <code>-L</code>.</p>
+        <pre><code>c++ -std=c++17 -O2 $(pkg-config --cflags libaoint_gpu) main.cpp \
+    $(pkg-config --libs --static libaoint_gpu) -L/usr/local/cuda/lib64 -o my_app</code></pre>
+
+        <h3 id="gpu-tests">2.5 Tests</h3>
+        <p>A build with tests enabled gains two GPU tests. Both are skipped (exit code 77) when no CUDA device is usable at run time.</p>
+        <pre><code>ctest --test-dir build-cuda -R gpu --output-on-failure</code></pre>
+        <ul>
+          <li><code>gpu</code> (<code>tests/test_gpu.cpp</code>) compares the results of the C++ API with those of the CPU functions.</li>
+          <li><code>gpu_c_api</code> (<code>tests/test_gpu_c_api.c</code>) checks the results and the argument validation of the C ABI.</li>
+        </ul>
+        <p>On a machine without the CUDA Toolkit, <code>tools/verify_gpu_host.py</code> checks that the GPU sources compile and link. It compiles them with the host compiler against a header that imitates the CUDA runtime, and it does not run the kernels.</p>
+        <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+python3 tools/verify_gpu_host.py --build-dir build</code></pre>
+
+        <h3 id="gpu-troubleshooting">2.6 Troubleshooting</h3>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Common problems when building and running the GPU backend">
+          <thead>
+            <tr><th scope="col">Symptom</th><th scope="col">Cause and remedy</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Configuration stops with a message such as <code>nvcc fatal : Unsupported gpu architecture 'compute_61'</code></th>
+              <td>The <code>nvcc</code> of the installed CUDA Toolkit cannot target the GPU generation that was detected automatically (recent toolkits have dropped older GPU generations). To run on that GPU, use a CUDA Toolkit release that still supports its generation. If you only need a binary for another machine, set <code>CMAKE_CUDA_ARCHITECTURES</code> explicitly as in <a href="#cuda-arch">2.3</a>.</td>
+            </tr>
+            <tr>
+              <th scope="row">Configuration cannot find the CUDA compiler or the toolkit</th>
+              <td>Put <code>nvcc</code> on <code>PATH</code>, or pass <code>-DCUDAToolkit_ROOT=/path/to/cuda</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row">The linker cannot find <code>-lcudart</code></th>
+              <td>When you link through pkg-config or by hand, add the location of the CUDA libraries with <code>-L</code> (<a href="#link-gpu">2.4</a>). With the CMake target <code>libaoint::gpu</code> this is resolved automatically.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>is_available()</code> returns <code>false</code></th>
+              <td>The CUDA runtime found no device. Check the state of the driver, and whether the devices are hidden, for example by <code>CUDA_VISIBLE_DEVICES</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 gpu::Workspace                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="workspace" aria-labelledby="workspace-title">
+      <h2 class="section-title" id="workspace-title"><span class="sec-num">03</span>gpu::Workspace: device, stream, and working memory</h2>
+      <div class="prose acc-prose">
+        <p>A <code class="libaoint-api">gpu::Workspace</code> is the workspace passed to every GPU function. It bundles the device index, the CUDA stream the work is queued on, the device tables, the uploaded basis data, and the scratch buffers. First check with <code class="libaoint-api">is_available</code>() that a GPU can be used, and create a workspace if it can.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">input data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — checking for a GPU and creating a Workspace</span></div>
+          <pre><code>if (!libaoint::<span class="libaoint-api">gpu::is_available</span>()) {
+    // no usable CUDA device: fall back to the CPU functions (libaoint::contract_fock etc.)
+    return;
+}
+const int ngpu = libaoint::<span class="libaoint-api">gpu::device_count</span>();    // number of GPUs visible to the process
+
+// (a) the Workspace creates and owns its stream
+libaoint::<span class="libaoint-api">gpu::Workspace</span> gws(<span class="sample-input">/*device_id=*/0</span>);
+
+// (b) bind to a stream owned by the caller (a cudaStream_t passed as void*)
+libaoint::<span class="libaoint-api">gpu::Workspace</span> gws_ext =
+    libaoint::<span class="libaoint-api">gpu::Workspace::from_cuda_stream</span>(<span class="sample-input">/*device_id=*/0</span>, my_stream);
+
+// ... compute integrals with gws (keep reusing it while the basis stays the same) ...
+
+gws.<span class="libaoint-api">synchronize</span>();    // wait for the work queued on the stream
+gws.<span class="libaoint-api">release</span>();        // free the device scratch buffers and the cached basis data</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">Table 3-1. <code>gpu::Workspace</code> and related functions</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="gpu::Workspace and related functions">
+          <thead>
+            <tr><th scope="col">Function</th><th scope="col">Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code><span class="libaoint-api">is_available</span>()</code><br><code><span class="libaoint-api">device_count</span>()</code></th><td>Return whether at least one CUDA device is usable (<code>bool</code>), and the number of devices visible to the process (<code>int</code>, 0 if there are none). Neither throws.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace</span>(device_id, policy)</code></th><td>Creates a workspace on device <code>device_id</code> (default 0). The workspace creates and owns its stream. Throws <code>std::invalid_argument</code> if <code>device_id</code> is negative or not less than <code>device_count()</code>. <code>policy</code> is the <code class="libaoint-api">FallbackPolicy</code> of <a href="#fallback">3.2</a>, <code>FallbackPolicy::error</code> by default.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>Creates a workspace bound to a <code>cudaStream_t</code> owned by the caller (passed as <code>void*</code>). Ownership of the stream stays with the caller. The stream must belong to device <code>device_id</code> and must outlive the workspace.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>Return the device index and the stream the work is queued on (the <code>cudaStream_t</code> as a <code>void*</code>).</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>Blocks the calling thread until all work queued on the stream has finished.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>Waits for the stream and frees the scratch buffers and the cached basis data allocated on the device. Use it to hand device memory back to other work.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">set_fallback_policy</span>(policy)</code><br><code><span class="libaoint-api">fallback_policy</span>()</code></th><td>Set and return how configurations without a GPU kernel are handled (<a href="#fallback">3.2</a>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>3.1 Rules of use</h3>
+        <ol class="steps">
+          <li><div><strong>Never use one workspace from several threads at once.</strong> A <code class="libaoint-api">gpu::Workspace</code> is not thread-safe. Create one per host thread (or per CUDA stream). It cannot be copied, only moved.</div></li>
+          <li><div><strong>Create it once and keep it.</strong> A workspace keeps the basis data it uploaded and its scratch buffers across calls. When you call repeatedly with the same basis, as in SCF iterations, create the workspace once outside the loop.</div></li>
+          <li><div><strong>An <code>Evaluator</code> can be shared, as on the CPU.</strong> The GPU functions take the <code class="libaoint-api">Evaluator</code> by <code>const</code> reference and do not modify it. One configured evaluator can be used from several workspaces (several threads or devices).</div></li>
+          <li><div><strong>Call <code>initialize()</code> first.</strong> As with the CPU API, call <code class="libaoint-api">initialize</code>() before using the library and <code class="libaoint-api">finalize</code>() when you are done.</div></li>
+        </ol>
+
+        <h3 id="fallback">3.2 Errors and <code>FallbackPolicy</code></h3>
+        <p>When something is wrong with the arguments, the GPU functions throw the same kinds of exceptions as the CPU functions. Specific to the GPU are <code class="libaoint-api">gpu::unsupported_operation</code> and errors from the CUDA runtime.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Exceptions thrown by the GPU functions">
+          <thead>
+            <tr><th scope="col">Exception</th><th scope="col">Thrown when</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code class="libaoint-api">gpu::unsupported_operation</code><br>(derived from <code>std::logic_error</code>)</th><td>An operator or configuration without a GPU kernel is passed.</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">lmax_exceeded</code></th><td>The angular momentum of a shell exceeds the limit for the derivative order (<a href="#evaluation">Table 4-2</a>).</td></tr>
+            <tr><th scope="row"><code>std::logic_error</code><br><code>std::invalid_argument</code></th><td>The bra-ket or derivative order of the <code>Evaluator</code> does not match what the function expects, a range is invalid, a device index is out of range, and similar cases.</td></tr>
+            <tr><th scope="row"><code>std::runtime_error</code></th><td>A call into the CUDA runtime fails (for example, the device runs out of memory). The message contains the CUDA error string.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p><code class="libaoint-api">FallbackPolicy</code> selects, per workspace, what happens when a configuration without a GPU kernel is passed: <code>FallbackPolicy::error</code> (the default; throw <code>unsupported_operation</code>) or <code>FallbackPolicy::cpu_fallback</code> (hand the work to the CPU functions). In the current implementation all 22 operators are handled by GPU kernels and no function takes the path that hands work to the CPU, so the computation runs on the GPU with either setting.</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 Matrices and blocks                                              -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="evaluation" aria-labelledby="evaluation-title">
+      <h2 class="section-title" id="evaluation-title"><span class="sec-num">04</span>Evaluating matrices and blocks</h2>
+      <div class="prose acc-prose">
+        <p>When you need the integral values themselves, compute a whole matrix or a block cut out by shell ranges in one call. All shell ranges are half-open, <code>[begin, end)</code>, and the output is written in row-major order to a host array allocated by the caller. The leading index of the output is the shell set (a component of a multi-component operator or of a derivative); the number and order of shell sets are those of the CPU <code class="libaoint-api">Evaluator</code> (<a href="derivatives.html">Supported derivatives</a>).</p>
+      </div>
+
+      <h3 class="acc-caption">Table 4-1. Functions that evaluate matrices and blocks (<code>&lt;libaoint/gpu/evaluator.h&gt;</code>)</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Functions that evaluate matrices and blocks">
+          <thead>
+            <tr><th scope="col">Function</th><th scope="col"><code>Evaluator</code> it accepts</th><th scope="col">Shape of the output <code>out</code></th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute_matrix</code></th>
+              <td>One-electron (<code>x_x</code>) or two-center (<code>xs_xs</code>), derivative order 0</td>
+              <td class="acc-mono">[nshellsets, nbf_bra, nbf_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute_matrix_block</code></th>
+              <td>The same, for given bra and ket shell ranges</td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute1e_block</code></th>
+              <td>One-electron (<code>x_x</code>), derivative orders 0 to 2. Returns the same shell sets as <code>Evaluator::compute1</code></td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute1e_compact_block</code></th>
+              <td>The same. Like <code>Evaluator::compute1_compact</code>, it omits the blocks between different charges that vanish identically in the second derivatives of the nuclear-attraction family and of opVop</td>
+              <td class="acc-mono">[ncompact_shellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute2c_block</code></th>
+              <td>Two-center two-electron (<code>xs_xs</code>), derivative orders 0 to 2</td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute3c_block</code></th>
+              <td>Three-center two-electron (<code>xs_xx</code> or <code>xx_xs</code>), derivative orders 0 to 2</td>
+              <td class="acc-mono">[nshellsets, n1, n2, n3]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute4c_block</code></th>
+              <td>Four-center two-electron (<code>xx_xx</code>), derivative orders 0 to 2</td>
+              <td class="acc-mono">[nshellsets, n1, n2, n3, n4]</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>The functions that compute blocks of two-electron integrals take a final argument <code>cutoff</code> and skip the shell tuples whose upper bound is below it. The skipped parts are filled with zeros. When <code>cutoff</code> is omitted (a negative value), the <code>precision</code> of the <code>Evaluator</code> is used, and <code>cutoff = 0</code> skips nothing.</p>
+        <p>The angular momentum limits are those of the CPU library and depend on the derivative order. Passing a range that contains a shell above the limit throws <code class="libaoint-api">lmax_exceeded</code>.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 4-2. Number of shell sets and angular momentum limits by derivative order</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Number of shell sets and angular momentum limits by derivative order">
+          <thead>
+            <tr><th scope="col">Integrals</th><th scope="col">Order 0</th><th scope="col">Order 1</th><th scope="col">Order 2</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">One-electron (<code>x_x</code>)</th>
+              <td>ℓ ≤ 6 (opVop: ℓ ≤ 5)</td>
+              <td>ℓ ≤ 5 (opVop: ℓ ≤ 4)</td>
+              <td>ℓ ≤ 4 (opVop: ℓ ≤ 3)</td>
+            </tr>
+            <tr>
+              <th scope="row">Two-center two-electron (<code>xs_xs</code>)</th>
+              <td>1 set, ℓ ≤ 7</td>
+              <td>6 sets, ℓ ≤ 6</td>
+              <td>21 sets, ℓ ≤ 5</td>
+            </tr>
+            <tr>
+              <th scope="row">Three-center two-electron (<code>xs_xx</code>, <code>xx_xs</code>)</th>
+              <td>1 set, auxiliary ℓ ≤ 7, orbital ℓ ≤ 6</td>
+              <td>9 sets, auxiliary ℓ ≤ 6, orbital ℓ ≤ 5</td>
+              <td>45 sets, auxiliary ℓ ≤ 5, orbital ℓ ≤ 4</td>
+            </tr>
+            <tr>
+              <th scope="row">Four-center two-electron (<code>xx_xx</code>)</th>
+              <td>1 set, ℓ ≤ 6</td>
+              <td>12 sets, ℓ ≤ 5</td>
+              <td>78 sets, ℓ ≤ 4</td>
+            </tr>
+            <tr>
+              <th scope="row">Three-center overlap</th>
+              <td>1 set, ℓ ≤ 7</td>
+              <td>9 sets, ℓ ≤ 6</td>
+              <td>45 sets, ℓ ≤ 5</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>The number of shell sets of one-electron integrals depends on the operator (see the tables in <a href="derivatives.html">Supported derivatives</a>).</p>
+
+        <h3 id="evaluation-sample">4.1 Sample code</h3>
+        <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) from <a href="guide/basis-context.html#from-shells">Guide 03</a>, this program computes the overlap matrix, the nuclear attraction matrix, the first derivatives of the kinetic energy, and the electron repulsion integral tensor on the GPU. Save it as <code>gpu_matrices.cpp</code>.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">host-side data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_matrices.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const int nsh = ctx.<span class="libaoint-api">nshells</span>();
+        <span class="libaoint-api">gpu::Workspace</span> gws(0);
+
+        // overlap matrix S and nuclear attraction matrix V (whole matrices, derivative order 0)
+        const <span class="libaoint-api">Evaluator</span> s_ev(ctx, <span class="libaoint-api">Operator::overlap</span>);
+        <span class="libaoint-api">Evaluator</span> v_ev(ctx, <span class="libaoint-api">Operator::nuclear</span>);
+        v_ev.<span class="libaoint-api">set_params</span>(<span class="sample-input">point_charges</span>(atoms));
+        std::vector&lt;double&gt; S(nbf * nbf), V(nbf * nbf);
+        <span class="libaoint-api">gpu::compute_matrix</span>(s_ev, S.data(), gws);
+        <span class="libaoint-api">gpu::compute_matrix</span>(v_ev, V.data(), gws);
+
+        // first derivatives of the kinetic energy: [nshellsets, nbf, nbf] (6 sets)
+        const <span class="libaoint-api">Evaluator</span> t_d1(ctx, <span class="libaoint-api">Operator::kinetic</span>, <span class="sample-input">/*deriv_order=*/1</span>);
+        std::vector&lt;double&gt; dT(t_d1.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);
+        <span class="libaoint-api">gpu::compute1e_block</span>(t_d1, 0, nsh, 0, nsh, dT.data(), gws);
+
+        // the whole four-center ERI tensor (μν|λσ): [1, nbf, nbf, nbf, nbf]
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+        std::vector&lt;double&gt; G(nbf * nbf * nbf * nbf);
+        <span class="libaoint-api">gpu::compute4c_block</span>(eri, 0, nsh, 0, nsh, 0, nsh, 0, nsh, G.data(), gws);
+
+        std::printf("S[0,0] = %.10f\n", S[0]);
+        std::printf("V[0,0] = %.10f\n", V[0]);
+        std::printf("dT sets = %zu\n", t_d1.<span class="libaoint-api">nshellsets</span>());
+        std::printf("(00|00) = %.10f\n", G[0]);
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>Mind the size of four-center tensors:</strong> the output of <code class="libaoint-api">compute4c_block</code> grows with the fourth power of the number of basis functions. To build Fock matrices or gradients for large molecules, use the functions of <a href="#contraction">Section 05</a>, which contract with the density matrix directly without forming the tensor. When you do need the tensor, compute it piece by piece over shell ranges.</p>
+        </div>
+
+        <h3 id="extensions">4.2 Electrostatic potential at grid points and three-center overlap</h3>
+        <p><code class="libaoint-api">GridPotentialEngine</code> and <code class="libaoint-api">ThreeCenterOverlapEngine</code> have GPU counterparts as well. Besides functions that return the values per shell tuple, there are functions that contract over the whole basis with a density matrix or a coefficient vector (<a href="esp/potential.html">guide to the electrostatic potential</a>, <a href="overlap-3c.html">guide to three-center overlaps</a>).</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — contracted electrostatic potential and the three-center overlap tensor</span></div>
+          <pre><code>// electrostatic potential at grid points R_g: pot[g] = Σ D_μν &lt;μ| 1/|r − R_g| |ν&gt;
+const std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {{0.0, 0.0, 2.0}, {0.0, 0.0, 4.0}};
+const libaoint::<span class="libaoint-api">GridPotentialEngine</span> esp(ctx.<span class="libaoint-api">max_l</span>());
+std::vector&lt;double&gt; pot(grids.size());
+libaoint::<span class="libaoint-api">gpu::contract_grid_potential_to_grids</span>(esp, ctx, D.data(), grids, pot.data(), gws);
+
+// three-center overlap tensor &lt;s1 s2 s3&gt;: [1, nbf, nbf, nbf]
+const libaoint::<span class="libaoint-api">ThreeCenterOverlapEngine</span> ovlp3(ctx.<span class="libaoint-api">max_l</span>());
+std::vector&lt;double&gt; S3(nbf * nbf * nbf);
+libaoint::<span class="libaoint-api">gpu::compute_overlap_3c_block</span>(ovlp3, ctx, 0, nsh, 0, nsh, 0, nsh, S3.data(), gws);</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">Table 4-3. Functions for the electrostatic potential at grid points and for three-center overlaps</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Functions for the electrostatic potential at grid points and for three-center overlaps">
+          <thead>
+            <tr><th scope="col">Function</th><th scope="col">Quantity computed</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code class="libaoint-api">compute_grid_potential</code></th><td>For one shell pair, the integrals <span class="math">⟨a | K(|r − R<sub>g</sub>|) | b⟩</span> at all grid points and their first and second derivatives. The output layout is that of <code>GridPotentialEngine::compute</code></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_to_grids</code></th><td>Contracted with a density matrix <var>D</var>: the potential at each grid point (order 0, length <code>ngrids</code>), its first derivatives with respect to the grid coordinates (<code>[ngrids, 3]</code>), and its second derivatives (<code>[ngrids, 6]</code>, in the order xx, xy, xz, yy, yz, zz)</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_from_grids</code></th><td>The orbital-basis matrix built from weights (point charges) on the grid points, <span class="math">V<sub>μν</sub> = Σ<sub>g</sub> w<sub>g</sub> ⟨μ | K(|r − R<sub>g</sub>|) | ν⟩</span></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_deriv1</code><br><code class="libaoint-api">contract_grid_potential_deriv2</code></th><td>The gradient and Hessian of <span class="math">E = Σ<sub>g,μ,ν</sub> w<sub>g</sub> D<sub>μν</sub> ⟨μ | K(|r − R<sub>g</sub>|) | ν⟩</span> with respect to the nuclear coordinates and the grid coordinates</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">compute_overlap_3c_block</code></th><td>The three-center overlaps <span class="math">⟨s₁ s₂ s₃⟩</span> over three shell ranges and their first and second derivatives. The output is <code>[nderiv_sets, n1, n2, n3]</code></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_overlap_3c_to_aux</code><br><code class="libaoint-api">contract_overlap_3c_from_aux</code></th><td><span class="math">s<sub>P</sub> = Σ<sub>μν</sub> ⟨P μ ν⟩ D<sub>μν</sub></span> and <span class="math">V<sub>μν</sub> = Σ<sub>P</sub> c<sub>P</sub> ⟨P μ ν⟩</span></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_overlap_3c_deriv1</code><br><code class="libaoint-api">contract_overlap_3c_deriv2</code></th><td>The gradient and Hessian of <span class="math">Σ<sub>P,μ,ν</sub> c<sub>P</sub> D<sub>μν</sub> ⟨P μ ν⟩</span> with respect to the nuclear coordinates</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 Direct contraction                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="contraction" aria-labelledby="contraction-title">
+      <h2 class="section-title" id="contraction-title"><span class="sec-num">05</span>Direct contraction with density matrices and MO coefficients</h2>
+      <div class="prose acc-prose">
+        <p>When all you need is integrals contracted with density matrices or molecular-orbital coefficients, as for Fock matrices, gradients, and Hessians, use the <code>contract_*</code> functions of <code>&lt;libaoint/gpu/contraction.h&gt;</code>. They finish the contraction on the device without bringing the integral tensor back to the host. All matrices are row-major arrays of <code>double</code>. Each call rewrites the contents of its output arrays; nothing is added to what they held before.</p>
+
+        <h3 id="contraction-sample">5.1 Sample code: J and K matrices and a gradient</h3>
+        <p>Using <code>host_h2o.hpp</code> (H₂O / STO-3G) and the fixed symmetric matrix <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) of the <a href="eri/jk.html#sample">guide to electron repulsion integrals</a>, this program computes the <var>J</var> and <var>K</var> matrices and the gradient of the two-electron energy on the GPU and prints the largest differences from the CPU results. Save it as <code>gpu_fock.cpp</code>.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">host-side data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_fock.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) {    // no CUDA device: use the CPU functions instead
+        std::printf("no usable CUDA device\n");
+        <span class="libaoint-api">finalize</span>();
+        return 0;
+    }
+    {
+        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const std::size_t natoms = atoms.size();
+
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        const double cutoff = 1e-12;
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);                       // integrals
+        const <span class="libaoint-api">Evaluator</span> eri_d1(ctx, <span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*deriv_order=*/1</span>); // first derivatives
+
+        <span class="libaoint-api">gpu::Workspace</span> gws(<span class="sample-input">/*device_id=*/0</span>);    // one per host thread (stream)
+
+        // J and K: host arrays in, host arrays out
+        std::vector&lt;double&gt; J(nbf * nbf), K(nbf * nbf);
+        <span class="libaoint-api">gpu::contract_fock</span>(eri, D.data(), J.data(), K.data(), gws, cutoff);
+
+        // two-electron energy gradient of closed-shell RHF (j_scale = 1, k_scale = 0.5)
+        std::vector&lt;double&gt; grad(3 * natoms);
+        <span class="libaoint-api">gpu::contract_2body_deriv1</span>(eri_d1, D.data(), grad.data(), gws,
+                                   <span class="sample-input">/*j_scale=*/1.0</span>, <span class="sample-input">/*k_scale=*/0.5</span>, cutoff);
+
+        // compare with the CPU functions (same argument order)
+        <span class="libaoint-api">Workspace</span> ws;
+        std::vector&lt;double&gt; J_cpu(nbf * nbf), K_cpu(nbf * nbf), grad_cpu(3 * natoms);
+        <span class="libaoint-api">contract_fock</span>(eri, D.data(), J_cpu.data(), K_cpu.data(), ws, cutoff);
+        <span class="libaoint-api">contract_2body_deriv1</span>(eri_d1, D.data(), grad_cpu.data(), ws, 1.0, 0.5, cutoff);
+
+        double dj = 0.0, dk = 0.0, dg = 0.0;
+        for (std::size_t i = 0; i &lt; nbf * nbf; ++i) {
+            dj = std::max(dj, std::abs(J[i] - J_cpu[i]));
+            dk = std::max(dk, std::abs(K[i] - K_cpu[i]));
+        }
+        for (std::size_t i = 0; i &lt; 3 * natoms; ++i) {
+            dg = std::max(dg, std::abs(grad[i] - grad_cpu[i]));
+        }
+        std::printf("max |J_gpu - J_cpu| = %.1e\n", dj);
+        std::printf("max |K_gpu - K_cpu| = %.1e\n", dk);
+        std::printf("max |g_gpu - g_cpu| = %.1e\n", dg);
+    }   // gpu::Workspace is destroyed here
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <p>With <a href="guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> and <code>gpu_fock.cpp</code> in the repository root, and the library built in <code>build-cuda</code> as in <a href="#build">Section 02</a>, compile it as follows.</p>
+        <pre><code>c++ -std=c++17 -O2 -Iinclude gpu_fock.cpp \
+    build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+    -L/usr/local/cuda/lib64 -lcudart -pthread -o gpu_fock</code></pre>
+        <p><code>cutoff</code> and density-weighted screening mean the same as on the CPU (<a href="eri/jk.html#screening">guide to electron repulsion integrals</a>, <a href="schwarz-screening.html">Rigorous screening with Cauchy–Schwarz upper bounds</a>). When <code>cutoff</code> is positive and no <code class="libaoint-api">SchwarzBounds</code> is attached to the <code class="libaoint-api">Evaluator</code>, the bounds that are needed are computed internally and kept in the workspace. Passing a <code class="libaoint-api">ShellBlockNorms</code> made with <code class="libaoint-api">compute_shell_block_norms</code> as the last argument lets several calls share the norms of the density matrix.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 5-1. Direct contraction functions (<code>&lt;libaoint/gpu/contraction.h&gt;</code>)</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Direct contraction functions">
+          <thead>
+            <tr><th scope="col">Purpose and <code>Evaluator</code></th><th scope="col">Functions</th><th scope="col">Output</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Fock matrices (<var>J</var> and <var>K</var>)<br>(four-center, order 0)</th>
+              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code> (several density matrices)</td>
+              <td><var>J</var> and <var>K</var>: <code>[nbf, nbf]</code>, or <code>[ndens, nbf, nbf]</code> for several densities. Either may be <code>nullptr</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Gradient and Hessian of the two-electron energy<br>(four-center, order 1 or 2)</th>
+              <td><code class="libaoint-api">contract_2body_deriv1</code><br><code class="libaoint-api">contract_2body_deriv2</code><br><code class="libaoint-api">contract_2body_deriv1_uhf</code><br><code class="libaoint-api">contract_2body_deriv2_uhf</code></td>
+              <td>Gradient: <code>3 * natoms</code>; Hessian: <code>(3 * natoms) × (3 * natoms)</code>. The <code>_uhf</code> functions contract <var>D</var><sub>α</sub> and <var>D</var><sub>β</sub> in one pass</td>
+            </tr>
+            <tr>
+              <th scope="row">Skeleton derivative Fock matrices (CPHF, CPKS)<br>(four-center, order 1)</th>
+              <td><code class="libaoint-api">contract_fock_deriv1</code><br><code class="libaoint-api">contract_fock_deriv1_batch</code></td>
+              <td>Derivatives of <var>J</var> and <var>K</var> for each nuclear coordinate: <code>[3 * natoms, nbf, nbf]</code>, or <code>[ndens, 3 * natoms, nbf, nbf]</code> for several densities</td>
+            </tr>
+            <tr>
+              <th scope="row">Transformation of four-center integrals to molecular orbitals<br>(four-center, order 0)</th>
+              <td><code class="libaoint-api">contract_4c_half_transform</code><br><code class="libaoint-api">contract_4c_mo_transform</code></td>
+              <td>Two ket indices transformed: <code>[nbf, nbf, nmo_ket1, nmo_ket2]</code>; all four indices: <code>[nmo_1, nmo_2, nmo_3, nmo_4]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Gradient, Hessian, and derivative matrices of one-electron operators<br>(one-electron, order 1 or 2)</th>
+              <td><code class="libaoint-api">contract_1body_deriv1</code><br><code class="libaoint-api">contract_1body_deriv2</code><br><code class="libaoint-api">compute_1body_deriv1_matrices</code></td>
+              <td>Gradient, Hessian, and the derivative matrices for each nuclear coordinate, <code>[3 * natoms, ncomp, nbf, nbf]</code>. For the nuclear-attraction family and opVop, the derivatives with respect to the charge positions are added to the atoms as well</td>
+            </tr>
+            <tr>
+              <th scope="row">Derivatives of two-center integrals (the auxiliary metric)<br>(two-center, order 1 or 2)</th>
+              <td><code class="libaoint-api">contract_2c_deriv1</code><br><code class="libaoint-api">contract_2c_deriv2</code><br><code class="libaoint-api">contract_2c_deriv1_to_aux</code></td>
+              <td>Gradient, Hessian, and <span class="math">Σ<sub>Q</sub> ∂(P|Q)/∂R<sub>x</sub> c<sub>Q</sub></span>: <code>[3 * natoms, naux]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Coulomb term of density fitting (RI-J)<br>(three-center, order 0)</th>
+              <td><code class="libaoint-api">contract_3c_to_aux</code><br><code class="libaoint-api">contract_3c_from_aux</code><br><code class="libaoint-api">contract_3c_to_aux_batch</code><br><code class="libaoint-api">contract_3c_from_aux_batch</code></td>
+              <td><span class="math">v<sub>P</sub> = Σ<sub>μν</sub> (P|μν) D<sub>μν</sub></span>: <code>naux</code>; <span class="math">J<sub>μν</sub> = Σ<sub>P</sub> c<sub>P</sub> (P|μν)</span>: <code>[nbf, nbf]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Gradient and Hessian of three-center integrals<br>(three-center, order 1 or 2)</th>
+              <td><code class="libaoint-api">contract_3c_deriv1</code><br><code class="libaoint-api">contract_3c_deriv2</code></td>
+              <td>Gradient and Hessian of <span class="math">Σ<sub>P,μ,ν</sub> c<sub>P</sub> D<sub>μν</sub> (P|μν)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Transformation of three-center integrals to molecular orbitals<br>(three-center, order 0)</th>
+              <td><code class="libaoint-api">contract_3c_half_transform</code><br><code class="libaoint-api">contract_3c_mo_transform</code></td>
+              <td>One index transformed: <code>[naux, nbf, nmo]</code>; two indices: <code>[naux, nmo_bra, nmo_ket]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Exchange term of density fitting (RI-K)<br>(three-center, order 0)</th>
+              <td><code class="libaoint-api">contract_3c_ri_exchange</code><br><code class="libaoint-api">contract_3c_ri_exchange_batch</code><br><code class="libaoint-api">contract_3c_ri_exchange_asymmetric</code><br><code class="libaoint-api">contract_3c_ri_exchange_asymmetric_batch</code></td>
+              <td><var>K</var> built from the inverse metric and MO coefficients: <code>[nbf, nbf]</code>. <code>_batch</code> takes several sets of orbitals; <code>_asymmetric</code> takes different left and right coefficients, for response calculations</td>
+            </tr>
+            <tr>
+              <th scope="row">Skeleton terms from first derivatives of three-center integrals (RI-CPHF, RI Hessians)<br>(three-center, order 1)</th>
+              <td><code class="libaoint-api">contract_3c_deriv1_to_aux</code><br><code class="libaoint-api">contract_3c_deriv1_from_aux</code><br><code class="libaoint-api">contract_3c_half_transform_deriv1</code><br><code class="libaoint-api">contract_3c_mo_transform_deriv1</code><br><code class="libaoint-api">contract_3c_ri_exchange_deriv1</code></td>
+              <td>First derivatives of the RI-J, transformation, and RI-K quantities above for each nuclear coordinate. The leading index becomes the nuclear coordinate (<code>3 * natoms</code>)</td>
+            </tr>
+            <tr>
+              <th scope="row">Gradient and Hessian with densities in the MO basis<br>(three-center, order 1 or 2)</th>
+              <td><code class="libaoint-api">contract_3c_mo_deriv1</code><br><code class="libaoint-api">contract_3c_mo_deriv2</code></td>
+              <td>Gradient and Hessian contracted with a three-index density in the MO basis, <code>[naux, nmo_bra, nmo_ket]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Diagonal Schwarz bounds<br>(four-center / two- and three-center, order 0)</th>
+              <td><code class="libaoint-api">compute_pair_schwarz_norms</code><br><code class="libaoint-api">compute_aux_schwarz_norms</code></td>
+              <td>The bounds per shell pair (<code>N(N + 1)/2</code> values in the order <code>i(i + 1)/2 + j</code>) and per auxiliary shell. The same values as <code>SchwarzBounds::schwarz_norm</code> and <code>aux_schwarz_norm</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>Many of the functions in the table also come in versions that compute only part of the work (names ending in <code>_range</code>, <code>_coord_range</code>, <code>_aux_range</code>, and so on); these are described in <a href="#multi-gpu">Section 07</a>. <code class="libaoint-api">compute_pair_schwarz_norms</code> and <code class="libaoint-api">compute_aux_schwarz_norms</code> work for operators whose kernel has a definite sign (Coulomb, range-separated Coulomb, contact, Slater-type geminal, Yukawa potential, and Gaussian-type geminals and their product with the Coulomb kernel when the coefficients all have the same sign). For other operators they throw <code>std::invalid_argument</code>.</p>
+
+        <h3 id="df-sample">5.2 A density-fitting example (RI-J)</h3>
+        <p>This is the Coulomb matrix with an auxiliary basis <code>aux</code>. The density matrix is projected onto the auxiliary basis and <var>J</var> is assembled from the fitting coefficients, without forming the three-center tensor <span class="math">(P|μν)</span>. Solving the linear system is outside the scope of libaoint; use a linear algebra library for it.</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — the Coulomb matrix by density fitting</span></div>
+          <pre><code>const double cutoff = 1e-12;
+
+// (P|Q): two-center integrals over the auxiliary basis aux
+const libaoint::<span class="libaoint-api">Evaluator</span> eri2c(aux, libaoint::<span class="libaoint-api">Operator::coulomb</span>, 0, 0.0,
+                                libaoint::<span class="libaoint-api">Engine::default_parameters</span>{},
+                                libaoint::<span class="libaoint-api">BraKet::xs_xs</span>);
+// (P|μν): auxiliary basis aux in the bra, orbital basis obs in the ket
+const libaoint::<span class="libaoint-api">Evaluator</span> eri3c(aux, obs, libaoint::<span class="libaoint-api">Operator::coulomb</span>, 0, 0.0,
+                                libaoint::<span class="libaoint-api">Engine::default_parameters</span>{},
+                                libaoint::<span class="libaoint-api">BraKet::xs_xx</span>);
+
+std::vector&lt;double&gt; V(naux * naux), v(naux), c(naux), J(nbf * nbf);
+libaoint::<span class="libaoint-api">gpu::compute_matrix</span>(eri2c, V.data(), gws);                         // V_PQ = (P|Q)
+libaoint::<span class="libaoint-api">gpu::contract_3c_to_aux</span>(eri3c, D.data(), v.data(), gws, cutoff);   // v_P = Σ (P|μν) D_μν
+
+// ... solve V c = v for c with a linear algebra library (outside libaoint) ...
+
+libaoint::<span class="libaoint-api">gpu::contract_3c_from_aux</span>(eri3c, c.data(), J.data(), gws, cutoff); // J_μν = Σ c_P (P|μν)</code></pre>
+        </div>
+
+        <h3 id="options-api">5.3 The unified API with option structs</h3>
+        <p>The main contractions also have functions that gather the combinations of arguments into a single option struct. The number of density matrices, the range of work, and where the arrays live (host or device) are selected through members of the struct, so the function name does not have to change.</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — selecting behavior with option structs</span></div>
+          <pre><code>// Fock matrices: two density matrices at once, over part of the bra shell pairs
+libaoint::<span class="libaoint-api">gpu::FockOptions</span> fock;
+fock.ndens = 2;                                                       // D2, J2 and K2 are [2, nbf, nbf]
+fock.cutoff = 1e-12;
+fock.bra_pair_range = libaoint::<span class="libaoint-api">gpu::IndexRange::slice</span>(begin, end);   // the default is the full range
+libaoint::<span class="libaoint-api">gpu::contract_fock_ex</span>(eri, D2, J2, K2, gws, fock);
+
+// one function for gradients and Hessians: the Evaluator's derivative order decides
+libaoint::<span class="libaoint-api">gpu::EnergyDerivOptions</span> deriv;
+deriv.j_scale = 1.0;
+deriv.k_scale = 0.5;
+deriv.cutoff = 1e-12;
+libaoint::<span class="libaoint-api">gpu::contract_2body_deriv</span>(eri_d1, D, grad, gws, deriv);</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">Table 5-2. The unified API and its option structs</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="The unified API and its option structs">
+          <thead>
+            <tr><th scope="col">Function</th><th scope="col">Option struct</th><th scope="col">Members (defaults)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_fock_ex</code></th>
+              <td><code class="libaoint-api">FockOptions</code></td>
+              <td><code>memory_space</code> (<code>MemorySpace::host</code>), <code>bra_pair_range</code> (full range), <code>ndens</code> (1), <code>cutoff</code> (−1), <code>dnorms</code> (<code>nullptr</code>)</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_2body_deriv</code><br><code class="libaoint-api">contract_2body_deriv_uhf</code></th>
+              <td><code class="libaoint-api">EnergyDerivOptions</code></td>
+              <td><code>memory_space</code>, <code>bra_pair_range</code>, <code>j_scale</code> (1), <code>k_scale</code> (0; the default for <code>_uhf</code> is <code>uhf_defaults()</code>, which sets 1), <code>cutoff</code>, <code>dnorms</code>, <code>dnorms_beta</code>. The derivative order of the <code>Evaluator</code> decides between gradient and Hessian</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_3c_to_aux_ex</code><br><code class="libaoint-api">contract_3c_from_aux_ex</code></th>
+              <td><code class="libaoint-api">DfAuxOptions</code></td>
+              <td><code>memory_space</code>, <code>nvecs</code> (1), <code>cutoff</code>, <code>dnorms</code> (not used by <code>from_aux</code>)</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_3c_ri_exchange_ex</code></th>
+              <td><code class="libaoint-api">RiExchangeOptions</code></td>
+              <td><code>memory_space</code>, <code>nvecs</code> (1), <code>cutoff</code>. Passing <code>nullptr</code> for the right-hand coefficients gives the symmetric RI-K</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p><code>bra_pair_range</code> is set with <code class="libaoint-api">IndexRange::full</code>() (the full range) or <code class="libaoint-api">IndexRange::slice</code>(begin, end). With <code>memory_space</code> set to <code>MemorySpace::device</code>, the input and output pointers are treated as arrays on the device (<a href="#device-api">Section 06</a>).</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 Device-array API                                                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="device-api" aria-labelledby="device-api-title">
+      <h2 class="section-title" id="device-api-title"><span class="sec-num">06</span>The API that reads and writes device arrays directly</h2>
+      <div class="prose acc-prose">
+        <p>Programs that already keep the density matrix or the MO coefficients on the GPU (for example, SCF codes that diagonalize and multiply matrices with cuBLAS and cuSOLVER, or codes that use CuPy or PyTorch arrays) can avoid transfers to and from the host with the functions whose names end in <code>_device</code>. They are declared in <code>&lt;libaoint/gpu/device_api.h&gt;</code> and become available by including <code>&lt;libaoint/gpu.hpp&gt;</code>.</p>
+        <ul>
+          <li><strong>Every pointer argument whose name starts with <code>d_</code> is an array on the device.</strong> Pass memory allocated on device <code>ws.device_id()</code>, or CUDA unified memory that this device can read and write. Shapes and ordering are those of the function of the same name that uses host arrays.</li>
+          <li><strong>The work is queued on <code>ws.cuda_stream()</code>.</strong> Later work queued on the same stream can use the results as they are. Before reading the results from the host, or using them on another stream, wait for the stream with <code class="libaoint-api">synchronize</code>().</li>
+          <li><strong>The library itself does not require <code>&lt;cuda_runtime.h&gt;</code>.</strong> Allocating and freeing device memory is up to the caller, and only the caller's code needs the CUDA headers.</li>
+        </ul>
+
+        <h3 id="device-sample">6.1 Sample code</h3>
+        <p>This program binds a workspace to a stream owned by the caller and builds <var>J</var> and <var>K</var> on the device from a density matrix on the device. Save it as <code>gpu_device.cpp</code>. Because this file uses the CUDA headers, compiling it needs the include path of the CUDA Toolkit.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">host-side data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_device.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cuda_runtime.h&gt;    // for the caller's own device memory (libaoint headers do not need it)
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const std::size_t bytes = nbf * nbf * sizeof(double);
+
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        // the caller provides the stream and the device arrays
+        cudaSetDevice(0);
+        cudaStream_t stream;
+        cudaStreamCreate(&amp;stream);
+        double *d_D = nullptr, *d_J = nullptr, *d_K = nullptr;
+        cudaMalloc(&amp;d_D, bytes);
+        cudaMalloc(&amp;d_J, bytes);
+        cudaMalloc(&amp;d_K, bytes);
+        cudaMemcpyAsync(d_D, D.data(), bytes, cudaMemcpyHostToDevice, stream);
+
+        std::vector&lt;double&gt; J(nbf * nbf), K(nbf * nbf);
+        {
+            // bind a Workspace to the caller's stream
+            <span class="libaoint-api">gpu::Workspace</span> gws = <span class="libaoint-api">gpu::Workspace::from_cuda_stream</span>(<span class="sample-input">/*device_id=*/0</span>, stream);
+
+            const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+            <span class="libaoint-api">gpu::contract_fock_device</span>(eri, d_D, d_J, d_K, gws, <span class="sample-input">/*cutoff=*/1e-12</span>);
+
+            // d_J and d_K can go straight into later work on the same stream (cuBLAS etc.).
+            // wait for the stream before reading them on the host
+            cudaMemcpyAsync(J.data(), d_J, bytes, cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(K.data(), d_K, bytes, cudaMemcpyDeviceToHost, stream);
+            gws.<span class="libaoint-api">synchronize</span>();
+        }   // destroy the Workspace before the stream it is bound to
+
+        std::printf("J[0,0] = %.10f, K[0,0] = %.10f\n", J[0], K[0]);
+
+        cudaFree(d_D);
+        cudaFree(d_J);
+        cudaFree(d_K);
+        cudaStreamDestroy(stream);    // the stream belongs to the caller
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <pre><code>c++ -std=c++17 -O2 -Iinclude -I/usr/local/cuda/include gpu_device.cpp \
+    build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+    -L/usr/local/cuda/lib64 -lcudart -pthread -o gpu_device</code></pre>
+      </div>
+
+      <h3 class="acc-caption">Table 6-1. The <code>*_device</code> functions (<code>&lt;libaoint/gpu/device_api.h&gt;</code>)</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Functions that read and write device arrays">
+          <thead>
+            <tr><th scope="col">Group</th><th scope="col">Functions</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Matrices and blocks</th><td><code class="libaoint-api">compute_matrix_device</code>, <code class="libaoint-api">compute1e_block_device</code>, <code class="libaoint-api">compute2c_block_device</code>, <code class="libaoint-api">compute3c_block_device</code>, <code class="libaoint-api">compute4c_block_device</code></td></tr>
+            <tr><th scope="row">Four-center contraction</th><td><code class="libaoint-api">contract_fock_device</code>, <code class="libaoint-api">contract_fock_batch_device</code>, <code class="libaoint-api">contract_2body_deriv1_device</code>, <code class="libaoint-api">contract_2body_deriv2_device</code></td></tr>
+            <tr><th scope="row">Three-center contraction, transformation, and RI-K</th><td><code class="libaoint-api">contract_3c_to_aux_device</code>, <code class="libaoint-api">contract_3c_to_aux_batch_device</code>, <code class="libaoint-api">contract_3c_from_aux_device</code>, <code class="libaoint-api">contract_3c_from_aux_batch_device</code>, <code class="libaoint-api">contract_3c_half_transform_device</code>, <code class="libaoint-api">contract_3c_mo_transform_device</code>, <code class="libaoint-api">contract_3c_ri_exchange_device</code>, <code class="libaoint-api">contract_3c_ri_exchange_asymmetric_batch_device</code></td></tr>
+            <tr><th scope="row">Transformation of four-center integrals to molecular orbitals</th><td><code class="libaoint-api">contract_4c_half_transform_device</code>, <code class="libaoint-api">contract_4c_mo_transform_device</code></td></tr>
+            <tr><th scope="row">Diagonal Schwarz bounds</th><td><code class="libaoint-api">compute_pair_schwarz_norms_device</code>, <code class="libaoint-api">compute_aux_schwarz_norms_device</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>With the unified API of <a href="#options-api">5.3</a>, setting <code>memory_space</code> of the option struct to <code>MemorySpace::device</code> does the same. Arguments that take a <code class="libaoint-api">ShellBlockNorms</code> (<code>dnorms</code>) remain host-side objects in the device-array functions too.</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 Several GPUs and partitions                                      -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="multi-gpu" aria-labelledby="multi-gpu-title">
+      <h2 class="section-title" id="multi-gpu-title"><span class="sec-num">07</span>Several GPUs and splitting the work</h2>
+      <div class="prose acc-prose">
+        <p>As on the CPU, libaoint does not start threads inside the library and does not distribute work over several GPUs by itself (<a href="parallelization.html">Parallelization and multithreading</a>). To use several GPUs, the caller creates one host thread and one <code class="libaoint-api">gpu::Workspace</code> per device and shares out the work with the functions that compute only part of it. The same functions also serve to cut the work into pieces that fit in the memory of a single GPU.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 7-1. Kinds of functions that split the work</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Kinds of functions that split the work">
+          <thead>
+            <tr><th scope="col">Suffix</th><th scope="col">Range that is split</th><th scope="col">Output</th><th scope="col">Examples</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>_range</code></th>
+              <td>Bra shell-pair indices <code>[bra_pair_begin, bra_pair_end)</code>. The whole range is <code>[0, ev.num_bra_pairs())</code></td>
+              <td>A partial sum with the shape of the full result. The parts over the whole range add up to the full result</td>
+              <td><code class="libaoint-api">contract_fock_range</code>, <code class="libaoint-api">contract_fock_batch_range</code>, <code class="libaoint-api">contract_2body_deriv1_range</code>, <code class="libaoint-api">contract_2body_deriv2_range</code>, <code>_uhf_range</code></td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_coord_range</code></th>
+              <td>Nuclear coordinate indices <code>[coord_begin, coord_end)</code>. The whole range is <code>[0, 3 * natoms)</code></td>
+              <td>An array whose leading index covers only that range</td>
+              <td><code class="libaoint-api">contract_fock_deriv1_coord_range</code>, <code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>, <code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code>, and others</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_aux_range</code></th>
+              <td>Auxiliary shells <code>[aux_sh_begin, aux_sh_end)</code></td>
+              <td>An array whose auxiliary index covers only that range (a partial sum for gradients and Hessians)</td>
+              <td><code class="libaoint-api">contract_3c_half_transform_aux_range</code>, <code class="libaoint-api">contract_3c_mo_transform_aux_range</code>, <code class="libaoint-api">contract_3c_mo_deriv1_aux_range</code>, <code class="libaoint-api">contract_3c_mo_deriv2_aux_range</code></td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_bra_shell_range</code><br><code>_bra_mo_range</code></th>
+              <td>In transformations of four-center integrals: the shells of the first basis function, or the index of the first molecular orbital</td>
+              <td>An array whose leading index covers only that range</td>
+              <td><code class="libaoint-api">contract_4c_half_transform_bra_shell_range</code>, <code class="libaoint-api">contract_4c_mo_transform_bra_mo_range</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3 id="multi-sample">7.1 Sample code: building J and K on several GPUs</h3>
+        <p>The range of bra shell pairs is divided evenly by the number of GPUs, one thread per device computes a partial sum, and the parts are added together. The norms of the density matrix, a <code class="libaoint-api">ShellBlockNorms</code>, are computed once and shared by all devices. Save the program as <code>gpu_multi.cpp</code>.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">host-side data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_multi.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cstdio&gt;
+#include &lt;thread&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    const int ngpu = <span class="libaoint-api">gpu::device_count</span>();
+    if (ngpu == 0) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+        const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(ctx, D.data());  // shared by all devices
+        const std::size_t npairs = eri.<span class="libaoint-api">num_bra_pairs</span>();
+        const double cutoff = 1e-12;
+
+        // one partial sum per device
+        std::vector&lt;std::vector&lt;double&gt;&gt; J_part(ngpu, std::vector&lt;double&gt;(nbf * nbf));
+        std::vector&lt;std::vector&lt;double&gt;&gt; K_part(ngpu, std::vector&lt;double&gt;(nbf * nbf));
+
+        std::vector&lt;std::thread&gt; workers;
+        for (int dev = 0; dev &lt; ngpu; ++dev) {
+            workers.emplace_back([&amp;, dev] {
+                <span class="libaoint-api">gpu::Workspace</span> gws(dev);    // one per device (thread)
+                const std::size_t begin = npairs * dev / ngpu;
+                const std::size_t end = npairs * (dev + 1) / ngpu;
+                <span class="libaoint-api">gpu::contract_fock_range</span>(eri, begin, end, D.data(),
+                                         J_part[dev].data(), K_part[dev].data(),
+                                         gws, cutoff, &amp;dnorms);
+            });
+        }
+        for (std::thread&amp; t : workers) t.join();
+
+        // the partial sums add up to the full J and K
+        std::vector&lt;double&gt; J(nbf * nbf, 0.0), K(nbf * nbf, 0.0);
+        for (int dev = 0; dev &lt; ngpu; ++dev) {
+            for (std::size_t i = 0; i &lt; nbf * nbf; ++i) {
+                J[i] += J_part[dev][i];
+                K[i] += K_part[dev][i];
+            }
+        }
+        std::printf("devices = %d, J[0,0] = %.10f, K[0,0] = %.10f\n", ngpu, J[0], K[0]);
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <p>The cost per shell pair is not uniform, so dividing the indices evenly does not balance the load between the GPUs. To balance it, cut the range into small pieces and let each GPU take the next piece as it becomes free. When you contract several density matrices at once, build the norms that cover all of them once with <code class="libaoint-api">compute_batch_shell_block_norms</code> and pass them to every call of <code class="libaoint-api">contract_fock_batch_range</code>.</p>
+
+        <h3>7.2 Splitting by nuclear coordinate and by auxiliary shell</h3>
+        <p>Quantities with large outputs, such as derivative matrices and transformed three-center tensors, can be computed in pieces along the leading index of the output. The output has the size of the requested range only, so each range can be written to disk or assigned to a different GPU.</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — ranges of nuclear coordinates and of auxiliary shells</span></div>
+          <pre><code>// skeleton derivative matrices for nuclear coordinates x in [x0, x1): output [x1 − x0, nbf, nbf]
+libaoint::<span class="libaoint-api">gpu::contract_fock_deriv1_coord_range</span>(eri_d1, x0, x1, D, dJ, dK, gws, 1e-12);
+
+// half-transform the auxiliary shells P in [p0, p1): output [naux_sub, nbf, nocc]
+libaoint::<span class="libaoint-api">gpu::contract_3c_half_transform_aux_range</span>(eri3c, p0, p1, C, nocc, B, gws, 1e-12);</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 C ABI                                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="c-api" aria-labelledby="c-api-title">
+      <h2 class="section-title" id="c-api-title"><span class="sec-num">08</span>C ABI (<code>&lt;libaoint/gpu/c_api.h&gt;</code>)</h2>
+      <div class="prose acc-prose">
+        <p>This is the C99-compatible C ABI for using the GPU backend from C, Fortran, Python, and other languages. It takes the basis, evaluator, and engine handles created with the CPU C ABI (<code>&lt;libaoint/c_api.h&gt;</code>) and uses a <code>libaoint_gpu_workspace_t</code> as the workspace. The functions of the C++ API map to C functions by the following rules.</p>
+        <ul>
+          <li>Function names start with <code>libaoint_gpu_</code>. Evaluator functions contain <code>evaluator_</code>, as in <code>libaoint_gpu_evaluator_compute_matrix</code>.</li>
+          <li>Apart from <code>libaoint_gpu_is_available</code> and <code>libaoint_gpu_device_count</code>, functions that return <code>int</code> return a <code>libaoint_status_t</code> (success is <code>LIBAOINT_OK = 0</code>). For a configuration without a GPU kernel they return <code>LIBAOINT_GPU_ERR_UNSUPPORTED</code> (8). Exceptions never escape to the C side.</li>
+          <li>Functions that create a handle return <code>NULL</code> on failure. The reason is available as a string from <code class="libaoint-api">libaoint_gpu_last_error</code>(), which is kept per thread. It is a different string from that of the CPU function <code>libaoint_last_error()</code>.</li>
+          <li>Arguments with default values cannot be omitted. Passing −1 for <code>cutoff</code> (use <code>precision</code>) and <code>NULL</code> for <code>dnorms</code> gives the behavior of the C++ defaults.</li>
+          <li>Grid points are passed as an array of <code>3 * ngrids</code> values of type <code>double</code>. The charge-to-atom map <code>charge_atoms</code> is passed together with its length <code>ncharge_atoms</code>.</li>
+          <li>The options of the unified API (<code>*_ex</code>) are passed in structs such as <code>libaoint_gpu_fock_desc_t</code>; passing <code>NULL</code> selects the defaults.</li>
+        </ul>
+
+        <h3 id="c-sample">8.1 Sample code</h3>
+        <p>This program passes the same H₂O / STO-3G data as <a href="guide/basis-context.html#c">Guide 03</a> as flat arrays and computes the <var>J</var> and <var>K</var> matrices on the GPU. Save it as <code>gpu_fock.c</code>.</p>
+        <div class="code-key" role="group" aria-label="Code legend">
+          <span class="libaoint-api">libaoint API</span>
+          <span class="sample-input">input data</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_fock.c</span></div>
+          <pre><code>/* SPDX-License-Identifier: Apache-2.0 */
+#include <span class="libaoint-api">&lt;libaoint/gpu/c_api.h&gt;</span>
+
+#include &lt;stdio.h&gt;
+
+int main(void)
+{
+    /* H2O / STO-3G as flat arrays (the same data as guide 03) */
+    const int l[5] = {0, 0, 1, 0, 0};
+    const int pure[5] = {0, 0, 0, 0, 0};
+    const size_t nprim[5] = {3, 3, 3, 3, 3};
+    const double alpha[15] = {
+        130.7093214, 23.80886605, 6.443608313,
+        5.033151319, 1.169596125, 0.3803889600,
+        5.033151319, 1.169596125, 0.3803889600,
+        3.425250914, 0.6239137298, 0.1688554040,
+        3.425250914, 0.6239137298, 0.1688554040};
+    const double coeff[15] = {
+        0.1543289673, 0.5353281423, 0.4446345422,
+        -0.09996722919, 0.3995128261, 0.7001154689,
+        0.1559162750, 0.6076837186, 0.3919573931,
+        0.1543289673, 0.5353281423, 0.4446345422,
+        0.1543289673, 0.5353281423, 0.4446345422};
+    const double origin[15] = {
+        0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.0,
+        0.0, 1.4305, 1.1072,  0.0, -1.4305, 1.1072};
+    const int shell2atom[5] = {0, 0, 0, 1, 2};
+    enum { NBF = 7 };
+    double D[NBF * NBF], J[NBF * NBF], K[NBF * NBF];
+    <span class="libaoint-api">libaoint_basis_t</span>* basis = NULL;
+    <span class="libaoint-api">libaoint_evaluator_t</span>* eri = NULL;
+    <span class="libaoint-api">libaoint_gpu_workspace_t</span>* gws = NULL;
+    int status = 1;
+    int m, n;
+
+    <span class="libaoint-api">libaoint_initialize</span>();
+    if (!<span class="libaoint-api">libaoint_gpu_is_available</span>()) {
+        printf("no usable CUDA device\n");
+        <span class="libaoint-api">libaoint_finalize</span>();
+        return 0;
+    }
+    for (m = 0; m &lt; NBF; ++m) {
+        for (n = 0; n &lt; NBF; ++n) {
+            D[m * NBF + n] = 1.0 / (1.0 + (double)(m + n));
+        }
+    }
+
+    basis = <span class="libaoint-api">libaoint_basis_create_flat</span>(5, l, pure, nprim, alpha, coeff, origin,
+                                       <span class="sample-input">/*embed_norm=*/1</span>, shell2atom);
+    if (basis != NULL) {
+        eri = <span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_COULOMB</span>,
+                                        <span class="libaoint-api">LIBAOINT_BRAKET_XX_XX</span>, <span class="sample-input">/*deriv_order=*/0</span>,
+                                        <span class="sample-input">/*precision=*/0.0</span>);
+    }
+    gws = <span class="libaoint-api">libaoint_gpu_workspace_create</span>(<span class="sample-input">/*device_id=*/0</span>, <span class="libaoint-api">LIBAOINT_GPU_FALLBACK_ERROR</span>);
+
+    if (basis == NULL || eri == NULL) {
+        fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    } else if (gws == NULL) {
+        fprintf(stderr, "libaoint_gpu: %s\n", <span class="libaoint-api">libaoint_gpu_last_error</span>());
+    } else if (<span class="libaoint-api">libaoint_gpu_contract_fock</span>(eri, D, J, K, gws, <span class="sample-input">/*cutoff=*/1e-12</span>,
+                                          <span class="sample-input">/*dnorms=*/NULL</span>) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+        fprintf(stderr, "libaoint_gpu: %s\n", <span class="libaoint-api">libaoint_gpu_last_error</span>());
+    } else {
+        printf("J[0,0] = %.10f, K[0,0] = %.10f\n", J[0], K[0]);
+        status = 0;
+    }
+
+    <span class="libaoint-api">libaoint_gpu_workspace_destroy</span>(gws);
+    <span class="libaoint-api">libaoint_evaluator_destroy</span>(eri);
+    <span class="libaoint-api">libaoint_basis_destroy</span>(basis);
+    <span class="libaoint-api">libaoint_finalize</span>();
+    return status;
+}</code></pre>
+        </div>
+        <p>When you link the static libraries into a C program, add the C++ standard library as well.</p>
+        <pre><code>cc -std=c99 -O2 -Iinclude -c gpu_fock.c
+cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+   -L/usr/local/cuda/lib64 -lcudart -lstdc++ -lm -pthread -o gpu_fock_c</code></pre>
+      </div>
+
+      <h3 class="acc-caption">Table 8-1. Groups of C ABI functions (121 functions in total)</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Groups of functions in the GPU C ABI">
+          <thead>
+            <tr><th scope="col">Group</th><th scope="col" class="num">Functions</th><th scope="col">Representative functions</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">GPU detection and error retrieval</th><td class="num">3</td><td><code>libaoint_gpu_is_available</code>, <code>libaoint_gpu_device_count</code>, <code>libaoint_gpu_last_error</code></td></tr>
+            <tr><th scope="row">Workspace</th><td class="num">9</td><td><code>libaoint_gpu_workspace_create</code>, <code>_create_with_stream</code>, <code>_destroy</code>, <code>_synchronize</code>, <code>_release</code>, and others</td></tr>
+            <tr><th scope="row">Electrostatic potential at grid points</th><td class="num">7</td><td><code>libaoint_gpu_grid_engine_compute</code>, <code>libaoint_gpu_contract_grid_potential_to_grids</code>, and others</td></tr>
+            <tr><th scope="row">Three-center overlap</th><td class="num">6</td><td><code>libaoint_gpu_overlap3c_compute_block</code>, <code>libaoint_gpu_contract_overlap3c_to_aux</code>, and others</td></tr>
+            <tr><th scope="row">Matrices and blocks</th><td class="num">8</td><td><code>libaoint_gpu_evaluator_compute_matrix</code>, <code>_compute4c_block</code>, <code>_num_bra_pairs</code>, and others</td></tr>
+            <tr><th scope="row">Density-matrix norms and four-center contraction</th><td class="num">15</td><td><code>libaoint_gpu_shell_block_norms_create</code>, <code>libaoint_gpu_contract_fock</code>, <code>libaoint_gpu_contract_2body_deriv1</code>, and others</td></tr>
+            <tr><th scope="row">Contraction of one-electron and two-center derivatives</th><td class="num">4</td><td><code>libaoint_gpu_contract_1body_deriv1</code>, <code>libaoint_gpu_contract_2c_deriv1</code>, and others</td></tr>
+            <tr><th scope="row">Three-center contraction, transformation, and RI-K</th><td class="num">12</td><td><code>libaoint_gpu_contract_3c_to_aux</code>, <code>libaoint_gpu_contract_3c_ri_exchange</code>, and others</td></tr>
+            <tr><th scope="row">Skeleton terms from first derivatives, and derivatives in the MO basis</th><td class="num">24</td><td><code>libaoint_gpu_contract_fock_deriv1</code>, <code>libaoint_gpu_contract_3c_mo_deriv1</code>, <code>libaoint_gpu_contract_3c_ri_exchange_deriv1</code>, and others</td></tr>
+            <tr><th scope="row">Transformation of four-center integrals to molecular orbitals</th><td class="num">4</td><td><code>libaoint_gpu_contract_4c_half_transform</code>, <code>libaoint_gpu_contract_4c_mo_transform</code>, and others</td></tr>
+            <tr><th scope="row">Diagonal Schwarz bounds</th><td class="num">2</td><td><code>libaoint_gpu_compute_pair_schwarz_norms</code>, <code>libaoint_gpu_compute_aux_schwarz_norms</code></td></tr>
+            <tr><th scope="row">Device-array functions</th><td class="num">21</td><td><code>libaoint_gpu_contract_fock_device</code> and others (one for each function in <a href="#device-api">Table 6-1</a>)</td></tr>
+            <tr><th scope="row">Unified API</th><td class="num">6</td><td><code>libaoint_gpu_contract_fock_ex</code>, <code>libaoint_gpu_contract_2body_deriv_ex</code>, and others</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>The arguments of all functions are listed in <a href="api.html#gpu-c-api">Section 13 of the API reference</a>. Calling from Fortran or Python is linked in the same way as the CPU C ABI, with <code>libaoint_gpu</code> and <code>cudart</code> added to the libraries (<a href="build.html#link-c-fortran">Section 04 of Building libaoint and linking it to your program</a>).</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 09 Limits, verification, sources                                    -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="limits" aria-labelledby="limits-title">
+      <h2 class="section-title" id="limits-title"><span class="sec-num">09</span>Limitations, verification, and implementation map</h2>
+      <div class="prose acc-prose">
+        <h3>9.1 Limitations and caveats</h3>
+        <ul>
+          <li><strong>CUDA (NVIDIA) GPUs only.</strong> There is no backend for GPUs of other vendors.</li>
+          <li><strong>All inputs and outputs are row-major arrays in double precision (<code>double</code>).</strong></li>
+          <li><strong>The angular momentum limits are those of the CPU library</strong> (<a href="#evaluation">Table 4-2</a>).</li>
+          <li><strong>There are no functions that compute one shell tuple at a time.</strong> The GPU functions compute blocks over shell ranges, whole matrices, and contracted quantities. To process the values shell tuple by shell tuple, use the CPU functions.</li>
+          <li><strong><code>gpu::Workspace</code> is not thread-safe.</strong> Use a separate one per thread and per device (<a href="#workspace">Section 03</a>).</li>
+          <li><strong>A failed allocation of device memory becomes a <code>std::runtime_error</code>.</strong> Cut computations with large outputs into ranges with the functions of <a href="#multi-gpu">Section 07</a>.</li>
+          <li><strong>Whether the GPU or the CPU is faster depends on the size of the basis, the operator, and the generation of the GPU.</strong> The arguments are shared with the CPU functions, so measure both on the systems you actually compute and choose.</li>
+        </ul>
+
+        <h3>9.2 Verification</h3>
+        <p>The GPU results are verified by tests that compare them with the CPU results. <code>tests/test_gpu.cpp</code> compares the outputs of the C++ functions that take and return host arrays with the same computation on the CPU, element by element. The tolerances depend on the kind of computation; both the absolute and the relative tolerances lie between 10<sup>−10</sup> and 10<sup>−14</sup>. <code>tests/test_gpu_c_api.c</code> does the comparison with the CPU for the C ABI and checks the return values for invalid arguments. Run both on a machine with a CUDA device as in <a href="#gpu-tests">2.5</a>.</p>
+        <p>For the <code>*_device</code> functions, which read and write device arrays, the current tests check only the argument validation, through the C ABI. They contain no numerical comparison, so when you use these functions we recommend checking their results against those of the functions of the same name that use host arrays.</p>
+        <p>For the functions that compute a part of the range (<code>_range</code> and the like), the tests check, with a single <code>gpu::Workspace</code> on one device, that the results of the parts add up to the full result. They contain no test that calls the functions from several threads or several GPUs at the same time.</p>
+        <p>In environments without the CUDA Toolkit (including CI), what runs is the compile-and-link check of <code>tools/verify_gpu_host.py</code>. It does not run the kernels, so it does not confirm any numbers. After changing the GPU backend, run the tests above on a machine with a CUDA device.</p>
+      </div>
+
+      <h3 class="acc-caption">Table 9-1. Main implementation files of the GPU backend</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="Main implementation files of the GPU backend">
+          <thead>
+            <tr><th scope="col">Files</th><th scope="col">Role</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/tree/main/include/libaoint/gpu"><code>include/libaoint/gpu/</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/gpu.hpp"><code>gpu.hpp</code></a></th>
+              <td>Public headers (C++17 and C99)</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
+              <td>The implementation of <code class="libaoint-api">gpu::Workspace</code>, the device-side cache of basis data, and the device tables</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body.cu"><code>one_body.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body_deriv.cu"><code>one_body_deriv.cu</code></a></th>
+              <td>Matrix and block evaluation of the 11 one-electron operators, and contraction of their gradients and Hessians</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/fock.cu"><code>fock.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv1.cu"><code>deriv1.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv2.cu"><code>deriv2.cu</code></a></th>
+              <td>Four-center contraction for Fock matrices, gradients, and Hessians. Coulomb and range-separated Coulomb are computed by Rys quadrature kernels</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_2c.cu"><code>general_2body_2c.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_3c.cu"><code>_3c.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_4c.cu"><code>_4c.cu</code></a></th>
+              <td>Two-, three-, and four-center evaluation and contraction of the other two-electron operators (contact, Gaussian-type geminals and their relatives, interelectronic distance, Slater-type geminal, Yukawa potential)</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df.cu"><code>df.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_contraction.cu"><code>df_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_batch_half.cu"><code>df_batch_half.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_rik.cu"><code>df_mo_rik.cu</code></a></th>
+              <td>Two- and three-center integrals of density fitting, RI-J, transformation to molecular orbitals, RI-K</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/cphf_deriv1.cu"><code>cphf_deriv1.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_cphf_deriv1.cu"><code>df_cphf_deriv1.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_deriv.cu"><code>df_mo_deriv.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_rik_deriv1.cu"><code>df_rik_deriv1.cu</code></a></th>
+              <td>Skeleton terms from first derivatives (for CPHF, CPKS, and analytic Hessians), contraction of derivatives in the MO basis, and RI-K for response calculations</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/eri4c_mo.cu"><code>eri4c_mo.cu</code></a></th>
+              <td>Two-index and four-index transformation of four-center integrals to molecular orbitals</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential.cu"><code>grid_potential.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential_contraction.cu"><code>grid_potential_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_gpu.cu"><code>overlap_3c_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_contraction.cu"><code>overlap_3c_contraction.cu</code></a></th>
+              <td>Evaluation and contraction of the electrostatic potential at grid points and of three-center overlaps</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_api.cu"><code>device_api.cu</code></a></th>
+              <td>The <code>*_device</code> functions, the unified API, and the diagonal Schwarz bounds</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/c_api_gpu.cpp"><code>c_api_gpu.cpp</code></a></th>
+              <td>The implementation of the C ABI. An ordinary C++ source that does not use the CUDA headers; it keeps the error string per thread</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_gpu.cpp"><code>tests/test_gpu.cpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_gpu_c_api.c"><code>tests/test_gpu_c_api.c</code></a></th>
+              <td>Tests that compare with the CPU results (C++ API and C ABI)</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/verify_gpu_host.py"><code>tools/verify_gpu_host.py</code></a>, <a href="https://github.com/hnakada123/libaoint/tree/main/tools/gpu_host_mock"><code>tools/gpu_host_mock/</code></a></th>
+              <td>Tools that check that the GPU sources and tests compile and link in an environment without the CUDA Toolkit</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Related pages">
+        <a href="parallelization.html"><span class="page-nav-label">← Guide</span><span class="page-nav-title">Parallelization and multithreading</span></a>
+        <a class="page-nav-next" href="api.html#gpu"><span class="page-nav-label">API reference →</span><span class="page-nav-title">Section 13: GPU backend</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — An integral library for Gaussian-type orbitals</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

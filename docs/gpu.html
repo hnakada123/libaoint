@@ -1,0 +1,1372 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPU（CUDA）バックエンド | libaoint</title>
+  <meta name="description" content="libaoint のオプションの CUDA GPU バックエンド libaoint_gpu（libaoint::gpu）のガイド。ビルドとリンク、gpu::Workspace、行列・ブロック評価、Fock 行列・勾配・ヘシアン・密度フィッティングの直接縮約、デバイス上の配列を直接受け渡す API、複数 GPU での分割、C99 互換 C ABI を説明します。">
+  <meta name="theme-color" content="#0f1d24">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="ja" href="gpu.html">
+  <link rel="alternate" hreflang="en" href="en/gpu.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans+JP:wght@400;500;700&amp;family=STIX+Two+Text:ital,wght@0,400;0,500;1,400&amp;display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <nav class="site-nav" aria-label="サイト">
+        <a class="brand" href="index.html">
+          <svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="11" cy="15" r="8" fill="none" stroke="#6fd1bf" stroke-width="2"/><circle cx="19" cy="15" r="8" fill="none" stroke="#e8efec" stroke-width="2"/><path d="M15 8.07A8 8 0 0 1 15 21.93A8 8 0 0 1 15 8.07Z" fill="#6fd1bf"/></svg>
+          libaoint
+        </a>
+        <ul class="nav-links">
+          <li><a href="index.html#integrals">計算できる積分</a></li>
+          <li><a href="overlap.html">はじめに</a></li>
+          <li><a href="build.html">ビルド</a></li>
+          <li><a href="index.html#guides">組み込みガイド</a></li>
+          <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="gpu.html" aria-current="page">GPU</a></li>
+          <li><a href="api.html">API リファレンス</a></li>
+          <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
+          <li><a class="nav-lang" href="en/gpu.html" lang="en" hreflang="en">English</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-head">
+    <div class="wrap">
+      <div class="page-head-main">
+        <nav class="breadcrumb" aria-label="パンくずリスト">
+          <ol>
+            <li><a href="index.html">トップ</a></li>
+            <li aria-current="page">GPU（CUDA）バックエンド</li>
+          </ol>
+        </nav>
+        <p class="eyebrow">ARCHITECTURE &amp; GUIDE · GPU BACKEND</p>
+        <h1>GPU（CUDA）バックエンド</h1>
+        <p class="lead">libaoint の積分評価と直接縮約は、オプションの CUDA バックエンド <code>libaoint_gpu</code>（名前空間 <code>libaoint::gpu</code>）を使って NVIDIA GPU 上で実行できます。CPU 版で作った <code>BasisContext</code> と <code>Evaluator</code> をそのまま渡し、作業領域だけを <code>gpu::Workspace</code> に替えて呼び出します。このページでは、ビルドとリンク、<code>gpu::Workspace</code> の扱い方、行列・ブロックの評価、Fock 行列や勾配の直接縮約、デバイス上の配列を直接受け渡す API、複数 GPU での分割、C ABI を説明します。</p>
+      </div>
+      <aside class="def-card" aria-label="GPU バックエンドの要約">
+        <p class="eyebrow">GPU BACKEND</p>
+        <span class="math"><code>namespace libaoint::gpu</code> · <code>libaoint_gpu_*</code></span>
+        <p><strong>有効化</strong>：<code>-DLIBAOINT_ENABLE_CUDA=ON</code>（既定は <code>OFF</code>）<br>
+          <strong>依存</strong>：<code>libaoint</code> と CUDA ランタイム（<code>cudart</code>）のみ<br>
+          <strong>対応範囲</strong>：一電子 11 種 + 二電子 11 種の演算子、微分 0〜2 次<br>
+          <strong>公開ヘッダー</strong>：C++17 / C99（<code>&lt;cuda_runtime.h&gt;</code> は不要）</p>
+      </aside>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="このページの目次">
+    <div class="wrap">
+      <ol>
+        <li><a href="#overview"><span class="toc-num">01</span>概要と CPU 版との対応</a></li>
+        <li><a href="#build"><span class="toc-num">02</span>ビルドとリンク</a></li>
+        <li><a href="#workspace"><span class="toc-num">03</span>gpu::Workspace</a></li>
+        <li><a href="#evaluation"><span class="toc-num">04</span>行列・ブロックの評価</a></li>
+        <li><a href="#contraction"><span class="toc-num">05</span>直接縮約</a></li>
+        <li><a href="#device-api"><span class="toc-num">06</span>デバイス配列の API</a></li>
+        <li><a href="#multi-gpu"><span class="toc-num">07</span>複数 GPU・分割実行</a></li>
+        <li><a href="#c-api"><span class="toc-num">08</span>C ABI</a></li>
+        <li><a href="#limits"><span class="toc-num">09</span>制限・検証・実装</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <main class="ref-page acc-page">
+
+    <!-- =================================================================== -->
+    <!-- 01 概要と CPU 版との対応                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="overview" aria-labelledby="overview-title">
+      <h2 class="section-title" id="overview-title"><span class="sec-num">01</span>概要と CPU 版との対応</h2>
+      <ul class="acc-stats">
+        <li><span class="acc-stat-value">22 演算子</span><span class="acc-stat-label">一電子 11 種と二電子 11 種のすべてに CUDA カーネルがあり、微分 0〜2 次まで扱える</span></li>
+        <li><span class="acc-stat-value">別ライブラリ</span><span class="acc-stat-label"><code>libaoint_gpu</code> は任意で追加するライブラリ。CPU 版の <code>libaoint</code> は CUDA に依存しないまま</span></li>
+        <li><span class="acc-stat-value">cudart のみ</span><span class="acc-stat-label">外部への依存は CUDA ランタイムだけ。cuBLAS や cuSOLVER は使わない</span></li>
+        <li><span class="acc-stat-value">同じ引数</span><span class="acc-stat-label"><code>Evaluator</code> と出力配列の並びは CPU 版と共通。作業領域を <code>gpu::Workspace</code> に替える</span></li>
+      </ul>
+
+      <div class="prose acc-prose">
+        <h3>1.1 CPU 版のオブジェクトをそのまま使う</h3>
+        <p>GPU の関数は <code>libaoint::gpu</code> 名前空間の自由関数で、CPU 版で作った <code class="libaoint-api">BasisContext</code>、<code class="libaoint-api">Evaluator</code>、<code class="libaoint-api">GridPotentialEngine</code>、<code class="libaoint-api">ThreeCenterOverlapEngine</code> をそのまま受け取ります。演算子、パラメータ、微分次数、ブラケットの指定は CPU 版と同じで、出力配列の形と並び順も共通です。CPU 版との違いは次の 2 点です。</p>
+        <ul>
+          <li>作業領域として、<code class="libaoint-api">Workspace</code> の代わりに <code class="libaoint-api">gpu::Workspace</code> を渡します（<a href="#workspace">03 節</a>）。</li>
+          <li>シェルの組を 1 つずつ計算するのではなく、シェルの範囲（ブロック）や基底全体をまとめて計算します。1 回の呼び出しで多くの仕事を GPU に渡すためです。</li>
+        </ul>
+        <p>ホスト側の配列を渡してホスト側の配列で受け取る関数と、デバイス上の配列を直接受け渡す関数（名前の末尾が <code>_device</code>、<a href="#device-api">06 節</a>）の 2 系統があります。</p>
+      </div>
+
+      <h3 class="acc-caption">表 1-1　CPU 版と GPU 版の対応</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="CPU 版と GPU 版の対応">
+          <thead>
+            <tr><th scope="col">計算</th><th scope="col">CPU 版</th><th scope="col">GPU 版（<code>libaoint::gpu</code>）</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">一電子行列・2 中心行列（微分なし）</th>
+              <td><code>Evaluator::compute_matrix</code><br><code>Evaluator::compute_matrix_block</code></td>
+              <td><code class="libaoint-api">compute_matrix</code><br><code class="libaoint-api">compute_matrix_block</code></td>
+            </tr>
+            <tr>
+              <th scope="row">一電子積分とその微分</th>
+              <td><code>Evaluator::compute1</code><br><code>Evaluator::compute1_compact</code>（シェル対ごと）</td>
+              <td><code class="libaoint-api">compute1e_block</code><br><code class="libaoint-api">compute1e_compact_block</code>（シェル範囲）</td>
+            </tr>
+            <tr>
+              <th scope="row">2・3・4 中心の二電子積分とその微分</th>
+              <td><code>Evaluator::compute2c</code><br><code>Evaluator::compute3c</code><br><code>Evaluator::compute3c_block</code><br><code>Evaluator::compute2</code></td>
+              <td><code class="libaoint-api">compute2c_block</code><br><code class="libaoint-api">compute3c_block</code><br><code class="libaoint-api">compute4c_block</code></td>
+            </tr>
+            <tr>
+              <th scope="row">Fock 行列・勾配・ヘシアンの直接縮約</th>
+              <td><code>contract_fock</code><br><code>contract_2body_deriv1</code><br><code>contract_2body_deriv2</code></td>
+              <td>同じ名前の <code class="libaoint-api">contract_fock</code> など。密度フィッティング、分子軌道への変換、応答計算用の関数もある（<a href="#contraction">05 節</a>）</td>
+            </tr>
+            <tr>
+              <th scope="row">グリッド点の静電ポテンシャル</th>
+              <td><code>GridPotentialEngine::compute</code></td>
+              <td><code class="libaoint-api">compute_grid_potential</code>、<code class="libaoint-api">contract_grid_potential_to_grids</code> など</td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心重なり</th>
+              <td><code>ThreeCenterOverlapEngine::compute</code></td>
+              <td><code class="libaoint-api">compute_overlap_3c_block</code>、<code class="libaoint-api">contract_overlap_3c_to_aux</code> など</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>1.2 ホストとデバイスの役割</h3>
+        <p>基底、演算子の設定、Schwarz 上界の表は、CPU 版と同じホスト側のオブジェクトとして持ちます。<code class="libaoint-api">gpu::Workspace</code> は、そのうち計算に必要な分をデバイスへ転送して保持し、CUDA ストリームに処理を積みます。</p>
+      </div>
+
+      <figure class="acc-figure" aria-label="GPU バックエンドのデータの流れ">
+        <svg viewBox="0 0 880 404" role="img" aria-label="上段にホスト側のオブジェクト（BasisContext、Evaluator、SchwarzBounds と ShellBlockNorms、入力配列）、中段にスレッドごとの gpu::Workspace（CUDA ストリーム、デバイス上の数表、基底データのキャッシュ、スクラッチ領域）、その下に CUDA カーネル、最下段にホスト配列とデバイス配列の 2 通りの出力を示す構成図。">
+          <!-- 上段：ホスト側のオブジェクト -->
+          <rect x="16" y="14" width="848" height="112" rx="10" fill="#e3eeea" stroke="#0e5e56" stroke-width="1.5"/>
+          <text x="34" y="38" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#0e5e56" letter-spacing="1">HOST · CPU 版と共通のオブジェクト（そのまま渡す）</text>
+
+          <rect x="34" y="50" width="190" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="48" y="72" font-family="'IBM Plex Mono', monospace" font-size="12.5" font-weight="600" fill="#1b4f95">BasisContext</text>
+          <text x="48" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">シェルと原子の対応</text>
+          <text x="48" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">軌道基底・補助基底</text>
+
+          <rect x="238" y="50" width="190" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="252" y="72" font-family="'IBM Plex Mono', monospace" font-size="12.5" font-weight="600" fill="#1b4f95">const Evaluator</text>
+          <text x="252" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">演算子・パラメータ</text>
+          <text x="252" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">微分次数・ブラケット</text>
+
+          <rect x="442" y="50" width="212" height="62" rx="7" fill="#ffffff" stroke="#b9d4cd"/>
+          <text x="456" y="70" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">SchwarzBounds</text>
+          <text x="456" y="86" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">ShellBlockNorms</text>
+          <text x="456" y="104" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#33434b">スクリーニングの上界（任意）</text>
+
+          <rect x="668" y="50" width="178" height="62" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="682" y="72" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">D, C, grids, ...</text>
+          <text x="682" y="91" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#5a3a1a">密度行列・軌道係数</text>
+          <text x="682" y="106" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">グリッド点などの入力配列</text>
+
+          <!-- 矢印 -->
+          <path d="M180 126 V152 M440 126 V152 M700 126 V152" stroke="#0e5e56" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <polygon points="180,156 175,148 185,148" fill="#0e5e56"/>
+          <polygon points="440,156 435,148 445,148" fill="#0e5e56"/>
+          <polygon points="700,156 695,148 705,148" fill="#0e5e56"/>
+
+          <!-- 中段：gpu::Workspace -->
+          <rect x="16" y="158" width="848" height="106" rx="10" fill="#ffffff" stroke="#d3dcd8" stroke-width="1.5"/>
+          <text x="34" y="181" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#0e5e56" letter-spacing="1">gpu::Workspace · ホストのスレッド（CUDA ストリーム）ごとに 1 個</text>
+
+          <rect x="34" y="192" width="190" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="46" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">CUDA ストリーム</text>
+          <text x="46" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">自前で作るか、呼び出し側の</text>
+          <text x="46" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">ストリームに結び付ける</text>
+
+          <rect x="238" y="192" width="190" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="250" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">デバイス上の数表</text>
+          <text x="250" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">カーネルが参照する定数表</text>
+
+          <rect x="442" y="192" width="212" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="454" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">基底データのキャッシュ</text>
+          <text x="454" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">転送済みのシェルと、Schwarz</text>
+          <text x="454" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">上界順に並べたシェル対の表</text>
+
+          <rect x="668" y="192" width="178" height="58" rx="6" fill="#f5f6f3" stroke="#d3dcd8"/>
+          <text x="680" y="213" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" font-weight="700" fill="#14232c">スクラッチ領域</text>
+          <text x="680" y="232" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">必要に応じて大きくなり、</text>
+          <text x="680" y="245" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#25353d">呼び出しをまたいで再利用</text>
+
+          <!-- 下段：CUDA カーネル -->
+          <rect x="16" y="278" width="848" height="42" rx="8" fill="#14232c"/>
+          <text x="34" y="296" font-family="'IBM Plex Mono', monospace" font-size="11.5" font-weight="600" fill="#6fd1bf" letter-spacing="1">CUDA KERNELS</text>
+          <text x="34" y="312" font-family="'IBM Plex Sans JP', sans-serif" font-size="12" fill="#e8efec">一電子・グリッド・3 中心重なり　·　2・3・4 中心の二電子積分　·　密度行列・軌道係数との直接縮約</text>
+
+          <!-- 出力 -->
+          <path d="M230 320 V340 M650 320 V340" stroke="#0e5e56" stroke-width="1.5"/>
+          <polygon points="230,344 225,336 235,336" fill="#0e5e56"/>
+          <polygon points="650,344 645,336 655,336" fill="#0e5e56"/>
+
+          <rect x="16" y="346" width="420" height="46" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="30" y="365" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">double* out（ホスト配列）</text>
+          <text x="30" y="382" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">結果をホストへ転送し、完了を待ってから戻る</text>
+
+          <rect x="444" y="346" width="420" height="46" rx="7" fill="#fff6ec" stroke="#f0d9bf"/>
+          <text x="458" y="365" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#a14a15">double* d_out（デバイス配列、*_device）</text>
+          <text x="458" y="382" font-family="'IBM Plex Sans JP', sans-serif" font-size="11" fill="#5a3a1a">ホストを経由せず、ストリーム上で直接書き込む</text>
+        </svg>
+        <figcaption><strong>図 1-1　GPU バックエンドのデータの流れ。</strong>基底と演算子の設定はホスト側のオブジェクトのまま渡します。<code>gpu::Workspace</code> が CUDA ストリーム、デバイス上の数表、転送済みの基底データ、スクラッチ領域を持ち、カーネルの結果はホスト配列かデバイス配列のどちらかに書き込まれます。</figcaption>
+      </figure>
+
+      <div class="prose acc-prose">
+        <h3>1.3 ヘッダー</h3>
+        <p>GPU の API は <code>&lt;libaoint.hpp&gt;</code> には含まれません。GPU を使うソースファイルで、<code>&lt;libaoint/gpu.hpp&gt;</code> を追加でインクルードします。どのヘッダーも <code>&lt;cuda_runtime.h&gt;</code> を取り込まないので、CUDA 用のコンパイラ（<code>nvcc</code>）を使わずに通常の C++17 コンパイラでコンパイルできます。CUDA のストリームは <code>void*</code> として受け渡します。</p>
+      </div>
+
+      <h3 class="acc-caption">表 1-2　GPU バックエンドの公開ヘッダー</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU バックエンドの公開ヘッダー">
+          <thead>
+            <tr><th scope="col">ヘッダー</th><th scope="col">内容</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code>&lt;libaoint/gpu.hpp&gt;</code></th><td>下の C++ ヘッダー 6 本をまとめてインクルードする一括ヘッダー</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/workspace.h&gt;</code></th><td><code class="libaoint-api">gpu::Workspace</code>、<code class="libaoint-api">is_available</code>、<code class="libaoint-api">device_count</code>、<code class="libaoint-api">FallbackPolicy</code>、<code class="libaoint-api">unsupported_operation</code>（<a href="#workspace">03 節</a>）</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/evaluator.h&gt;</code></th><td>行列全体とシェル範囲ブロックの評価（<a href="#evaluation">04 節</a>）</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/grid_potential.h&gt;</code><br><code>&lt;libaoint/gpu/overlap_3c.h&gt;</code></th><td>グリッド点の静電ポテンシャルと 3 中心重なりの評価・縮約（<a href="#evaluation">04 節</a>）</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/contraction.h&gt;</code></th><td>密度行列・軌道係数との直接縮約と、オプション構造体を使う統合 API（<a href="#contraction">05 節</a>）</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/device_api.h&gt;</code></th><td>デバイス上の配列を直接受け渡す <code>*_device</code> 関数（<a href="#device-api">06 節</a>）</td></tr>
+            <tr><th scope="row"><code>&lt;libaoint/gpu/c_api.h&gt;</code></th><td>C99 互換の C ABI（<code>libaoint_gpu_*</code>）。<code>gpu.hpp</code> には含まれないので個別にインクルードする（<a href="#c-api">08 節</a>）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>関数ごとの引数と出力の仕様は <a href="api.html#gpu">API リファレンスの 13 節</a>にまとめています。</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 02 ビルドとリンク                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="build" aria-labelledby="build-title">
+      <h2 class="section-title" id="build-title"><span class="sec-num">02</span>ビルドとリンク</h2>
+      <div class="prose acc-prose">
+        <p>GPU バックエンドは既定ではビルドされません。CMake の設定時に <code>LIBAOINT_ENABLE_CUDA=ON</code> を指定すると、CPU 版の <code>libaoint</code> に加えて <code>libaoint_gpu</code> がビルドされます。CPU 版のライブラリの中身は、このオプションの有無で変わりません。</p>
+
+        <h3>2.1 必要なもの</h3>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU バックエンドのビルドと実行に必要なもの">
+          <thead>
+            <tr><th scope="col">必要なもの</th><th scope="col">使う場面</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">CUDA Toolkit（<code>nvcc</code>）</th><td class="acc-nw">ビルド時</td><td>CMake が CUDA 言語を有効にし、<code>find_package(CUDAToolkit)</code> でツールキットを探します。<code>nvcc</code> に <code>PATH</code> を通しておくか、<code>CUDAToolkit_ROOT</code> で場所を指定します。</td></tr>
+            <tr><th scope="row">C++20 コンパイラと CMake 3.20 以降</th><td class="acc-nw">ビルド時</td><td>CPU 版と同じです（<a href="build.html">ビルド方法とプログラムへのリンク</a>）。</td></tr>
+            <tr><th scope="row">NVIDIA GPU とドライバ</th><td class="acc-nw">実行時</td><td>実行するマシンに、ビルドで指定した世代（<code>CMAKE_CUDA_ARCHITECTURES</code>）の GPU が必要です。GPU がないマシンでは <code class="libaoint-api">is_available</code>() が <code>false</code> を返します。</td></tr>
+            <tr><th scope="row">CUDA ランタイム（<code>cudart</code>）</th><td class="acc-nw">リンク時・実行時</td><td><code>libaoint_gpu</code> が使う CUDA のライブラリは <code>cudart</code> だけです。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>2.2 ビルドとインストール</h3>
+        <pre><code>cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j
+cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
+        <p>インストールすると、CPU 版のファイルに加えて次のものが入ります。<code>LIBAOINT_ENABLE_CUDA=OFF</code> のインストールには、GPU 用のヘッダーも含まれません。</p>
+      </div>
+
+      <h3 class="acc-caption">表 2-1　CUDA を有効にしたビルドで追加されるもの</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="CUDA を有効にしたビルドで追加されるもの">
+          <thead>
+            <tr><th scope="col">種類</th><th scope="col">名前</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">ライブラリ</th><td class="acc-mono">libaoint_gpu.a</td><td>既定は静的ライブラリです。<code>BUILD_SHARED_LIBS=ON</code> では共有ライブラリになります。</td></tr>
+            <tr><th scope="row">CMake ターゲット</th><td class="acc-mono">libaoint::gpu</td><td><code>libaoint::libaoint</code> を公開依存として持つので、これ 1 つをリンクすれば CPU 版もリンクされます。</td></tr>
+            <tr><th scope="row">pkg-config</th><td class="acc-mono">libaoint_gpu</td><td><code>libaoint_gpu.pc</code>。<code>Requires: libaoint</code> を持ちます。</td></tr>
+            <tr><th scope="row">ヘッダー</th><td class="acc-mono">libaoint/gpu.hpp, libaoint/gpu/*.h</td><td><a href="#overview">表 1-2</a> の 8 本です。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3 id="cuda-arch">2.3 対象とする GPU の世代（<code>CMAKE_CUDA_ARCHITECTURES</code>）</h3>
+        <p>生成するコードが対象とする GPU の世代は、CMake の標準変数 <code>CMAKE_CUDA_ARCHITECTURES</code> で決まります。指定しなかったときは、次の順で決まります。</p>
+        <ol>
+          <li><code>nvidia-smi</code> が使えるときは、そのマシンに載っている GPU の Compute Capability を調べ、その値を使います（たとえば 8.6 なら <code>86</code>）。</li>
+          <li>調べられなかったときは、<code>75;80;86;89;90</code> を使います。</li>
+        </ol>
+        <p>ビルドするマシンと実行するマシンが違うときは、実行するマシンの GPU に合わせて明示的に指定してください。</p>
+        <pre><code># 実行する GPU の Compute Capability が 8.0 と 9.0 の場合
+cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
+
+        <h3 id="link-gpu">2.4 自分のプログラムにリンクする</h3>
+        <p>CMake を使うプログラムでは、<code>libaoint::gpu</code> をリンクします。利用する側のプロジェクトで CUDA 言語を有効にする必要はなく、ソースは通常の C++ コンパイラでコンパイルされます。CUDA を有効にしてビルドした libaoint の <code>find_package</code> は CUDA Toolkit も探すので、利用する側のマシンにも CUDA Toolkit が必要です。</p>
+        <pre><code>cmake_minimum_required(VERSION 3.20)
+project(my_app LANGUAGES CXX)
+
+find_package(libaoint CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE libaoint::gpu)    # libaoint::libaoint も一緒にリンクされる</code></pre>
+        <p>CMake を使わないときは、pkg-config の <code>libaoint_gpu</code> を使います。静的ライブラリをリンクするので <code>--static</code> を付けます。CUDA のライブラリがリンカの既定の検索先にないときは、その場所を <code>-L</code> で加えてください。</p>
+        <pre><code>c++ -std=c++17 -O2 $(pkg-config --cflags libaoint_gpu) main.cpp \
+    $(pkg-config --libs --static libaoint_gpu) -L/usr/local/cuda/lib64 -o my_app</code></pre>
+
+        <h3 id="gpu-tests">2.5 テスト</h3>
+        <p>テストを有効にしたビルドには、GPU 用のテストが 2 つ加わります。どちらも、実行時に使える CUDA デバイスがなければスキップされます（終了コード 77）。</p>
+        <pre><code>ctest --test-dir build-cuda -R gpu --output-on-failure</code></pre>
+        <ul>
+          <li><code>gpu</code>（<code>tests/test_gpu.cpp</code>）：C++ の API の結果を CPU 版の結果と照合します。</li>
+          <li><code>gpu_c_api</code>（<code>tests/test_gpu_c_api.c</code>）：C ABI の結果と引数の検査を確かめます。</li>
+        </ul>
+        <p>CUDA Toolkit のないマシンでは、<code>tools/verify_gpu_host.py</code> で GPU 用のソースがコンパイル・リンクできることを確かめられます。CUDA ランタイムを模したヘッダーを使ってホストのコンパイラでコンパイルするもので、カーネルは実行しません。</p>
+        <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+python3 tools/verify_gpu_host.py --build-dir build</code></pre>
+
+        <h3 id="gpu-troubleshooting">2.6 うまくいかないとき</h3>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU バックエンドのビルドと実行で起きやすい問題">
+          <thead>
+            <tr><th scope="col">症状</th><th scope="col">原因と対処</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">設定時に <code>nvcc fatal : Unsupported gpu architecture 'compute_61'</code> のように止まる</th>
+              <td>自動で調べた GPU の世代を、インストールされている CUDA Toolkit の <code>nvcc</code> が対象にできません（新しい Toolkit は古い世代の GPU を対象から外しています）。その GPU で実行するには、その世代に対応した版の CUDA Toolkit を使います。別のマシンで実行するバイナリを作るだけなら、<a href="#cuda-arch">2.3</a> のように <code>CMAKE_CUDA_ARCHITECTURES</code> を明示します。</td>
+            </tr>
+            <tr>
+              <th scope="row">設定時に CUDA のコンパイラやツールキットが見つからない</th>
+              <td><code>nvcc</code> に <code>PATH</code> を通すか、<code>-DCUDAToolkit_ROOT=/path/to/cuda</code> を指定します。</td>
+            </tr>
+            <tr>
+              <th scope="row">リンク時に <code>-lcudart</code> が見つからない</th>
+              <td>pkg-config やコマンドラインでリンクするときは、CUDA のライブラリの場所を <code>-L</code> で加えます（<a href="#link-gpu">2.4</a>）。CMake の <code>libaoint::gpu</code> を使うときは自動で解決されます。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>is_available()</code> が <code>false</code> を返す</th>
+              <td>CUDA ランタイムがデバイスを 1 つも見つけられていません。ドライバの状態と、<code>CUDA_VISIBLE_DEVICES</code> などでデバイスを隠していないかを確認します。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 03 gpu::Workspace                                                   -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="workspace" aria-labelledby="workspace-title">
+      <h2 class="section-title" id="workspace-title"><span class="sec-num">03</span>gpu::Workspace：デバイス・ストリーム・作業領域</h2>
+      <div class="prose acc-prose">
+        <p><code class="libaoint-api">gpu::Workspace</code> は、GPU の関数すべてに渡す作業領域です。使うデバイスの番号、処理を積む CUDA ストリーム、デバイス上の数表、転送済みの基底データ、スクラッチ領域を 1 つにまとめて持ちます。まず <code class="libaoint-api">is_available</code>() で GPU が使えるかを確かめ、使えるときに作ります。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">入力データ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — GPU の確認と Workspace の作成</span></div>
+          <pre><code>if (!libaoint::<span class="libaoint-api">gpu::is_available</span>()) {
+    // 使える CUDA デバイスがない：CPU 版（libaoint::contract_fock など）に切り替える
+    return;
+}
+const int ngpu = libaoint::<span class="libaoint-api">gpu::device_count</span>();    // プロセスから見える GPU の数
+
+// (a) Workspace が自分でストリームを作って所有する
+libaoint::<span class="libaoint-api">gpu::Workspace</span> gws(<span class="sample-input">/*device_id=*/0</span>);
+
+// (b) 呼び出し側のストリーム（cudaStream_t を void* で渡す）に結び付ける
+libaoint::<span class="libaoint-api">gpu::Workspace</span> gws_ext =
+    libaoint::<span class="libaoint-api">gpu::Workspace::from_cuda_stream</span>(<span class="sample-input">/*device_id=*/0</span>, my_stream);
+
+// ... gws を使って積分を計算する（同じ基底を使うかぎり、作り直さずに使い回す） ...
+
+gws.<span class="libaoint-api">synchronize</span>();    // ストリームに積まれた処理の完了を待つ
+gws.<span class="libaoint-api">release</span>();        // デバイス上のスクラッチ領域と基底データのキャッシュを解放する</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">表 3-1　<code>gpu::Workspace</code> と関連する関数</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="gpu::Workspace と関連する関数">
+          <thead>
+            <tr><th scope="col">関数</th><th scope="col">説明</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code><span class="libaoint-api">is_available</span>()</code><br><code><span class="libaoint-api">device_count</span>()</code></th><td>使える CUDA デバイスが 1 つ以上あるかどうか（<code>bool</code>）と、プロセスから見えるデバイスの数（<code>int</code>、なければ 0）を返します。どちらも例外を送出しません。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace</span>(device_id, policy)</code></th><td>デバイス <code>device_id</code>（既定は 0）の上に作業領域を作ります。ストリームは Workspace が作って所有します。<code>device_id</code> が負のとき、または <code>device_count()</code> 以上のときは <code>std::invalid_argument</code> を送出します。<code>policy</code> は <a href="#fallback">3.2</a> の <code class="libaoint-api">FallbackPolicy</code> で、既定は <code>FallbackPolicy::error</code> です。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>呼び出し側が持つ <code>cudaStream_t</code>（<code>void*</code> として渡す）に結び付けた作業領域を作ります。ストリームの所有権は呼び出し側に残ります。ストリームは <code>device_id</code> のデバイスのもので、Workspace より長く生きている必要があります。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>デバイスの番号と、処理を積んでいるストリーム（<code>cudaStream_t</code> を <code>void*</code> にしたもの）を返します。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>ストリームに積まれた処理がすべて終わるまで、呼び出したスレッドを待たせます。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>ストリームの完了を待ち、デバイス上に確保したスクラッチ領域と基底データのキャッシュを解放します。デバイスメモリをほかの処理に明け渡したいときに使います。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">set_fallback_policy</span>(policy)</code><br><code><span class="libaoint-api">fallback_policy</span>()</code></th><td>GPU のカーネルがない構成を渡したときの扱い（<a href="#fallback">3.2</a>）を設定・取得します。</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3>3.1 使い方の決まり</h3>
+        <ol class="steps">
+          <li><div><strong>1 つの Workspace を複数のスレッドから同時に使わない。</strong><code class="libaoint-api">gpu::Workspace</code> はスレッド安全ではありません。ホストのスレッド（または CUDA ストリーム）ごとに 1 個作ります。コピーはできず、ムーブだけができます。</div></li>
+          <li><div><strong>作ったら使い回す。</strong>Workspace は、デバイスへ転送した基底データとスクラッチ領域を呼び出しをまたいで保持します。SCF の反復のように同じ基底で繰り返し呼ぶときは、反復の外で 1 回だけ作ってください。</div></li>
+          <li><div><strong><code>Evaluator</code> は CPU 版と同じく共有できる。</strong>GPU の関数は <code class="libaoint-api">Evaluator</code> を <code>const</code> 参照で受け取り、書き換えません。設定を済ませた 1 個を、複数の Workspace（複数のスレッドやデバイス）から使えます。</div></li>
+          <li><div><strong>最初に <code>initialize()</code> を呼ぶ。</strong>CPU 版と同じく、ライブラリを使う前に <code class="libaoint-api">initialize</code>()、使い終えたら <code class="libaoint-api">finalize</code>() を呼びます。</div></li>
+        </ol>
+
+        <h3 id="fallback">3.2 エラーと <code>FallbackPolicy</code></h3>
+        <p>引数に問題があるとき、GPU の関数は CPU 版と同じ種類の例外を送出します。GPU に特有のものは <code class="libaoint-api">gpu::unsupported_operation</code> と、CUDA ランタイムのエラーです。</p>
+      </div>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU の関数が送出する例外">
+          <thead>
+            <tr><th scope="col">例外</th><th scope="col">送出される場合</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code class="libaoint-api">gpu::unsupported_operation</code><br>（<code>std::logic_error</code> の派生）</th><td>GPU のカーネルがない演算子・構成を渡したとき。</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">lmax_exceeded</code></th><td>シェルの角運動量が、その微分次数での上限（<a href="#evaluation">表 4-2</a>）を超えているとき。</td></tr>
+            <tr><th scope="row"><code>std::logic_error</code><br><code>std::invalid_argument</code></th><td><code>Evaluator</code> のブラケットや微分次数が関数の前提と合わないとき、範囲の指定が不正なとき、デバイスの番号が範囲外のときなど。</td></tr>
+            <tr><th scope="row"><code>std::runtime_error</code></th><td>CUDA ランタイムの呼び出しが失敗したとき（デバイスメモリの不足など）。メッセージに CUDA のエラー文字列が入ります。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p><code class="libaoint-api">FallbackPolicy</code> は、GPU のカーネルがない構成を渡したときの扱いを Workspace ごとに選ぶ設定で、既定の <code>FallbackPolicy::error</code>（<code>unsupported_operation</code> を送出する）と <code>FallbackPolicy::cpu_fallback</code>（CPU 版に処理を任せる）があります。現在の実装では、22 種の演算子はどれも GPU のカーネルで処理され、CPU 版に処理を任せる経路を通る関数はありません。そのため、どちらを設定しても計算は GPU で行われます。</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 04 行列・ブロックの評価                                             -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="evaluation" aria-labelledby="evaluation-title">
+      <h2 class="section-title" id="evaluation-title"><span class="sec-num">04</span>行列・ブロックの評価</h2>
+      <div class="prose acc-prose">
+        <p>積分の値そのものが必要なときは、行列全体か、シェルの範囲で切り出したブロックをまとめて計算します。シェルの範囲はどれも半開区間 <code>[begin, end)</code> で、出力は呼び出し側が確保したホスト配列に行優先で書き込まれます。出力の先頭の添字はシェルセット（多成分の演算子の成分や、微分の成分）で、その数と並び順は CPU 版の <code class="libaoint-api">Evaluator</code> と同じです（<a href="derivatives.html">計算できる微分</a>）。</p>
+      </div>
+
+      <h3 class="acc-caption">表 4-1　行列・ブロックを評価する関数（<code>&lt;libaoint/gpu/evaluator.h&gt;</code>）</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="行列・ブロックを評価する関数">
+          <thead>
+            <tr><th scope="col">関数</th><th scope="col">対象とする <code>Evaluator</code></th><th scope="col">出力 <code>out</code> の形</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute_matrix</code></th>
+              <td>一電子（<code>x_x</code>）または 2 中心（<code>xs_xs</code>）、微分 0</td>
+              <td class="acc-mono">[nshellsets, nbf_bra, nbf_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute_matrix_block</code></th>
+              <td>同上。bra と ket のシェル範囲を指定する</td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute1e_block</code></th>
+              <td>一電子（<code>x_x</code>）、微分 0〜2。<code>Evaluator::compute1</code> と同じシェルセットを返す</td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute1e_compact_block</code></th>
+              <td>同上。<code>Evaluator::compute1_compact</code> と同じく、核引力の仲間と opVop の 2 次微分で恒等的に 0 になる異なる電荷間のブロックを省く</td>
+              <td class="acc-mono">[ncompact_shellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute2c_block</code></th>
+              <td>2 中心の二電子（<code>xs_xs</code>）、微分 0〜2</td>
+              <td class="acc-mono">[nshellsets, nbf_sub_bra, nbf_sub_ket]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute3c_block</code></th>
+              <td>3 中心の二電子（<code>xs_xx</code> または <code>xx_xs</code>）、微分 0〜2</td>
+              <td class="acc-mono">[nshellsets, n1, n2, n3]</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">compute4c_block</code></th>
+              <td>4 中心の二電子（<code>xx_xx</code>）、微分 0〜2</td>
+              <td class="acc-mono">[nshellsets, n1, n2, n3, n4]</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>二電子積分のブロックを計算する関数は、最後の引数 <code>cutoff</code> で、上界がその値を下回るシェルの組を省きます。省いた部分には 0 が入ります。<code>cutoff</code> を省略したとき（負の値）は <code>Evaluator</code> の <code>precision</code> を使い、<code>cutoff = 0</code> では何も省きません。</p>
+        <p>角運動量の上限は CPU 版と同じで、微分次数ごとに決まります。上限を超えるシェルを含む範囲を渡すと <code class="libaoint-api">lmax_exceeded</code> が送出されます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 4-2　微分次数ごとのシェルセット数と角運動量の上限</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="微分次数ごとのシェルセット数と角運動量の上限">
+          <thead>
+            <tr><th scope="col">積分</th><th scope="col">微分 0</th><th scope="col">微分 1</th><th scope="col">微分 2</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">一電子（<code>x_x</code>）</th>
+              <td>ℓ ≤ 6（opVop は ℓ ≤ 5）</td>
+              <td>ℓ ≤ 5（opVop は ℓ ≤ 4）</td>
+              <td>ℓ ≤ 4（opVop は ℓ ≤ 3）</td>
+            </tr>
+            <tr>
+              <th scope="row">2 中心の二電子（<code>xs_xs</code>）</th>
+              <td>1 セット、ℓ ≤ 7</td>
+              <td>6 セット、ℓ ≤ 6</td>
+              <td>21 セット、ℓ ≤ 5</td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心の二電子（<code>xs_xx</code>・<code>xx_xs</code>）</th>
+              <td>1 セット、補助 ℓ ≤ 7、軌道 ℓ ≤ 6</td>
+              <td>9 セット、補助 ℓ ≤ 6、軌道 ℓ ≤ 5</td>
+              <td>45 セット、補助 ℓ ≤ 5、軌道 ℓ ≤ 4</td>
+            </tr>
+            <tr>
+              <th scope="row">4 中心の二電子（<code>xx_xx</code>）</th>
+              <td>1 セット、ℓ ≤ 6</td>
+              <td>12 セット、ℓ ≤ 5</td>
+              <td>78 セット、ℓ ≤ 4</td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心重なり</th>
+              <td>1 セット、ℓ ≤ 7</td>
+              <td>9 セット、ℓ ≤ 6</td>
+              <td>45 セット、ℓ ≤ 5</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>一電子積分のシェルセット数は演算子によって変わります（<a href="derivatives.html">計算できる微分</a>の表を参照）。</p>
+
+        <h3 id="evaluation-sample">4.1 サンプルコード</h3>
+        <p><a href="guide/basis-context.html#from-shells">ガイド 03</a> の <code>host_h2o.hpp</code>（H₂O / STO-3G）を使い、重なり行列、核引力行列、運動エネルギーの 1 次微分、電子反発積分のテンソルを GPU で計算します。次のコードを <code>gpu_matrices.cpp</code> として保存します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">ホスト側のデータ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_matrices.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const int nsh = ctx.<span class="libaoint-api">nshells</span>();
+        <span class="libaoint-api">gpu::Workspace</span> gws(0);
+
+        // 重なり行列 S と核引力行列 V（微分 0 の行列全体）
+        const <span class="libaoint-api">Evaluator</span> s_ev(ctx, <span class="libaoint-api">Operator::overlap</span>);
+        <span class="libaoint-api">Evaluator</span> v_ev(ctx, <span class="libaoint-api">Operator::nuclear</span>);
+        v_ev.<span class="libaoint-api">set_params</span>(<span class="sample-input">point_charges</span>(atoms));
+        std::vector&lt;double&gt; S(nbf * nbf), V(nbf * nbf);
+        <span class="libaoint-api">gpu::compute_matrix</span>(s_ev, S.data(), gws);
+        <span class="libaoint-api">gpu::compute_matrix</span>(v_ev, V.data(), gws);
+
+        // 運動エネルギーの 1 次微分：[nshellsets, nbf, nbf]（6 セット）
+        const <span class="libaoint-api">Evaluator</span> t_d1(ctx, <span class="libaoint-api">Operator::kinetic</span>, <span class="sample-input">/*deriv_order=*/1</span>);
+        std::vector&lt;double&gt; dT(t_d1.<span class="libaoint-api">nshellsets</span>() * nbf * nbf);
+        <span class="libaoint-api">gpu::compute1e_block</span>(t_d1, 0, nsh, 0, nsh, dT.data(), gws);
+
+        // 4 中心の電子反発積分 (μν|λσ) をテンソルごと：[1, nbf, nbf, nbf, nbf]
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+        std::vector&lt;double&gt; G(nbf * nbf * nbf * nbf);
+        <span class="libaoint-api">gpu::compute4c_block</span>(eri, 0, nsh, 0, nsh, 0, nsh, 0, nsh, G.data(), gws);
+
+        std::printf("S[0,0] = %.10f\n", S[0]);
+        std::printf("V[0,0] = %.10f\n", V[0]);
+        std::printf("dT sets = %zu\n", t_d1.<span class="libaoint-api">nshellsets</span>());
+        std::printf("(00|00) = %.10f\n", G[0]);
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <div class="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <p><strong>4 中心のテンソルは大きさに注意：</strong><code class="libaoint-api">compute4c_block</code> の出力は基底関数の数の 4 乗に比例します。大きな分子で Fock 行列や勾配を作るときは、テンソルを作らずに密度行列と直接縮約する <a href="#contraction">05 節</a>の関数を使ってください。テンソルが必要なときは、シェルの範囲を区切って少しずつ計算します。</p>
+        </div>
+
+        <h3 id="extensions">4.2 グリッド点の静電ポテンシャルと 3 中心重なり</h3>
+        <p><code class="libaoint-api">GridPotentialEngine</code> と <code class="libaoint-api">ThreeCenterOverlapEngine</code> にも GPU 版があります。シェルの組ごとに値を返す関数のほか、基底全体を密度行列や係数ベクトルと縮約する関数があります（<a href="esp/potential.html">静電ポテンシャルのガイド</a>、<a href="overlap-3c.html">3 中心重なりのガイド</a>）。</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — 静電ポテンシャルの縮約と 3 中心重なりのテンソル</span></div>
+          <pre><code>// グリッド点 R_g での静電ポテンシャル：pot[g] = Σ D_μν &lt;μ| 1/|r − R_g| |ν&gt;
+const std::vector&lt;std::array&lt;double, 3&gt;&gt; grids = {{0.0, 0.0, 2.0}, {0.0, 0.0, 4.0}};
+const libaoint::<span class="libaoint-api">GridPotentialEngine</span> esp(ctx.<span class="libaoint-api">max_l</span>());
+std::vector&lt;double&gt; pot(grids.size());
+libaoint::<span class="libaoint-api">gpu::contract_grid_potential_to_grids</span>(esp, ctx, D.data(), grids, pot.data(), gws);
+
+// 3 中心重なり &lt;s1 s2 s3&gt; のテンソル：[1, nbf, nbf, nbf]
+const libaoint::<span class="libaoint-api">ThreeCenterOverlapEngine</span> ovlp3(ctx.<span class="libaoint-api">max_l</span>());
+std::vector&lt;double&gt; S3(nbf * nbf * nbf);
+libaoint::<span class="libaoint-api">gpu::compute_overlap_3c_block</span>(ovlp3, ctx, 0, nsh, 0, nsh, 0, nsh, S3.data(), gws);</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">表 4-3　グリッド点の静電ポテンシャルと 3 中心重なりの関数</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="グリッド点の静電ポテンシャルと 3 中心重なりの関数">
+          <thead>
+            <tr><th scope="col">関数</th><th scope="col">計算する量</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row"><code class="libaoint-api">compute_grid_potential</code></th><td>シェル対 1 つについて、全グリッド点での積分 <span class="math">⟨a | K(|r − R<sub>g</sub>|) | b⟩</span> とその 1 次・2 次微分。出力の並びは <code>GridPotentialEngine::compute</code> と同じ</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_to_grids</code></th><td>密度行列 <var>D</var> と縮約した、グリッド点ごとのポテンシャル（微分 0、長さ <code>ngrids</code>）、グリッド点の座標についての 1 次微分（<code>[ngrids, 3]</code>）、2 次微分（<code>[ngrids, 6]</code>、xx, xy, xz, yy, yz, zz の順）</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_from_grids</code></th><td>グリッド点の重み（点電荷）から作る軌道基底の行列 <span class="math">V<sub>μν</sub> = Σ<sub>g</sub> w<sub>g</sub> ⟨μ | K(|r − R<sub>g</sub>|) | ν⟩</span></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_grid_potential_deriv1</code><br><code class="libaoint-api">contract_grid_potential_deriv2</code></th><td><span class="math">E = Σ<sub>g,μ,ν</sub> w<sub>g</sub> D<sub>μν</sub> ⟨μ | K(|r − R<sub>g</sub>|) | ν⟩</span> の、原子核の座標とグリッド点の座標についての勾配とヘシアン</td></tr>
+            <tr><th scope="row"><code class="libaoint-api">compute_overlap_3c_block</code></th><td>3 つのシェル範囲についての 3 中心重なり <span class="math">⟨s₁ s₂ s₃⟩</span> とその 1 次・2 次微分。出力は <code>[nderiv_sets, n1, n2, n3]</code></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_overlap_3c_to_aux</code><br><code class="libaoint-api">contract_overlap_3c_from_aux</code></th><td><span class="math">s<sub>P</sub> = Σ<sub>μν</sub> ⟨P μ ν⟩ D<sub>μν</sub></span> と <span class="math">V<sub>μν</sub> = Σ<sub>P</sub> c<sub>P</sub> ⟨P μ ν⟩</span></td></tr>
+            <tr><th scope="row"><code class="libaoint-api">contract_overlap_3c_deriv1</code><br><code class="libaoint-api">contract_overlap_3c_deriv2</code></th><td><span class="math">Σ<sub>P,μ,ν</sub> c<sub>P</sub> D<sub>μν</sub> ⟨P μ ν⟩</span> の原子核の座標についての勾配とヘシアン</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 05 直接縮約                                                         -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="contraction" aria-labelledby="contraction-title">
+      <h2 class="section-title" id="contraction-title"><span class="sec-num">05</span>密度行列・軌道係数との直接縮約</h2>
+      <div class="prose acc-prose">
+        <p>Fock 行列、勾配、ヘシアンのように、積分を密度行列や分子軌道の係数と縮約した量だけが必要なときは、<code>&lt;libaoint/gpu/contraction.h&gt;</code> の <code>contract_*</code> 関数を使います。積分のテンソルをホストに持ち帰らず、デバイスの上で縮約まで済ませます。行列はどれも行優先の <code>double</code> の配列です。出力配列の内容は呼び出しのたびに書き直され、前の内容に足し込まれることはありません。</p>
+
+        <h3 id="contraction-sample">5.1 サンプルコード：J・K 行列と勾配</h3>
+        <p><code>host_h2o.hpp</code>（H₂O / STO-3G）と、<a href="eri/jk.html#sample">電子反発積分のガイド</a>と同じ固定した対称行列 <var>D</var><sub>μν</sub> = 1 / (1 + μ + ν) を使い、<var>J</var>・<var>K</var> 行列と二電子エネルギーの勾配を GPU で計算して、CPU 版の結果との差の最大値を表示します。次のコードを <code>gpu_fock.cpp</code> として保存します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">ホスト側のデータ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_fock.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) {    // CUDA デバイスがなければ CPU 版を使う
+        std::printf("no usable CUDA device\n");
+        <span class="libaoint-api">finalize</span>();
+        return 0;
+    }
+    {
+        const std::vector&lt;<span class="sample-input">HostAtom</span>&gt; atoms = <span class="sample-input">h2o_atoms</span>();
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(atoms, <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const std::size_t natoms = atoms.size();
+
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        const double cutoff = 1e-12;
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);                       // 積分値
+        const <span class="libaoint-api">Evaluator</span> eri_d1(ctx, <span class="libaoint-api">Operator::coulomb</span>, <span class="sample-input">/*deriv_order=*/1</span>); // 1 次微分
+
+        <span class="libaoint-api">gpu::Workspace</span> gws(<span class="sample-input">/*device_id=*/0</span>);    // スレッド（ストリーム）ごとに 1 個
+
+        // J と K：ホスト配列を渡し、ホスト配列で受け取る
+        std::vector&lt;double&gt; J(nbf * nbf), K(nbf * nbf);
+        <span class="libaoint-api">gpu::contract_fock</span>(eri, D.data(), J.data(), K.data(), gws, cutoff);
+
+        // 閉殻 RHF の二電子エネルギー勾配（j_scale = 1, k_scale = 0.5）
+        std::vector&lt;double&gt; grad(3 * natoms);
+        <span class="libaoint-api">gpu::contract_2body_deriv1</span>(eri_d1, D.data(), grad.data(), gws,
+                                   <span class="sample-input">/*j_scale=*/1.0</span>, <span class="sample-input">/*k_scale=*/0.5</span>, cutoff);
+
+        // CPU 版（引数の並びは同じ）と比べる
+        <span class="libaoint-api">Workspace</span> ws;
+        std::vector&lt;double&gt; J_cpu(nbf * nbf), K_cpu(nbf * nbf), grad_cpu(3 * natoms);
+        <span class="libaoint-api">contract_fock</span>(eri, D.data(), J_cpu.data(), K_cpu.data(), ws, cutoff);
+        <span class="libaoint-api">contract_2body_deriv1</span>(eri_d1, D.data(), grad_cpu.data(), ws, 1.0, 0.5, cutoff);
+
+        double dj = 0.0, dk = 0.0, dg = 0.0;
+        for (std::size_t i = 0; i &lt; nbf * nbf; ++i) {
+            dj = std::max(dj, std::abs(J[i] - J_cpu[i]));
+            dk = std::max(dk, std::abs(K[i] - K_cpu[i]));
+        }
+        for (std::size_t i = 0; i &lt; 3 * natoms; ++i) {
+            dg = std::max(dg, std::abs(grad[i] - grad_cpu[i]));
+        }
+        std::printf("max |J_gpu - J_cpu| = %.1e\n", dj);
+        std::printf("max |K_gpu - K_cpu| = %.1e\n", dk);
+        std::printf("max |g_gpu - g_cpu| = %.1e\n", dg);
+    }   // gpu::Workspace はここで破棄される
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <p>リポジトリ直下に <a href="guide/host_h2o.hpp" download><code>host_h2o.hpp</code></a> と <code>gpu_fock.cpp</code> を置き、<a href="#build">02 節</a>のとおり <code>build-cuda</code> にビルドしてあるとき、次のようにコンパイルします。</p>
+        <pre><code>c++ -std=c++17 -O2 -Iinclude gpu_fock.cpp \
+    build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+    -L/usr/local/cuda/lib64 -lcudart -pthread -o gpu_fock</code></pre>
+        <p><code>cutoff</code> と密度行列を使ったスクリーニングの意味は CPU 版と同じです（<a href="eri/jk.html#screening">電子反発積分のガイド</a>、<a href="schwarz-screening.html">Cauchy–Schwarz 上界による厳密スクリーニング</a>）。<code>cutoff</code> が正で、<code class="libaoint-api">Evaluator</code> に <code class="libaoint-api">SchwarzBounds</code> を設定していないときは、必要な上界を内部で計算して Workspace に保持します。<code class="libaoint-api">compute_shell_block_norms</code> で作った <code class="libaoint-api">ShellBlockNorms</code> を最後の引数に渡すと、密度行列のノルムの計算を複数の呼び出しで共有できます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 5-1　直接縮約の関数（<code>&lt;libaoint/gpu/contraction.h&gt;</code>）</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="直接縮約の関数">
+          <thead>
+            <tr><th scope="col">用途と対象の <code>Evaluator</code></th><th scope="col">関数</th><th scope="col">出力</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Fock 行列（<var>J</var>・<var>K</var>）<br>（4 中心、微分 0）</th>
+              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code>（複数の密度行列）</td>
+              <td><var>J</var>・<var>K</var>：<code>[nbf, nbf]</code>、複数のときは <code>[ndens, nbf, nbf]</code>。片方は <code>nullptr</code> にできる</td>
+            </tr>
+            <tr>
+              <th scope="row">二電子エネルギーの勾配・ヘシアン<br>（4 中心、微分 1 または 2）</th>
+              <td><code class="libaoint-api">contract_2body_deriv1</code><br><code class="libaoint-api">contract_2body_deriv2</code><br><code class="libaoint-api">contract_2body_deriv1_uhf</code><br><code class="libaoint-api">contract_2body_deriv2_uhf</code></td>
+              <td>勾配：<code>3 * natoms</code>、ヘシアン：<code>(3 * natoms) × (3 * natoms)</code>。<code>_uhf</code> は <var>D</var><sub>α</sub> と <var>D</var><sub>β</sub> を 1 回の走査で縮約する</td>
+            </tr>
+            <tr>
+              <th scope="row">骨格微分 Fock 行列（CPHF・CPKS）<br>（4 中心、微分 1）</th>
+              <td><code class="libaoint-api">contract_fock_deriv1</code><br><code class="libaoint-api">contract_fock_deriv1_batch</code></td>
+              <td>核座標ごとの <var>J</var>・<var>K</var> の微分：<code>[3 * natoms, nbf, nbf]</code>、複数のときは <code>[ndens, 3 * natoms, nbf, nbf]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">4 中心積分の分子軌道への変換<br>（4 中心、微分 0）</th>
+              <td><code class="libaoint-api">contract_4c_half_transform</code><br><code class="libaoint-api">contract_4c_mo_transform</code></td>
+              <td>ket 側の 2 添字を変換：<code>[nbf, nbf, nmo_ket1, nmo_ket2]</code>、4 添字を変換：<code>[nmo_1, nmo_2, nmo_3, nmo_4]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">一電子演算子の勾配・ヘシアン・微分行列<br>（一電子、微分 1 または 2）</th>
+              <td><code class="libaoint-api">contract_1body_deriv1</code><br><code class="libaoint-api">contract_1body_deriv2</code><br><code class="libaoint-api">compute_1body_deriv1_matrices</code></td>
+              <td>勾配、ヘシアン、核座標ごとの微分行列 <code>[3 * natoms, ncomp, nbf, nbf]</code>。核引力の仲間と opVop では電荷の位置の微分も原子に足し込む</td>
+            </tr>
+            <tr>
+              <th scope="row">2 中心積分（補助基底の計量）の微分<br>（2 中心、微分 1 または 2）</th>
+              <td><code class="libaoint-api">contract_2c_deriv1</code><br><code class="libaoint-api">contract_2c_deriv2</code><br><code class="libaoint-api">contract_2c_deriv1_to_aux</code></td>
+              <td>勾配、ヘシアン、<span class="math">Σ<sub>Q</sub> ∂(P|Q)/∂R<sub>x</sub> c<sub>Q</sub></span>：<code>[3 * natoms, naux]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">密度フィッティングのクーロン項（RI-J）<br>（3 中心、微分 0）</th>
+              <td><code class="libaoint-api">contract_3c_to_aux</code><br><code class="libaoint-api">contract_3c_from_aux</code><br><code class="libaoint-api">contract_3c_to_aux_batch</code><br><code class="libaoint-api">contract_3c_from_aux_batch</code></td>
+              <td><span class="math">v<sub>P</sub> = Σ<sub>μν</sub> (P|μν) D<sub>μν</sub></span>：<code>naux</code>、<span class="math">J<sub>μν</sub> = Σ<sub>P</sub> c<sub>P</sub> (P|μν)</span>：<code>[nbf, nbf]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心積分の勾配・ヘシアン<br>（3 中心、微分 1 または 2）</th>
+              <td><code class="libaoint-api">contract_3c_deriv1</code><br><code class="libaoint-api">contract_3c_deriv2</code></td>
+              <td><span class="math">Σ<sub>P,μ,ν</sub> c<sub>P</sub> D<sub>μν</sub> (P|μν)</span> の勾配とヘシアン</td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心積分の分子軌道への変換<br>（3 中心、微分 0）</th>
+              <td><code class="libaoint-api">contract_3c_half_transform</code><br><code class="libaoint-api">contract_3c_mo_transform</code></td>
+              <td>1 添字を変換：<code>[naux, nbf, nmo]</code>、2 添字を変換：<code>[naux, nmo_bra, nmo_ket]</code></td>
+            </tr>
+            <tr>
+              <th scope="row">密度フィッティングの交換項（RI-K）<br>（3 中心、微分 0）</th>
+              <td><code class="libaoint-api">contract_3c_ri_exchange</code><br><code class="libaoint-api">contract_3c_ri_exchange_batch</code><br><code class="libaoint-api">contract_3c_ri_exchange_asymmetric</code><br><code class="libaoint-api">contract_3c_ri_exchange_asymmetric_batch</code></td>
+              <td>計量の逆行列と軌道係数から作る <var>K</var>：<code>[nbf, nbf]</code>。<code>_batch</code> は複数の軌道の組、<code>_asymmetric</code> は左右の軌道係数が違う応答計算用</td>
+            </tr>
+            <tr>
+              <th scope="row">3 中心積分の 1 次微分の骨格項（RI-CPHF・RI ヘシアン）<br>（3 中心、微分 1）</th>
+              <td><code class="libaoint-api">contract_3c_deriv1_to_aux</code><br><code class="libaoint-api">contract_3c_deriv1_from_aux</code><br><code class="libaoint-api">contract_3c_half_transform_deriv1</code><br><code class="libaoint-api">contract_3c_mo_transform_deriv1</code><br><code class="libaoint-api">contract_3c_ri_exchange_deriv1</code></td>
+              <td>上の RI-J・変換・RI-K の、核座標ごとの 1 次微分。先頭の添字が核座標（<code>3 * natoms</code>）になる</td>
+            </tr>
+            <tr>
+              <th scope="row">分子軌道基底の密度との勾配・ヘシアン<br>（3 中心、微分 1 または 2）</th>
+              <td><code class="libaoint-api">contract_3c_mo_deriv1</code><br><code class="libaoint-api">contract_3c_mo_deriv2</code></td>
+              <td>分子軌道基底の 3 添字密度 <code>[naux, nmo_bra, nmo_ket]</code> と縮約した勾配とヘシアン</td>
+            </tr>
+            <tr>
+              <th scope="row">Schwarz 上界の対角要素<br>（4 中心／2・3 中心、微分 0）</th>
+              <td><code class="libaoint-api">compute_pair_schwarz_norms</code><br><code class="libaoint-api">compute_aux_schwarz_norms</code></td>
+              <td>シェル対ごと（<code>N(N + 1)/2</code> 個、<code>i(i + 1)/2 + j</code> の順）と補助シェルごとの上界。<code>SchwarzBounds::schwarz_norm</code>・<code>aux_schwarz_norm</code> と同じ値</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>表の関数の多くには、仕事の一部だけを計算する版（名前の末尾が <code>_range</code>、<code>_coord_range</code>、<code>_aux_range</code> など）があります。これらは <a href="#multi-gpu">07 節</a>で説明します。<code class="libaoint-api">compute_pair_schwarz_norms</code> と <code class="libaoint-api">compute_aux_schwarz_norms</code> は、核の符号が一定の演算子（クーロン、距離分離クーロン、接触、スレーター型ジェミナル、湯川ポテンシャル、および係数の符号がそろったガウス型ジェミナルとそのクーロン核との積）に使えます。それ以外の演算子では <code>std::invalid_argument</code> を送出します。</p>
+
+        <h3 id="df-sample">5.2 密度フィッティングの例（RI-J）</h3>
+        <p>補助基底 <code>aux</code> を使ったクーロン行列の例です。3 中心積分のテンソル <span class="math">(P|μν)</span> を作らずに、密度行列の補助基底への射影と、フィッティング係数からの <var>J</var> の組み立てを行います。連立方程式を解く部分は libaoint の範囲外なので、線形代数ライブラリを使います。</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — 密度フィッティングによるクーロン行列</span></div>
+          <pre><code>const double cutoff = 1e-12;
+
+// (P|Q)：補助基底 aux だけの 2 中心積分
+const libaoint::<span class="libaoint-api">Evaluator</span> eri2c(aux, libaoint::<span class="libaoint-api">Operator::coulomb</span>, 0, 0.0,
+                                libaoint::<span class="libaoint-api">Engine::default_parameters</span>{},
+                                libaoint::<span class="libaoint-api">BraKet::xs_xs</span>);
+// (P|μν)：bra が補助基底 aux、ket が軌道基底 obs
+const libaoint::<span class="libaoint-api">Evaluator</span> eri3c(aux, obs, libaoint::<span class="libaoint-api">Operator::coulomb</span>, 0, 0.0,
+                                libaoint::<span class="libaoint-api">Engine::default_parameters</span>{},
+                                libaoint::<span class="libaoint-api">BraKet::xs_xx</span>);
+
+std::vector&lt;double&gt; V(naux * naux), v(naux), c(naux), J(nbf * nbf);
+libaoint::<span class="libaoint-api">gpu::compute_matrix</span>(eri2c, V.data(), gws);                         // V_PQ = (P|Q)
+libaoint::<span class="libaoint-api">gpu::contract_3c_to_aux</span>(eri3c, D.data(), v.data(), gws, cutoff);   // v_P = Σ (P|μν) D_μν
+
+// ... V c = v を線形代数ライブラリで解いて c を得る（libaoint の範囲外） ...
+
+libaoint::<span class="libaoint-api">gpu::contract_3c_from_aux</span>(eri3c, c.data(), J.data(), gws, cutoff); // J_μν = Σ c_P (P|μν)</code></pre>
+        </div>
+
+        <h3 id="options-api">5.3 オプション構造体を使う統合 API</h3>
+        <p>主な縮約には、引数の組み合わせをオプション構造体 1 つにまとめた関数があります。密度行列の数、仕事の範囲、配列の置き場所（ホストかデバイスか）を構造体のメンバで選べるので、関数名を切り替えずに済みます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — オプション構造体による指定</span></div>
+          <pre><code>// Fock 行列：2 個の密度行列をまとめて、bra シェル対の一部だけを計算する
+libaoint::<span class="libaoint-api">gpu::FockOptions</span> fock;
+fock.ndens = 2;                                                       // D2・J2・K2 は [2, nbf, nbf]
+fock.cutoff = 1e-12;
+fock.bra_pair_range = libaoint::<span class="libaoint-api">gpu::IndexRange::slice</span>(begin, end);   // 既定は全域
+libaoint::<span class="libaoint-api">gpu::contract_fock_ex</span>(eri, D2, J2, K2, gws, fock);
+
+// 勾配とヘシアンは同じ関数。どちらになるかは Evaluator の微分次数で決まる
+libaoint::<span class="libaoint-api">gpu::EnergyDerivOptions</span> deriv;
+deriv.j_scale = 1.0;
+deriv.k_scale = 0.5;
+deriv.cutoff = 1e-12;
+libaoint::<span class="libaoint-api">gpu::contract_2body_deriv</span>(eri_d1, D, grad, gws, deriv);</code></pre>
+        </div>
+      </div>
+
+      <h3 class="acc-caption">表 5-2　統合 API とオプション構造体</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="統合 API とオプション構造体">
+          <thead>
+            <tr><th scope="col">関数</th><th scope="col">オプション構造体</th><th scope="col">メンバ（既定値）</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_fock_ex</code></th>
+              <td><code class="libaoint-api">FockOptions</code></td>
+              <td><code>memory_space</code>（<code>MemorySpace::host</code>）、<code>bra_pair_range</code>（全域）、<code>ndens</code>（1）、<code>cutoff</code>（−1）、<code>dnorms</code>（<code>nullptr</code>）</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_2body_deriv</code><br><code class="libaoint-api">contract_2body_deriv_uhf</code></th>
+              <td><code class="libaoint-api">EnergyDerivOptions</code></td>
+              <td><code>memory_space</code>、<code>bra_pair_range</code>、<code>j_scale</code>（1）、<code>k_scale</code>（0。<code>_uhf</code> の既定は <code>uhf_defaults()</code> の 1）、<code>cutoff</code>、<code>dnorms</code>、<code>dnorms_beta</code>。勾配かヘシアンかは <code>Evaluator</code> の微分次数で決まる</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_3c_to_aux_ex</code><br><code class="libaoint-api">contract_3c_from_aux_ex</code></th>
+              <td><code class="libaoint-api">DfAuxOptions</code></td>
+              <td><code>memory_space</code>、<code>nvecs</code>（1）、<code>cutoff</code>、<code>dnorms</code>（<code>from_aux</code> では使わない）</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">contract_3c_ri_exchange_ex</code></th>
+              <td><code class="libaoint-api">RiExchangeOptions</code></td>
+              <td><code>memory_space</code>、<code>nvecs</code>（1）、<code>cutoff</code>。右側の軌道係数に <code>nullptr</code> を渡すと対称な RI-K になる</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p><code>bra_pair_range</code> は <code class="libaoint-api">IndexRange::full</code>()（全域）か <code class="libaoint-api">IndexRange::slice</code>(begin, end) で指定します。<code>memory_space</code> を <code>MemorySpace::device</code> にすると、入出力のポインタをデバイス上の配列として扱います（<a href="#device-api">06 節</a>）。</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 06 デバイス配列の API                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="device-api" aria-labelledby="device-api-title">
+      <h2 class="section-title" id="device-api-title"><span class="sec-num">06</span>デバイス上の配列を直接受け渡す API</h2>
+      <div class="prose acc-prose">
+        <p>密度行列や軌道係数をすでに GPU の上に持っているプログラム（SCF の対角化や行列積を cuBLAS・cuSOLVER で行うもの、CuPy や PyTorch の配列を使うものなど）では、名前の末尾が <code>_device</code> の関数を使うと、ホストとの間の転送を省けます。<code>&lt;libaoint/gpu/device_api.h&gt;</code> で宣言されていて、<code>&lt;libaoint/gpu.hpp&gt;</code> をインクルードすれば使えます。</p>
+        <ul>
+          <li><strong>名前が <code>d_</code> で始まるポインタ引数は、すべてデバイス上の配列です。</strong><code>ws.device_id()</code> のデバイス上に確保したメモリか、そのデバイスから読み書きできる CUDA の統合メモリを渡します。形と並び順は、ホスト配列を使う同名の関数と同じです。</li>
+          <li><strong>処理は <code>ws.cuda_stream()</code> に積まれます。</strong>同じストリームに積んだ後続の処理は、そのまま結果を使えます。ホストから結果を読むときや、別のストリームで使うときは、先に <code class="libaoint-api">synchronize</code>() でストリームの完了を待ってください。</li>
+          <li><strong>ライブラリ自身は <code>&lt;cuda_runtime.h&gt;</code> を要求しません。</strong>デバイスメモリの確保と解放は呼び出し側の役割で、CUDA のヘッダーが要るのは呼び出し側のコードだけです。</li>
+        </ul>
+
+        <h3 id="device-sample">6.1 サンプルコード</h3>
+        <p>呼び出し側のストリームに Workspace を結び付け、デバイス上の密度行列から <var>J</var>・<var>K</var> をデバイス上に作ります。次のコードを <code>gpu_device.cpp</code> として保存します。このファイルは CUDA のヘッダーを使うので、コンパイルに CUDA Toolkit のインクルードパスが必要です。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">ホスト側のデータ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_device.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cuda_runtime.h&gt;    // 呼び出し側のデバイスメモリ管理に使う（libaoint のヘッダーは要求しない）
+
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    if (!<span class="libaoint-api">gpu::is_available</span>()) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        const std::size_t bytes = nbf * nbf * sizeof(double);
+
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        // ストリームとデバイス上の配列は呼び出し側が用意する
+        cudaSetDevice(0);
+        cudaStream_t stream;
+        cudaStreamCreate(&amp;stream);
+        double *d_D = nullptr, *d_J = nullptr, *d_K = nullptr;
+        cudaMalloc(&amp;d_D, bytes);
+        cudaMalloc(&amp;d_J, bytes);
+        cudaMalloc(&amp;d_K, bytes);
+        cudaMemcpyAsync(d_D, D.data(), bytes, cudaMemcpyHostToDevice, stream);
+
+        std::vector&lt;double&gt; J(nbf * nbf), K(nbf * nbf);
+        {
+            // 呼び出し側のストリームに Workspace を結び付ける
+            <span class="libaoint-api">gpu::Workspace</span> gws = <span class="libaoint-api">gpu::Workspace::from_cuda_stream</span>(<span class="sample-input">/*device_id=*/0</span>, stream);
+
+            const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+            <span class="libaoint-api">gpu::contract_fock_device</span>(eri, d_D, d_J, d_K, gws, <span class="sample-input">/*cutoff=*/1e-12</span>);
+
+            // d_J と d_K は、同じストリームに積む後続の処理（cuBLAS など）にそのまま渡せる。
+            // ホストから読む前には、ストリームの完了を待つ
+            cudaMemcpyAsync(J.data(), d_J, bytes, cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(K.data(), d_K, bytes, cudaMemcpyDeviceToHost, stream);
+            gws.<span class="libaoint-api">synchronize</span>();
+        }   // Workspace は、結び付けたストリームより先に破棄する
+
+        std::printf("J[0,0] = %.10f, K[0,0] = %.10f\n", J[0], K[0]);
+
+        cudaFree(d_D);
+        cudaFree(d_J);
+        cudaFree(d_K);
+        cudaStreamDestroy(stream);    // ストリームは呼び出し側の所有
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <pre><code>c++ -std=c++17 -O2 -Iinclude -I/usr/local/cuda/include gpu_device.cpp \
+    build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+    -L/usr/local/cuda/lib64 -lcudart -pthread -o gpu_device</code></pre>
+      </div>
+
+      <h3 class="acc-caption">表 6-1　<code>*_device</code> 関数の一覧（<code>&lt;libaoint/gpu/device_api.h&gt;</code>）</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="デバイス配列を受け渡す関数の一覧">
+          <thead>
+            <tr><th scope="col">分類</th><th scope="col">関数</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">行列・ブロックの評価</th><td><code class="libaoint-api">compute_matrix_device</code>、<code class="libaoint-api">compute1e_block_device</code>、<code class="libaoint-api">compute2c_block_device</code>、<code class="libaoint-api">compute3c_block_device</code>、<code class="libaoint-api">compute4c_block_device</code></td></tr>
+            <tr><th scope="row">4 中心の縮約</th><td><code class="libaoint-api">contract_fock_device</code>、<code class="libaoint-api">contract_fock_batch_device</code>、<code class="libaoint-api">contract_2body_deriv1_device</code>、<code class="libaoint-api">contract_2body_deriv2_device</code></td></tr>
+            <tr><th scope="row">3 中心の縮約・変換・RI-K</th><td><code class="libaoint-api">contract_3c_to_aux_device</code>、<code class="libaoint-api">contract_3c_to_aux_batch_device</code>、<code class="libaoint-api">contract_3c_from_aux_device</code>、<code class="libaoint-api">contract_3c_from_aux_batch_device</code>、<code class="libaoint-api">contract_3c_half_transform_device</code>、<code class="libaoint-api">contract_3c_mo_transform_device</code>、<code class="libaoint-api">contract_3c_ri_exchange_device</code>、<code class="libaoint-api">contract_3c_ri_exchange_asymmetric_batch_device</code></td></tr>
+            <tr><th scope="row">4 中心積分の分子軌道への変換</th><td><code class="libaoint-api">contract_4c_half_transform_device</code>、<code class="libaoint-api">contract_4c_mo_transform_device</code></td></tr>
+            <tr><th scope="row">Schwarz 上界の対角要素</th><td><code class="libaoint-api">compute_pair_schwarz_norms_device</code>、<code class="libaoint-api">compute_aux_schwarz_norms_device</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p><a href="#options-api">5.3</a> の統合 API では、オプション構造体の <code>memory_space</code> を <code>MemorySpace::device</code> にすると同じことができます。<code class="libaoint-api">ShellBlockNorms</code> を渡す引数（<code>dnorms</code>）は、デバイス配列を使う関数でもホスト側のオブジェクトです。</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 07 複数 GPU・分割実行                                               -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="multi-gpu" aria-labelledby="multi-gpu-title">
+      <h2 class="section-title" id="multi-gpu-title"><span class="sec-num">07</span>複数の GPU と仕事の分割</h2>
+      <div class="prose acc-prose">
+        <p>libaoint は、CPU 版と同じく、ライブラリの中でスレッドを起こしたり、複数の GPU に仕事を割り振ったりはしません（<a href="parallelization.html">並列化・マルチスレッド対応</a>）。複数の GPU を使うときは、呼び出し側がデバイスごとにホストのスレッドと <code class="libaoint-api">gpu::Workspace</code> を 1 つずつ用意し、仕事の一部だけを計算する関数で分担させます。同じ関数は、1 台の GPU でメモリに収まる大きさに仕事を区切るためにも使えます。</p>
+      </div>
+
+      <h3 class="acc-caption">表 7-1　仕事を分割する関数の種類</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="仕事を分割する関数の種類">
+          <thead>
+            <tr><th scope="col">名前の末尾</th><th scope="col">分割する範囲</th><th scope="col">出力の扱い</th><th scope="col">関数の例</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><code>_range</code></th>
+              <td>bra 側のシェル対の番号 <code>[bra_pair_begin, bra_pair_end)</code>。全体は <code>[0, ev.num_bra_pairs())</code></td>
+              <td>全体と同じ形の部分和。全範囲の分を足し合わせると全体になる</td>
+              <td><code class="libaoint-api">contract_fock_range</code>、<code class="libaoint-api">contract_fock_batch_range</code>、<code class="libaoint-api">contract_2body_deriv1_range</code>、<code class="libaoint-api">contract_2body_deriv2_range</code>、<code>_uhf_range</code></td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_coord_range</code></th>
+              <td>核座標の番号 <code>[coord_begin, coord_end)</code>。全体は <code>[0, 3 * natoms)</code></td>
+              <td>先頭の添字がその範囲だけの配列</td>
+              <td><code class="libaoint-api">contract_fock_deriv1_coord_range</code>、<code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>、<code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code> など</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_aux_range</code></th>
+              <td>補助基底のシェル <code>[aux_sh_begin, aux_sh_end)</code></td>
+              <td>補助基底の添字がその範囲だけの配列（勾配・ヘシアンでは部分和）</td>
+              <td><code class="libaoint-api">contract_3c_half_transform_aux_range</code>、<code class="libaoint-api">contract_3c_mo_transform_aux_range</code>、<code class="libaoint-api">contract_3c_mo_deriv1_aux_range</code>、<code class="libaoint-api">contract_3c_mo_deriv2_aux_range</code></td>
+            </tr>
+            <tr>
+              <th scope="row"><code>_bra_shell_range</code><br><code>_bra_mo_range</code></th>
+              <td>4 中心積分の変換で、先頭の基底関数のシェル、または先頭の分子軌道の番号</td>
+              <td>先頭の添字がその範囲だけの配列</td>
+              <td><code class="libaoint-api">contract_4c_half_transform_bra_shell_range</code>、<code class="libaoint-api">contract_4c_mo_transform_bra_mo_range</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="prose acc-prose">
+        <h3 id="multi-sample">7.1 サンプルコード：複数の GPU で J・K を作る</h3>
+        <p>bra 側のシェル対の範囲を GPU の数で等分し、デバイスごとのスレッドで部分和を計算してから足し合わせます。密度行列のノルム <code class="libaoint-api">ShellBlockNorms</code> は 1 回だけ計算して全デバイスで共有します。次のコードを <code>gpu_multi.cpp</code> として保存します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">ホスト側のデータ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_multi.cpp</span></div>
+          <pre><code>// SPDX-License-Identifier: Apache-2.0
+#include "host_h2o.hpp"
+
+#include <span class="libaoint-api">&lt;libaoint/gpu.hpp&gt;</span>
+
+#include &lt;cstdio&gt;
+#include &lt;thread&gt;
+#include &lt;vector&gt;
+
+using namespace <span class="libaoint-api">libaoint</span>;
+
+int main()
+{
+    <span class="libaoint-api">initialize</span>();
+    const int ngpu = <span class="libaoint-api">gpu::device_count</span>();
+    if (ngpu == 0) { <span class="libaoint-api">finalize</span>(); return 0; }
+    {
+        const <span class="libaoint-api">BasisContext</span> ctx = <span class="sample-input">make_context</span>(<span class="sample-input">h2o_atoms</span>(), <span class="sample-input">h2o_sto3g_shells</span>());
+        const std::size_t nbf = ctx.<span class="libaoint-api">nbf</span>();
+        std::vector&lt;double&gt; D(nbf * nbf);
+        for (std::size_t m = 0; m &lt; nbf; ++m) {
+            for (std::size_t n = 0; n &lt; nbf; ++n) {
+                D[m * nbf + n] = 1.0 / (1.0 + static_cast&lt;double&gt;(m + n));
+            }
+        }
+
+        const <span class="libaoint-api">Evaluator</span> eri(ctx, <span class="libaoint-api">Operator::coulomb</span>);
+        const <span class="libaoint-api">ShellBlockNorms</span> dnorms = <span class="libaoint-api">compute_shell_block_norms</span>(ctx, D.data());  // 全デバイスで共有
+        const std::size_t npairs = eri.<span class="libaoint-api">num_bra_pairs</span>();
+        const double cutoff = 1e-12;
+
+        // デバイスごとの部分和
+        std::vector&lt;std::vector&lt;double&gt;&gt; J_part(ngpu, std::vector&lt;double&gt;(nbf * nbf));
+        std::vector&lt;std::vector&lt;double&gt;&gt; K_part(ngpu, std::vector&lt;double&gt;(nbf * nbf));
+
+        std::vector&lt;std::thread&gt; workers;
+        for (int dev = 0; dev &lt; ngpu; ++dev) {
+            workers.emplace_back([&amp;, dev] {
+                <span class="libaoint-api">gpu::Workspace</span> gws(dev);    // デバイス（スレッド）ごとに 1 個
+                const std::size_t begin = npairs * dev / ngpu;
+                const std::size_t end = npairs * (dev + 1) / ngpu;
+                <span class="libaoint-api">gpu::contract_fock_range</span>(eri, begin, end, D.data(),
+                                         J_part[dev].data(), K_part[dev].data(),
+                                         gws, cutoff, &amp;dnorms);
+            });
+        }
+        for (std::thread&amp; t : workers) t.join();
+
+        // 部分和を足し合わせると全体の J・K になる
+        std::vector&lt;double&gt; J(nbf * nbf, 0.0), K(nbf * nbf, 0.0);
+        for (int dev = 0; dev &lt; ngpu; ++dev) {
+            for (std::size_t i = 0; i &lt; nbf * nbf; ++i) {
+                J[i] += J_part[dev][i];
+                K[i] += K_part[dev][i];
+            }
+        }
+        std::printf("devices = %d, J[0,0] = %.10f, K[0,0] = %.10f\n", ngpu, J[0], K[0]);
+    }
+    <span class="libaoint-api">finalize</span>();
+    return 0;
+}</code></pre>
+        </div>
+        <p>シェル対ごとの計算量は一様ではないので、番号を等分しただけでは GPU ごとの仕事量はそろいません。仕事量をそろえたいときは、範囲を細かく区切り、空いた GPU から順に次の範囲を取っていく形にします。複数の密度行列をまとめて縮約するときは、<code class="libaoint-api">compute_batch_shell_block_norms</code> で全密度行列を覆うノルムを 1 回作り、<code class="libaoint-api">contract_fock_batch_range</code> の各呼び出しに渡します。</p>
+
+        <h3>7.2 核座標・補助シェルで分割する</h3>
+        <p>微分行列や変換済みの 3 中心テンソルのように出力が大きい量は、出力の先頭の添字で区切って計算できます。出力は指定した範囲の分だけの大きさになるので、範囲ごとにディスクへ書き出したり、別の GPU に割り当てたりできます。</p>
+        <div class="code-block">
+          <div class="code-head"><span>C++ — 核座標と補助シェルの範囲を指定する</span></div>
+          <pre><code>// 核座標 x ∈ [x0, x1) の分だけ骨格微分行列を作る：出力は [x1 − x0, nbf, nbf]
+libaoint::<span class="libaoint-api">gpu::contract_fock_deriv1_coord_range</span>(eri_d1, x0, x1, D, dJ, dK, gws, 1e-12);
+
+// 補助シェル P ∈ [p0, p1) の分だけ半変換する：出力は [naux_sub, nbf, nocc]
+libaoint::<span class="libaoint-api">gpu::contract_3c_half_transform_aux_range</span>(eri3c, p0, p1, C, nocc, B, gws, 1e-12);</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 08 C ABI                                                            -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="c-api" aria-labelledby="c-api-title">
+      <h2 class="section-title" id="c-api-title"><span class="sec-num">08</span>C ABI（<code>&lt;libaoint/gpu/c_api.h&gt;</code>）</h2>
+      <div class="prose acc-prose">
+        <p>C、Fortran、Python などから GPU バックエンドを使うための C99 互換の C ABI です。CPU 版の C ABI（<code>&lt;libaoint/c_api.h&gt;</code>）で作った基底・評価器・エンジンのハンドルをそのまま渡し、作業領域として <code>libaoint_gpu_workspace_t</code> を使います。C++ の API にある関数は、次の決まりで C の関数に対応します。</p>
+        <ul>
+          <li>関数名は <code>libaoint_gpu_</code> で始まります。評価器の関数は <code>libaoint_gpu_evaluator_compute_matrix</code> のように <code>evaluator_</code> が入ります。</li>
+          <li><code>libaoint_gpu_is_available</code> と <code>libaoint_gpu_device_count</code> を除き、<code>int</code> を返す関数は <code>libaoint_status_t</code>（成功は <code>LIBAOINT_OK = 0</code>）を返します。GPU のカーネルがない構成では <code>LIBAOINT_GPU_ERR_UNSUPPORTED</code>（8）を返します。例外が C の側に漏れることはありません。</li>
+          <li>ハンドルを作る関数は、失敗すると <code>NULL</code> を返します。失敗の理由は、スレッドごとに保持される <code class="libaoint-api">libaoint_gpu_last_error</code>() の文字列で分かります。CPU 版の <code>libaoint_last_error()</code> とは別の文字列です。</li>
+          <li>既定値のある引数は省略できません。<code>cutoff</code> には −1（<code>precision</code> を使う）、<code>dnorms</code> には <code>NULL</code> を渡すと、C++ の既定値と同じ動作になります。</li>
+          <li>グリッド点は <code>3 * ngrids</code> 個の <code>double</code> を並べた配列で渡します。電荷と原子の対応 <code>charge_atoms</code> は要素数 <code>ncharge_atoms</code> と一緒に渡します。</li>
+          <li>統合 API（<code>*_ex</code>）のオプションは <code>libaoint_gpu_fock_desc_t</code> などの構造体で渡し、<code>NULL</code> を渡すと既定値になります。</li>
+        </ul>
+
+        <h3 id="c-sample">8.1 サンプルコード</h3>
+        <p><a href="guide/basis-context.html#c">ガイド 03</a> と同じ H₂O / STO-3G のデータをフラット配列で渡し、<var>J</var>・<var>K</var> 行列を GPU で計算します。次のコードを <code>gpu_fock.c</code> として保存します。</p>
+        <div class="code-key" role="group" aria-label="コードの凡例">
+          <span class="libaoint-api">libaoint の API</span>
+          <span class="sample-input">入力データ</span>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>gpu_fock.c</span></div>
+          <pre><code>/* SPDX-License-Identifier: Apache-2.0 */
+#include <span class="libaoint-api">&lt;libaoint/gpu/c_api.h&gt;</span>
+
+#include &lt;stdio.h&gt;
+
+int main(void)
+{
+    /* H2O / STO-3G（ガイド 03 と同じデータ）をフラット配列で渡す */
+    const int l[5] = {0, 0, 1, 0, 0};
+    const int pure[5] = {0, 0, 0, 0, 0};
+    const size_t nprim[5] = {3, 3, 3, 3, 3};
+    const double alpha[15] = {
+        130.7093214, 23.80886605, 6.443608313,
+        5.033151319, 1.169596125, 0.3803889600,
+        5.033151319, 1.169596125, 0.3803889600,
+        3.425250914, 0.6239137298, 0.1688554040,
+        3.425250914, 0.6239137298, 0.1688554040};
+    const double coeff[15] = {
+        0.1543289673, 0.5353281423, 0.4446345422,
+        -0.09996722919, 0.3995128261, 0.7001154689,
+        0.1559162750, 0.6076837186, 0.3919573931,
+        0.1543289673, 0.5353281423, 0.4446345422,
+        0.1543289673, 0.5353281423, 0.4446345422};
+    const double origin[15] = {
+        0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  0.0, 0.0, 0.0,
+        0.0, 1.4305, 1.1072,  0.0, -1.4305, 1.1072};
+    const int shell2atom[5] = {0, 0, 0, 1, 2};
+    enum { NBF = 7 };
+    double D[NBF * NBF], J[NBF * NBF], K[NBF * NBF];
+    <span class="libaoint-api">libaoint_basis_t</span>* basis = NULL;
+    <span class="libaoint-api">libaoint_evaluator_t</span>* eri = NULL;
+    <span class="libaoint-api">libaoint_gpu_workspace_t</span>* gws = NULL;
+    int status = 1;
+    int m, n;
+
+    <span class="libaoint-api">libaoint_initialize</span>();
+    if (!<span class="libaoint-api">libaoint_gpu_is_available</span>()) {
+        printf("no usable CUDA device\n");
+        <span class="libaoint-api">libaoint_finalize</span>();
+        return 0;
+    }
+    for (m = 0; m &lt; NBF; ++m) {
+        for (n = 0; n &lt; NBF; ++n) {
+            D[m * NBF + n] = 1.0 / (1.0 + (double)(m + n));
+        }
+    }
+
+    basis = <span class="libaoint-api">libaoint_basis_create_flat</span>(5, l, pure, nprim, alpha, coeff, origin,
+                                       <span class="sample-input">/*embed_norm=*/1</span>, shell2atom);
+    if (basis != NULL) {
+        eri = <span class="libaoint-api">libaoint_evaluator_create</span>(basis, NULL, <span class="libaoint-api">LIBAOINT_OP_COULOMB</span>,
+                                        <span class="libaoint-api">LIBAOINT_BRAKET_XX_XX</span>, <span class="sample-input">/*deriv_order=*/0</span>,
+                                        <span class="sample-input">/*precision=*/0.0</span>);
+    }
+    gws = <span class="libaoint-api">libaoint_gpu_workspace_create</span>(<span class="sample-input">/*device_id=*/0</span>, <span class="libaoint-api">LIBAOINT_GPU_FALLBACK_ERROR</span>);
+
+    if (basis == NULL || eri == NULL) {
+        fprintf(stderr, "libaoint: %s\n", <span class="libaoint-api">libaoint_last_error</span>());
+    } else if (gws == NULL) {
+        fprintf(stderr, "libaoint_gpu: %s\n", <span class="libaoint-api">libaoint_gpu_last_error</span>());
+    } else if (<span class="libaoint-api">libaoint_gpu_contract_fock</span>(eri, D, J, K, gws, <span class="sample-input">/*cutoff=*/1e-12</span>,
+                                          <span class="sample-input">/*dnorms=*/NULL</span>) != <span class="libaoint-api">LIBAOINT_OK</span>) {
+        fprintf(stderr, "libaoint_gpu: %s\n", <span class="libaoint-api">libaoint_gpu_last_error</span>());
+    } else {
+        printf("J[0,0] = %.10f, K[0,0] = %.10f\n", J[0], K[0]);
+        status = 0;
+    }
+
+    <span class="libaoint-api">libaoint_gpu_workspace_destroy</span>(gws);
+    <span class="libaoint-api">libaoint_evaluator_destroy</span>(eri);
+    <span class="libaoint-api">libaoint_basis_destroy</span>(basis);
+    <span class="libaoint-api">libaoint_finalize</span>();
+    return status;
+}</code></pre>
+        </div>
+        <p>C のプログラムに静的ライブラリをリンクするときは、C++ の標準ライブラリも加えます。</p>
+        <pre><code>cc -std=c99 -O2 -Iinclude -c gpu_fock.c
+cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
+   -L/usr/local/cuda/lib64 -lcudart -lstdc++ -lm -pthread -o gpu_fock_c</code></pre>
+      </div>
+
+      <h3 class="acc-caption">表 8-1　C ABI の関数の分類（全 121 関数）</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU の C ABI の関数の分類">
+          <thead>
+            <tr><th scope="col">分類</th><th scope="col" class="num">関数の数</th><th scope="col">代表的な関数</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">GPU の確認とエラーの取得</th><td class="num">3</td><td><code>libaoint_gpu_is_available</code>、<code>libaoint_gpu_device_count</code>、<code>libaoint_gpu_last_error</code></td></tr>
+            <tr><th scope="row">作業領域</th><td class="num">9</td><td><code>libaoint_gpu_workspace_create</code>、<code>_create_with_stream</code>、<code>_destroy</code>、<code>_synchronize</code>、<code>_release</code> など</td></tr>
+            <tr><th scope="row">グリッド点の静電ポテンシャル</th><td class="num">7</td><td><code>libaoint_gpu_grid_engine_compute</code>、<code>libaoint_gpu_contract_grid_potential_to_grids</code> など</td></tr>
+            <tr><th scope="row">3 中心重なり</th><td class="num">6</td><td><code>libaoint_gpu_overlap3c_compute_block</code>、<code>libaoint_gpu_contract_overlap3c_to_aux</code> など</td></tr>
+            <tr><th scope="row">行列・ブロックの評価</th><td class="num">8</td><td><code>libaoint_gpu_evaluator_compute_matrix</code>、<code>_compute4c_block</code>、<code>_num_bra_pairs</code> など</td></tr>
+            <tr><th scope="row">密度行列のノルムと 4 中心の縮約</th><td class="num">15</td><td><code>libaoint_gpu_shell_block_norms_create</code>、<code>libaoint_gpu_contract_fock</code>、<code>libaoint_gpu_contract_2body_deriv1</code> など</td></tr>
+            <tr><th scope="row">一電子・2 中心の微分の縮約</th><td class="num">4</td><td><code>libaoint_gpu_contract_1body_deriv1</code>、<code>libaoint_gpu_contract_2c_deriv1</code> など</td></tr>
+            <tr><th scope="row">3 中心の縮約・変換・RI-K</th><td class="num">12</td><td><code>libaoint_gpu_contract_3c_to_aux</code>、<code>libaoint_gpu_contract_3c_ri_exchange</code> など</td></tr>
+            <tr><th scope="row">1 次微分の骨格項と分子軌道基底の微分</th><td class="num">24</td><td><code>libaoint_gpu_contract_fock_deriv1</code>、<code>libaoint_gpu_contract_3c_mo_deriv1</code>、<code>libaoint_gpu_contract_3c_ri_exchange_deriv1</code> など</td></tr>
+            <tr><th scope="row">4 中心積分の分子軌道への変換</th><td class="num">4</td><td><code>libaoint_gpu_contract_4c_half_transform</code>、<code>libaoint_gpu_contract_4c_mo_transform</code> など</td></tr>
+            <tr><th scope="row">Schwarz 上界の対角要素</th><td class="num">2</td><td><code>libaoint_gpu_compute_pair_schwarz_norms</code>、<code>libaoint_gpu_compute_aux_schwarz_norms</code></td></tr>
+            <tr><th scope="row">デバイス配列を受け渡す関数</th><td class="num">21</td><td><code>libaoint_gpu_contract_fock_device</code> など（<a href="#device-api">表 6-1</a> の各関数に対応）</td></tr>
+            <tr><th scope="row">統合 API</th><td class="num">6</td><td><code>libaoint_gpu_contract_fock_ex</code>、<code>libaoint_gpu_contract_2body_deriv_ex</code> など</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="prose acc-prose">
+        <p>全関数の引数は <a href="api.html#gpu-c-api">API リファレンスの 13 節</a>にあります。Fortran や Python から呼ぶときのリンク方法は CPU 版の C ABI と同じで、リンクするライブラリに <code>libaoint_gpu</code> と <code>cudart</code> が加わります（<a href="build.html#link-c-fortran">ビルド方法とプログラムへのリンクの 04 節</a>）。</p>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 09 制限・検証・実装                                                 -->
+    <!-- =================================================================== -->
+    <section class="wrap section" id="limits" aria-labelledby="limits-title">
+      <h2 class="section-title" id="limits-title"><span class="sec-num">09</span>制限事項・検証・実装の対応</h2>
+      <div class="prose acc-prose">
+        <h3>9.1 制限事項と注意点</h3>
+        <ul>
+          <li><strong>対応する GPU は CUDA（NVIDIA）だけです。</strong>ほかのベンダーの GPU 向けのバックエンドはありません。</li>
+          <li><strong>入出力はすべて倍精度（<code>double</code>）の行優先の配列です。</strong></li>
+          <li><strong>角運動量の上限は CPU 版と同じです</strong>（<a href="#evaluation">表 4-2</a>）。</li>
+          <li><strong>シェルの組を 1 つずつ計算する関数はありません。</strong>GPU 版が計算するのは、シェルの範囲のブロック、行列全体、縮約した量です。シェルの組ごとの値を逐次処理したいときは CPU 版を使います。</li>
+          <li><strong><code>gpu::Workspace</code> はスレッド安全ではありません。</strong>スレッドごと、デバイスごとに分けます（<a href="#workspace">03 節</a>）。</li>
+          <li><strong>デバイスメモリの確保に失敗すると <code>std::runtime_error</code> になります。</strong>出力の大きい計算は、<a href="#multi-gpu">07 節</a>の関数で範囲を区切ってください。</li>
+          <li><strong>GPU と CPU のどちらが速いかは、基底の大きさ、演算子、GPU の世代によって変わります。</strong>引数は CPU 版と共通なので、実際に計算する系で両方を測って選んでください。</li>
+        </ul>
+
+        <h3>9.2 検証</h3>
+        <p>GPU 版の結果は、CPU 版の結果と照合するテストで確かめます。<code>tests/test_gpu.cpp</code> は、ホスト配列を受け渡す C++ の関数の出力を、CPU 版の同じ計算と要素ごとに比べます。許容誤差は計算の種類によって違い、絶対誤差・相対誤差とも 10<sup>−10</sup>〜10<sup>−14</sup> の範囲です。<code>tests/test_gpu_c_api.c</code> は C ABI について、CPU 版との照合と、不正な引数に対する戻り値を確かめます。どちらも CUDA デバイスのあるマシンで <a href="#gpu-tests">2.5</a> のとおり実行します。</p>
+        <p>デバイス配列を受け渡す <code>*_device</code> 関数について、現在のテストが確かめているのは、C ABI を通した引数の検査だけです。数値の照合は含まれていないので、これらの関数を使うときは、ホスト配列を使う同名の関数の結果と比べて確かめることを勧めます。</p>
+        <p>範囲を分けて計算する関数（<code>_range</code> など）については、1 台のデバイスの 1 個の <code>gpu::Workspace</code> で、範囲ごとの結果の和が全体の結果と一致することを確かめています。複数のスレッドや複数の GPU から同時に呼び出すテストは含まれていません。</p>
+        <p>CUDA Toolkit のない環境（CI を含む）で行うのは、<code>tools/verify_gpu_host.py</code> によるコンパイルとリンクの検査です。これはカーネルを実行しないので、数値の確認にはなりません。GPU バックエンドに手を入れたときは、CUDA デバイスのあるマシンで上のテストを実行してください。</p>
+      </div>
+
+      <h3 class="acc-caption">表 9-1　GPU バックエンドの主な実装ファイル</h3>
+      <div class="table-wrap">
+        <table class="acc-table" aria-label="GPU バックエンドの主な実装ファイル">
+          <thead>
+            <tr><th scope="col">ファイル</th><th scope="col">役割</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/tree/main/include/libaoint/gpu"><code>include/libaoint/gpu/</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/include/libaoint/gpu.hpp"><code>gpu.hpp</code></a></th>
+              <td>公開ヘッダー（C++17 と C99）</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
+              <td><code class="libaoint-api">gpu::Workspace</code> の実体、基底データのデバイス上のキャッシュ、デバイス上の数表</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body.cu"><code>one_body.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body_deriv.cu"><code>one_body_deriv.cu</code></a></th>
+              <td>一電子演算子 11 種の行列・ブロックの評価と、勾配・ヘシアンの縮約</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/fock.cu"><code>fock.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv1.cu"><code>deriv1.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv2.cu"><code>deriv2.cu</code></a></th>
+              <td>4 中心の Fock 行列・勾配・ヘシアンの縮約。クーロンと距離分離クーロンは Rys 求積のカーネルで計算する</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_2c.cu"><code>general_2body_2c.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_3c.cu"><code>_3c.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_4c.cu"><code>_4c.cu</code></a></th>
+              <td>そのほかの二電子演算子（接触、ガウス型ジェミナルとその仲間、電子間距離、スレーター型ジェミナル、湯川ポテンシャル）の 2・3・4 中心の評価と縮約</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df.cu"><code>df.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_contraction.cu"><code>df_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_batch_half.cu"><code>df_batch_half.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_rik.cu"><code>df_mo_rik.cu</code></a></th>
+              <td>密度フィッティングの 2・3 中心積分、RI-J、分子軌道への変換、RI-K</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/cphf_deriv1.cu"><code>cphf_deriv1.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_cphf_deriv1.cu"><code>df_cphf_deriv1.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_deriv.cu"><code>df_mo_deriv.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_rik_deriv1.cu"><code>df_rik_deriv1.cu</code></a></th>
+              <td>1 次微分の骨格項（CPHF・CPKS・解析的ヘシアン用）、分子軌道基底の微分の縮約、応答計算用の RI-K</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/eri4c_mo.cu"><code>eri4c_mo.cu</code></a></th>
+              <td>4 中心積分の分子軌道への 2 添字・4 添字変換</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential.cu"><code>grid_potential.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential_contraction.cu"><code>grid_potential_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_gpu.cu"><code>overlap_3c_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_contraction.cu"><code>overlap_3c_contraction.cu</code></a></th>
+              <td>グリッド点の静電ポテンシャルと 3 中心重なりの評価・縮約</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_api.cu"><code>device_api.cu</code></a></th>
+              <td>デバイス配列を受け渡す <code>*_device</code> 関数、統合 API、Schwarz 上界の対角要素</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/c_api_gpu.cpp"><code>c_api_gpu.cpp</code></a></th>
+              <td>C ABI の実装。CUDA のヘッダーを使わない通常の C++ のソースで、エラー文字列はスレッドごとに持つ</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_gpu.cpp"><code>tests/test_gpu.cpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/tests/test_gpu_c_api.c"><code>tests/test_gpu_c_api.c</code></a></th>
+              <td>CPU 版との照合テスト（C++ の API と C ABI）</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/tools/verify_gpu_host.py"><code>tools/verify_gpu_host.py</code></a>・<a href="https://github.com/hnakada123/libaoint/tree/main/tools/gpu_host_mock"><code>tools/gpu_host_mock/</code></a></th>
+              <td>CUDA Toolkit のない環境で、GPU 用のソースとテストのコンパイル・リンクを確かめる道具</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="関連ページ">
+        <a href="parallelization.html"><span class="page-nav-label">← 解説</span><span class="page-nav-title">並列化・マルチスレッド対応</span></a>
+        <a class="page-nav-next" href="api.html#gpu"><span class="page-nav-label">API リファレンス →</span><span class="page-nav-title">13 節　GPU バックエンド</span></a>
+      </nav>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <span><span class="footer-brand">libaoint</span> — ガウス型軌道の積分ライブラリ</span>
+      <span>© 2026 Hiroshi Nakada · <a href="index.html#license">Apache License 2.0</a></span>
+      <a href="https://github.com/hnakada123/libaoint">github.com/hnakada123/libaoint</a>
+    </div>
+  </footer>
+</body>
+</html>

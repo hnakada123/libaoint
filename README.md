@@ -245,7 +245,7 @@ When `CMAKE_CUDA_ARCHITECTURES` is not specified, CMake detects installed GPUs v
 
 - **Full 22-operator native GPU coverage (`deriv_order` 0–2)**: Natively accelerates all 11 one-electron `Operator`s (`overlap`, `kinetic`, `nuclear`, `erf_nuclear`, `erfc_nuclear`, `erfx_nuclear`, `emultipole1`–`emultipole3`, `sphemultipole`, `opVop`), `GridPotentialEngine`, `ThreeCenterOverlapEngine`, and all 11 two-electron `Operator`s (`coulomb`, `erf_coulomb`, `erfc_coulomb`, `erfx_coulomb`, F12/geminal `cgtg`, `cgtg_x_coulomb`, `delcgtg2`, `stg`, Yukawa `stg_x_coulomb` / `yukawa`, `delta`, and `r12`) across 2-center (`xs_xs`), 3-center (`xs_xx`, `xx_xs`), and 4-center (`xx_xx`) integrals.
 - **Matrix/block evaluation, direct contractions, and AO→MO transforms**: Provides whole-matrix and shell-slice block evaluators (`compute_matrix*`, `compute1e_block`, `compute1e_compact_block`, `compute2c_block`, `compute3c_block`, `compute4c_block`), single- and multi-density 4-center Fock, RHF/UHF nuclear gradient & Hessian, and CPHF/CPKS skeleton derivative builders (`contract_fock*`, `contract_2body_deriv{1,2}*`, `contract_fock_deriv1*`), 2c/3c density-fitting RI-J, RI-K, and MO-space derivative drivers (`contract_2c_*`, `contract_3c_*`), bounded-VRAM $O(N^5)$ 4-center 2-index and 4-index AO→MO transforms (`contract_4c_half_transform*`, `contract_4c_mo_transform*`), and GPU Cauchy–Schwarz bound builders (`compute_pair_schwarz_norms`, `compute_aux_schwarz_norms`).
-- **Zero-copy device-pointer API & C99 ABI**: `<libaoint/gpu/device_api.h>` (included by `<libaoint/gpu.hpp>`) provides `*_device` entry points that read and write caller-owned device buffers directly on `ws.cuda_stream()` for zero-copy interoperability with cuBLAS, cuSOLVER, Thrust, CuPy, and PyTorch. `<libaoint/gpu/c_api.h>` exposes the entire GPU backend (115 functions, including all `*_device` routines) as a pure ISO C99 ABI.
+- **Zero-copy device-pointer API & C99 ABI**: `<libaoint/gpu/device_api.h>` (included by `<libaoint/gpu.hpp>`) provides `*_device` entry points that read and write caller-owned device buffers directly on `ws.cuda_stream()` for zero-copy interoperability with cuBLAS, cuSOLVER, Thrust, CuPy, and PyTorch. `<libaoint/gpu/c_api.h>` exposes the entire GPU backend (121 functions, including all `*_device` routines) as a pure ISO C99 ABI.
 
 ```cpp
 #include <libaoint.hpp>
@@ -257,6 +257,8 @@ if (libaoint::gpu::is_available()) {
     libaoint::gpu::contract_fock(ev, D.data(), J.data(), K.data(), gpu_ws);
 }
 ```
+
+[GPU (CUDA) backend](docs/en/gpu.html) covers building and linking, working with `gpu::Workspace`, and sample code; [Section 13 of the API reference](docs/en/api.html#gpu) gives the specifications of all functions.
 
 ## Basis set data
 
@@ -340,7 +342,8 @@ The documentation is a set of HTML pages, in English under `docs/en/` and in Jap
 | [Computing integrals as whole matrices and tensors](docs/en/guide/matrices.html) | The overlap matrix and core Hamiltonian, computing part of a matrix and parallelization, and two- and three-center integrals for density fitting. |
 | [Accumulating derivatives into gradients and Hessians](docs/en/guide/gradient-hessian.html) | Contracting derivative shell sets with the density matrix to build gradients and Hessians. |
 | [Parallelization and multithreading](docs/en/parallelization.html) | The design of threading and SIMD, the thread safety of each class, and implementation examples with OpenMP, `std::thread`, and the C ABI. |
-| [API reference](docs/en/api.html) | Specifications of the public headers, all classes and functions, the C ABI, and the libint2 compatibility shim. |
+| [GPU (CUDA) backend](docs/en/gpu.html) | Building and linking the optional `libaoint_gpu`, working with `gpu::Workspace`, matrix and block evaluation and direct contraction, the API that reads and writes device arrays directly, splitting work across several GPUs, and the C ABI. |
+| [API reference](docs/en/api.html) | Specifications of the public headers, all classes and functions, the C ABI, the libint2 compatibility shim, and the GPU backend. |
 | [Guides by integral](docs/en/integral-guides.html) | 34 guides with examples of integral values, first derivatives, and second derivatives for each type of integral. |
 | [Theory and implementation notes](docs/en/theory.html) | Nine notes on the McMurchie–Davidson method, the PH+MD method, Gauss–Rys quadrature, derivatives of two-electron integrals, Cauchy–Schwarz screening, and more. |
 | [Supported derivatives](docs/en/derivatives.html) | The number and order of the shell sets and the maximum angular momentum for each derivative order. |

@@ -29,6 +29,7 @@
           <li><a href="build.html" aria-current="page">Build</a></li>
           <li><a href="index.html#guides">Embedding guides</a></li>
           <li><a href="parallelization.html">Parallelization</a></li>
+          <li><a href="gpu.html">GPU</a></li>
           <li><a href="api.html">API reference</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
           <li><a class="nav-lang" href="../build.html" lang="ja" hreflang="ja">日本語</a></li>
@@ -197,6 +198,11 @@
                 <td class="acc-nw"><span class="pill">Optional</span></td>
                 <td>Not needed for a normal build. Used only when running <code>tools/fetch_basis.py</code> (requires <code>basis_set_exchange</code>) to fetch <code>.g94</code> basis set files from the Basis Set Exchange, or <code>tools/regenerate.py</code> (requires <code>sympy</code> and <code>mpmath</code>) to regenerate the generated kernels.</td>
               </tr>
+              <tr>
+                <th scope="row">CUDA Toolkit (<code>nvcc</code>)</th>
+                <td class="acc-nw"><span class="pill">Optional</span></td>
+                <td>Needed only to build the optional GPU backend <code>libaoint_gpu</code> (<code>-DLIBAOINT_ENABLE_CUDA=ON</code>). Not needed to build or use the CPU library. See <a href="gpu.html#build">GPU (CUDA) backend, Section 02</a>.</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -357,6 +363,16 @@ my_scf: main.cpp
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
           <p><strong>Argument order with static archives on Unix:</strong> the linker (<code>ld</code>) resolves undefined symbols left-to-right, so <strong>always place your source or object files (<code>main.cpp</code> / <code>main.o</code>) before <code>libaoint.a</code> or <code>-laoint</code></strong>. For direct one-liner commands on each OS, see the <a href="build-linux.html#link-cli">Linux</a>, <a href="build-macos.html#link-cli">macOS</a>, and <a href="build-msvc.html#link-cl">Windows</a> guides.</p>
         </div>
+
+        <h3 id="link-gpu">2.5 Linking the GPU backend (<code>libaoint::gpu</code>)</h3>
+        <p>A libaoint that was built and installed with <code>-DLIBAOINT_ENABLE_CUDA=ON</code> also provides the optional CUDA backend <code>libaoint_gpu</code>. With CMake, link <code>libaoint::gpu</code> (<code>libaoint::libaoint</code> is linked along with it). Without CMake, use the pkg-config module <code>libaoint_gpu</code> (<code>libaoint_gpu.pc</code>). For the requirements, how to select the target GPU generations, and how to run the tests, see <a href="gpu.html#build">GPU (CUDA) backend, Section 02</a>.</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — linking the GPU backend</span></div>
+          <pre><code>find_package(libaoint CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE libaoint::gpu)    # also links libaoint::libaoint</code></pre>
+        </div>
       </div>
     </section>
 
@@ -399,6 +415,16 @@ my_scf: main.cpp
               <th scope="row"><code>LIBAOINT_ENABLE_AVX512</code></th>
               <td class="acc-mono">OFF / OFF</td>
               <td>When <code>ON</code> on x86-64, passes <code>-mavx512f -mavx512dq -mavx512vl</code> on GCC / Clang and <code>/arch:AVX512</code> on MSVC x64, explicitly activating native 8-lane <code>Vec8d</code> (<code>__m512d</code>) SIMD kernels.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_CUDA</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td>When <code>ON</code>, also builds the optional GPU backend <code>libaoint_gpu</code> (CMake target <code>libaoint::gpu</code>). Requires the CUDA Toolkit. The CPU library itself is unchanged (<a href="gpu.html#build">GPU (CUDA) backend, Section 02</a>).</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
+              <td class="acc-mono">Auto-detected</td>
+              <td>The standard CMake variable that selects the target GPU generations when <code>LIBAOINT_ENABLE_CUDA=ON</code> (for example <code>"80;90"</code>). If it is not set, the generations of the GPUs in the build machine, as reported by <code>nvidia-smi</code>, are used; if they cannot be determined, <code>75;80;86;89;90</code> is used. Set it explicitly when you build on one machine and run on another.</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -469,7 +495,13 @@ cmake -S . -B build-cluster -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_NATIVE=OFF \
   -DCMAKE_CXX_FLAGS="-mavx2 -mfma"
-cmake --build build-cluster --target libaoint -j</code></pre>
+cmake --build build-cluster --target libaoint -j
+
+# (D) Also build the optional GPU (CUDA) backend libaoint_gpu (requires the CUDA Toolkit)
+cmake -S . -B build-cuda -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j</code></pre>
         </div>
       </div>
     </section>

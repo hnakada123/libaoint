@@ -29,6 +29,7 @@
           <li><a href="build.html" aria-current="page">ビルド</a></li>
           <li><a href="index.html#guides">組み込みガイド</a></li>
           <li><a href="parallelization.html">並列化</a></li>
+          <li><a href="gpu.html">GPU</a></li>
           <li><a href="api.html">API リファレンス</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
           <li><a class="nav-lang" href="en/build.html" lang="en" hreflang="en">English</a></li>
@@ -197,6 +198,11 @@
                 <td class="acc-nw"><span class="pill">任意</span></td>
                 <td>通常のビルドには不要です。Basis Set Exchange から <code>.g94</code> 基底ファイルを取得する <code>tools/fetch_basis.py</code>（要 <code>basis_set_exchange</code>）や、生成カーネルを再生成する <code>tools/regenerate.py</code>（要 <code>sympy</code>・<code>mpmath</code>）を使うときだけ利用します。</td>
               </tr>
+              <tr>
+                <th scope="row">CUDA Toolkit（<code>nvcc</code>）</th>
+                <td class="acc-nw"><span class="pill">任意</span></td>
+                <td>オプションの GPU バックエンド <code>libaoint_gpu</code> をビルドするとき（<code>-DLIBAOINT_ENABLE_CUDA=ON</code>）だけ必要です。CPU 版のビルドと利用には不要です。詳しくは <a href="gpu.html#build">GPU（CUDA）バックエンド 02 節</a>を参照してください。</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -357,6 +363,16 @@ my_scf: main.cpp
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
           <p><strong>静的ライブラリ指定時の引数の順序（Unix 系）：</strong>リンカ（<code>ld</code>）はコマンドラインの左から右へ未解決シンボルを解決するため、<strong>自分のソース／オブジェクトファイル（<code>main.cpp</code> や <code>main.o</code>）を必ず <code>libaoint.a</code>（または <code>-laoint</code>）より前（左側）に書いてください</strong>。コマンドラインから直接コンパイルする具体的な手順は <a href="build-linux.html#link-cli">Linux</a>・<a href="build-macos.html#link-cli">macOS</a>・<a href="build-msvc.html#link-cl">Windows</a> の各ガイドを参照してください。</p>
         </div>
+
+        <h3 id="link-gpu">2.5 GPU バックエンド（<code>libaoint::gpu</code>）をリンクする</h3>
+        <p><code>-DLIBAOINT_ENABLE_CUDA=ON</code> を指定してビルド・インストールした libaoint には、オプションの CUDA バックエンド <code>libaoint_gpu</code> が加わります。CMake では <code>libaoint::gpu</code> をリンクします（<code>libaoint::libaoint</code> も一緒にリンクされます）。CMake を使わないときは、pkg-config の <code>libaoint_gpu</code>（<code>libaoint_gpu.pc</code>）を使います。必要なもの、対象とする GPU の世代の指定、テストの方法は <a href="gpu.html#build">GPU（CUDA）バックエンド 02 節</a>を参照してください。</p>
+        <div class="code-block">
+          <div class="code-head"><span>CMakeLists.txt — GPU バックエンドをリンクする</span></div>
+          <pre><code>find_package(libaoint CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE libaoint::gpu)    # libaoint::libaoint も一緒にリンクされる</code></pre>
+        </div>
       </div>
     </section>
 
@@ -399,6 +415,16 @@ my_scf: main.cpp
               <th scope="row"><code>LIBAOINT_ENABLE_AVX512</code></th>
               <td class="acc-mono">OFF / OFF</td>
               <td><code>ON</code> のとき、x86-64 環境の GCC / Clang で <code>-mavx512f -mavx512dq -mavx512vl</code>、MSVC x64 で <code>/arch:AVX512</code> を付与し、ネイティブ 8 レーン <code>Vec8d</code>（<code>__m512d</code>）SIMD カーネルを明示的に有効化します。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>LIBAOINT_ENABLE_CUDA</code></th>
+              <td class="acc-mono">OFF / OFF</td>
+              <td><code>ON</code> のとき、オプションの GPU バックエンド <code>libaoint_gpu</code>（CMake ターゲット <code>libaoint::gpu</code>）もビルドします。CUDA Toolkit が必要です。CPU 版のライブラリの中身は変わりません（<a href="gpu.html#build">GPU（CUDA）バックエンド 02 節</a>）。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
+              <td class="acc-mono">自動検出</td>
+              <td><code>LIBAOINT_ENABLE_CUDA=ON</code> のときに、対象とする GPU の世代を指定する CMake の標準変数（例：<code>"80;90"</code>）。指定しなければ、<code>nvidia-smi</code> で調べたそのマシンの GPU の世代を使い、調べられなければ <code>75;80;86;89;90</code> を使います。ビルドするマシンと実行するマシンが違うときは明示的に指定してください。</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -469,7 +495,13 @@ cmake -S . -B build-cluster -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_NATIVE=OFF \
   -DCMAKE_CXX_FLAGS="-mavx2 -mfma"
-cmake --build build-cluster --target libaoint -j</code></pre>
+cmake --build build-cluster --target libaoint -j
+
+# (D) オプションの GPU（CUDA）バックエンド libaoint_gpu も一緒にビルド（要 CUDA Toolkit）
+cmake -S . -B build-cuda -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBAOINT_ENABLE_CUDA=ON
+cmake --build build-cuda -j</code></pre>
         </div>
       </div>
     </section>

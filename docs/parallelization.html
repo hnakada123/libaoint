@@ -29,6 +29,7 @@
           <li><a href="build.html">ビルド</a></li>
           <li><a href="index.html#guides">組み込みガイド</a></li>
           <li><a href="parallelization.html" aria-current="page">並列化</a></li>
+          <li><a href="gpu.html">GPU</a></li>
           <li><a href="api.html">API リファレンス</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
           <li><a class="nav-lang" href="en/parallelization.html" lang="en" hreflang="en">English</a></li>
@@ -243,6 +244,11 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
               <th scope="row"><code class="libaoint-api">GridPotentialEngine</code><br><code class="libaoint-api">ThreeCenterOverlapEngine</code></th>
               <td class="acc-nw"><span class="pill"><code>out</code> 引数版のみ共有可</span></td>
               <td>呼び出し側の出力ポインタ <code>double* out</code> を受け取る <code>compute(…, out) const</code>（および C ABI の <code>libaoint_grid_engine_compute</code>・<code>libaoint_overlap3c_engine_compute</code>）は複数スレッドで 1 インスタンスを同時共有できます。内部バッファへの参照を返す非 <code>const</code> の <code>compute(…)</code> はスレッドごとにインスタンスを分けます。</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">gpu::Workspace</code><br><code>libaoint_gpu_workspace_t</code></th>
+              <td class="acc-nw"><span class="pill pill-input">1 スレッド 1 個</span></td>
+              <td>オプションの GPU バックエンドの作業領域です。CUDA ストリームとデバイス上の作業メモリを持つので、1 個のインスタンスを複数のスレッドから同時には使えません。ホストのスレッド（またはストリーム、デバイス）ごとに 1 個作ります（<a href="#gpu-workspace">5.5</a>）。</td>
             </tr>
             <tr>
               <th scope="row"><code class="libaoint-api">BasisSet</code> / <code class="libaoint-api">Shell</code></th>
@@ -543,6 +549,10 @@ size_t max_buf = 0;
     <span class="libaoint-api">libaoint_workspace_destroy</span>(ws);    /* スレッド作業メモリと対キャッシュを即座に完全解放 */
 }</code></pre>
         </div>
+
+        <h3 id="gpu-workspace">5.5 GPU バックエンドでの対応（<code>gpu::Workspace</code>）</h3>
+        <p>オプションの CUDA バックエンド（<code>libaoint::gpu</code>）でも、オブジェクトの分け方は同じです。<code class="libaoint-api">BasisContext</code> と設定済みの <code>const</code> <code class="libaoint-api">Evaluator</code> は CPU 版と同じものを全スレッドで共有し、スレッド局所の <code class="libaoint-api">Workspace</code> の代わりに <code class="libaoint-api">gpu::Workspace</code> を渡します。<code>gpu::Workspace</code> は CUDA ストリームとデバイス上の作業メモリを持ち、1 個のインスタンスを複数のスレッドから同時には使えないので、ホストのスレッド（またはストリーム）ごとに 1 個作ります。</p>
+        <p>GPU の関数は、1 回の呼び出しで行列全体や縮約全体を処理します。そのため、シェル対のループを呼び出し側でスレッド並列にする必要はありません。複数の GPU を使うときは、デバイスごとにホストのスレッドと <code>gpu::Workspace</code> を用意し、<code>gpu::contract_fock_range</code> のような範囲を分けて計算する関数に仕事を割り当てます。使い方は <a href="gpu.html">GPU（CUDA）バックエンド</a>の <a href="gpu.html#workspace">03 節</a>と <a href="gpu.html#multi-gpu">07 節</a>を参照してください。</p>
       </div>
     </section>
 
@@ -700,7 +710,7 @@ size_t max_buf = 0;
 
       <nav class="page-nav" aria-label="関連ページ">
         <a href="guide/matrices.html"><span class="page-nav-label">← 組み込みガイド 04</span><span class="page-nav-title">積分を行列・テンソルで一括計算する</span></a>
-        <a class="page-nav-next" href="api.html"><span class="page-nav-label">API リファレンス →</span><span class="page-nav-title">全クラス・C ABI・スレッド安全性仕様</span></a>
+        <a class="page-nav-next" href="gpu.html"><span class="page-nav-label">GPU（CUDA）バックエンド →</span><span class="page-nav-title">gpu::Workspace・直接縮約・複数 GPU での分割</span></a>
       </nav>
     </section>
   </main>

@@ -29,6 +29,7 @@
           <li><a href="build.html">Build</a></li>
           <li><a href="index.html#guides">Embedding guides</a></li>
           <li><a href="parallelization.html" aria-current="page">Parallelization</a></li>
+          <li><a href="gpu.html">GPU</a></li>
           <li><a href="api.html">API reference</a></li>
           <li><a class="nav-github" href="https://github.com/hnakada123/libaoint">GitHub</a></li>
           <li><a class="nav-lang" href="../parallelization.html" lang="ja" hreflang="ja">日本語</a></li>
@@ -243,6 +244,11 @@ c++ -std=c++20 -O3 -Iinclude app_threads.cpp build/libaoint.a -pthread -o app_th
               <th scope="row"><code class="libaoint-api">GridPotentialEngine</code><br><code class="libaoint-api">ThreeCenterOverlapEngine</code></th>
               <td class="acc-nw"><span class="pill">Shareable only through the <code>out</code>-argument overloads</span></td>
               <td><code>compute(…, out) const</code>, which takes the caller's output pointer <code>double* out</code> (and, in the C ABI, <code>libaoint_grid_engine_compute</code> and <code>libaoint_overlap3c_engine_compute</code>), lets multiple threads share one instance concurrently. For the non-<code>const</code> <code>compute(…)</code>, which returns a reference to an internal buffer, use a separate instance for each thread.</td>
+            </tr>
+            <tr>
+              <th scope="row"><code class="libaoint-api">gpu::Workspace</code><br><code>libaoint_gpu_workspace_t</code></th>
+              <td class="acc-nw"><span class="pill pill-input">One per thread</span></td>
+              <td>The workspace of the optional GPU backend. It holds a CUDA stream and working memory on the device, so a single instance cannot be used from several threads at the same time. Create one per host thread (or per stream or device) (<a href="#gpu-workspace">5.5</a>).</td>
             </tr>
             <tr>
               <th scope="row"><code class="libaoint-api">BasisSet</code> / <code class="libaoint-api">Shell</code></th>
@@ -543,6 +549,10 @@ size_t max_buf = 0;
     <span class="libaoint-api">libaoint_workspace_destroy</span>(ws);    /* immediately and completely frees the thread's working memory and pair cache */
 }</code></pre>
         </div>
+
+        <h3 id="gpu-workspace">5.5 The GPU backend (<code>gpu::Workspace</code>)</h3>
+        <p>The optional CUDA backend (<code>libaoint::gpu</code>) divides the objects in the same way. The <code class="libaoint-api">BasisContext</code> and the configured <code>const</code> <code class="libaoint-api">Evaluator</code> are the CPU objects, shared by all threads; in place of the thread-local <code class="libaoint-api">Workspace</code> you pass a <code class="libaoint-api">gpu::Workspace</code>. A <code>gpu::Workspace</code> holds a CUDA stream and working memory on the device, and a single instance cannot be used from several threads at the same time, so create one per host thread (or per stream).</p>
+        <p>A GPU function processes a whole matrix or a whole contraction in one call, so there is no need to parallelize a loop over shell pairs on the caller's side. To use several GPUs, give each device its own host thread and <code>gpu::Workspace</code>, and assign the work through the functions that compute a part of the range, such as <code>gpu::contract_fock_range</code>. See <a href="gpu.html#workspace">Section 03</a> and <a href="gpu.html#multi-gpu">Section 07</a> of <a href="gpu.html">GPU (CUDA) backend</a>.</p>
       </div>
     </section>
 
@@ -700,7 +710,7 @@ size_t max_buf = 0;
 
       <nav class="page-nav" aria-label="Related pages">
         <a href="guide/matrices.html"><span class="page-nav-label">← Embedding guide 04</span><span class="page-nav-title">Computing integrals as whole matrices and tensors</span></a>
-        <a class="page-nav-next" href="api.html"><span class="page-nav-label">API reference →</span><span class="page-nav-title">All classes, the C ABI, and thread-safety specifications</span></a>
+        <a class="page-nav-next" href="gpu.html"><span class="page-nav-label">GPU (CUDA) backend →</span><span class="page-nav-title">gpu::Workspace, direct contraction, and splitting work across GPUs</span></a>
       </nav>
     </section>
   </main>
