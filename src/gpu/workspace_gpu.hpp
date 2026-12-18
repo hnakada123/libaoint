@@ -283,6 +283,7 @@ struct Workspace::Impl {
     detail::DeviceBuffer<detail::Overlap3cContractTask> d_overlap_3c_contract_tasks;
     detail::DeviceBuffer<int> d_charge_atoms;
     detail::DeviceBuffer<::libaoint::detail::GpuKernelTerm> d_kernel_terms;
+    detail::GpuScratchArena scratch_arena;
 
     // Lazy host workspace used only when `policy == FallbackPolicy::cpu_fallback`
     ::libaoint::Workspace cpu_fallback_ws;

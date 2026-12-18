@@ -881,6 +881,157 @@ void nuclear_additivity_tests(std::mt19937& rng, int deriv, int lmax, Stats& st)
     }
 }
 
+void concentric_extreme_exponent_deriv2_tests(Stats& st)
+{
+    using libaoint::Engine;
+    using libaoint::Operator;
+    using libaoint::Shell;
+
+    // Concentric shells (A == B) with extreme exponent ratio (10^5 vs 0.1)
+    // expose 6..11 digits of catastrophic cancellation in naive (PB - PA) or
+    // 4*alpha^2*<x^2> - 2*alpha*<1> recurrences. The cancellation-free
+    // reduced-exponent Hermite recurrence (`hermite_1d.hpp`) preserves full
+    // IEEE-754 double precision (~1e-14 relative accuracy).
+    const std::array<double, 3> center{{0.35, -0.55, 0.70}};
+    const double alpha = 1.0e5;
+    const double beta = 0.1;
+    const Shell s_tight({alpha}, {{0, false, {1.0}}}, center);
+    const Shell s_diff({beta}, {{0, false, {1.0}}}, center);
+    const Shell p_tight({alpha}, {{1, false, {1.0}}}, center);
+    const Shell d_diff({beta}, {{2, false, {1.0}}}, center);
+
+    // 1. Exact analytical closed-form verification on concentric (s|s) overlap & kinetic d2:
+    //    At A == B, S0 = <s_tight | s_diff> = (2*sqrt(alpha*beta)/(alpha+beta))^(3/2),
+    //    mu = alpha * beta / (alpha + beta):
+    //      d^2 S / dA_u dA_v = -2 * mu * S0 * delta_{uv}
+    //      d^2 S / dA_u dB_v = +2 * mu * S0 * delta_{uv}
+    //      d^2 T / dA_u dA_v = -10 * mu^2 * S0 * delta_{uv}
+    //      d^2 T / dA_u dB_v = +10 * mu^2 * S0 * delta_{uv}
+    {
+        const long double a_ld = 1.0e5L;
+        const long double b_ld = 0.1L;
+        const long double mu_ld = (a_ld * b_ld) / (a_ld + b_ld);
+        const long double ratio_ld = (2.0L * std::sqrt(a_ld * b_ld)) / (a_ld + b_ld);
+        const long double s0_ld = ratio_ld * std::sqrt(ratio_ld);
+        const double s_d2_diag = static_cast<double>(-2.0L * mu_ld * s0_ld);
+        const double t_d2_diag = static_cast<double>(-10.0L * mu_ld * mu_ld * s0_ld);
+
+        Engine eng_s2(Operator::overlap, 1, 0, 2);
+        Engine eng_t2(Operator::kinetic, 1, 0, 2);
+        const auto& s_res = eng_s2.compute(s_tight, s_diff);
+        const auto& t_res = eng_t2.compute(s_tight, s_diff);
+
+        for (int c1 = 0; c1 < 6; ++c1) {
+            for (int c2 = c1; c2 < 6; ++c2) {
+                const std::size_t idx = tri(c1, c2, 6);
+                const bool same_ax = (c1 % 3) == (c2 % 3);
+                const double sign = ((c1 / 3) == (c2 / 3)) ? 1.0 : -1.0;
+                const double ref_s = same_ax ? sign * s_d2_diag : 0.0;
+                const double ref_t = same_ax ? sign * t_d2_diag : 0.0;
+                st.check(s_res[idx][0], ref_s, 1e-18, 1e-13,
+                         "concentric extreme-alpha overlap (s|s) d2 exact");
+                st.check(t_res[idx][0], ref_t, 1e-18, 1e-12,
+                         "concentric extreme-alpha kinetic (s|s) d2 exact");
+            }
+        }
+    }
+
+    // 2. Translational invariance to ~1e-12 relative precision on concentric
+    //    even-parity (s_tight | d_diff) and (p_tight | d_diff) across overlap,
+    //    kinetic, and nuclear d2, plus concentric (s_tight | emultipole2 | s_diff)
+    //    analytical d2 and 2-electron (s_tight s_diff | d_diff s_diff) Coulomb d2.
+    {
+        // Concentric (s_tight | (x - Ox)^2 | s_diff):
+        //   M_{xx}(A, B) = ((P_x - Ox)^2 + 1/(2*gamma)) * S(A, B), P_x = (alpha*A_x + beta*B_x)/gamma.
+        //   At A == B == center, let dX = center[0] - Ox, gamma = alpha + beta, mu = alpha*beta/gamma:
+        //     d^2 M_{xx} / dA_x^2 = (2*(alpha/gamma)^2 - 2*mu*(dX^2 + 1/(2*gamma))) * S0.
+        {
+            const std::array<double, 3> orig{{-0.2, 0.4, 0.1}};
+            const long double a_ld = 1.0e5L;
+            const long double b_ld = 0.1L;
+            const long double g_ld = a_ld + b_ld;
+            const long double mu_ld = (a_ld * b_ld) / g_ld;
+            const long double ratio_ld = (2.0L * std::sqrt(a_ld * b_ld)) / g_ld;
+            const long double s0_ld = ratio_ld * std::sqrt(ratio_ld);
+            const long double dx_ld = static_cast<long double>(center[0]) - static_cast<long double>(orig[0]);
+            const long double ag_ld = a_ld / g_ld;
+            const double mxx_dAx2_ref = static_cast<double>(
+                (2.0L * ag_ld * ag_ld - 2.0L * mu_ld * (dx_ld * dx_ld + 0.5L / g_ld)) * s0_ld);
+
+            Engine emp2(Operator::emultipole2, 1, 0, 2);
+            emp2.set_params(orig);
+            const auto& mres = emp2.compute(s_tight, s_diff);
+            // emultipole2 components: [0]=1, [1..3]=x,y,z, [4]=xx, [5]=xy, [6]=xz, [7]=yy, [8]=yz, [9]=zz
+            st.check(mres[tri(0, 0, 6)][4], mxx_dAx2_ref, 1e-18, 1e-12,
+                     "concentric extreme-alpha emultipole2 M_xx d^2/dAx^2 exact");
+        }
+
+        for (Operator op : {Operator::overlap, Operator::kinetic, Operator::nuclear}) {
+            Engine eng(op, 1, 2, 2);
+            int ncenters = 2;
+            if (op == Operator::nuclear) {
+                const libaoint::PointCharges q{{2.5, {{0.8, -0.1, 0.3}}}};
+                eng.set_params(q);
+                ncenters = 3;
+            }
+            const int ncoords = 3 * ncenters;
+            const auto& res = eng.compute(s_tight, d_diff);
+            const std::size_t sz = s_tight.size() * d_diff.size();
+            double max_mag = 0.0;
+            for (int c1 = 0; c1 < ncoords; ++c1) {
+                for (int c2 = c1; c2 < ncoords; ++c2) {
+                    const double* blk = res[tri(c1, c2, ncoords)];
+                    for (std::size_t m = 0; m < sz; ++m) {
+                        max_mag = std::max(max_mag, std::abs(blk[m]));
+                    }
+                }
+            }
+            const double scale = std::max(max_mag, 1e-12);
+            for (int ax1 = 0; ax1 < 3; ++ax1) {
+                for (int c2 = 0; c2 < ncoords; ++c2) {
+                    for (std::size_t m = 0; m < sz; ++m) {
+                        double sum = 0.0;
+                        for (int a = 0; a < ncenters; ++a) {
+                            const int c1 = 3 * a + ax1;
+                            const int lo = std::min(c1, c2);
+                            const int hi = std::max(c1, c2);
+                            sum += res[tri(lo, hi, ncoords)][m];
+                        }
+                        st.check(sum, 0.0, 5e-12 * scale, 0.0,
+                                 "concentric extreme-alpha 1e (s|d) d2 TI");
+                    }
+                }
+            }
+        }
+
+        Engine eri2(Operator::coulomb, 1, 2, 2);
+        const auto& eres = eri2.compute(s_tight, s_diff, d_diff, s_diff);
+        const std::size_t esz = s_tight.size() * d_diff.size();
+        double emax = 0.0;
+        for (std::size_t s = 0; s < 78; ++s) {
+            for (std::size_t m = 0; m < esz; ++m) {
+                emax = std::max(emax, std::abs(eres[s][m]));
+            }
+        }
+        const double escale = std::max(emax, 1e-12);
+        for (int ax1 = 0; ax1 < 3; ++ax1) {
+            for (int c2 = 0; c2 < 12; ++c2) {
+                for (std::size_t m = 0; m < esz; ++m) {
+                    double sum = 0.0;
+                    for (int a = 0; a < 4; ++a) {
+                        const int c1 = 3 * a + ax1;
+                        const int lo = std::min(c1, c2);
+                        const int hi = std::max(c1, c2);
+                        sum += eres[tri(lo, hi, 12)][m];
+                    }
+                    st.check(sum, 0.0, 5e-12 * escale, 0.0,
+                             "concentric extreme-alpha 2e (ss|ds) d2 TI");
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main()
@@ -949,10 +1100,14 @@ int main()
     osym.report("1e bra/ket symmetry (deriv 0-2)");
     oadd.report("1e nuclear = sum over charges (deriv 0-2)");
 
+    Stats cex;
+    concentric_extreme_exponent_deriv2_tests(cex);
+    cex.report("concentric extreme-exponent (1e5 vs 0.1) deriv2 precision");
+
     libaoint::finalize();
     long long failed = 0;
     for (const Stats* s : {&fd1, &fd2, &ti1, &ti2, &perm0, &perm1, &perm2, &porder, &c3, &ofd1, &ofd2,
-                           &oti, &osym, &oadd, &gfd1, &gfd2, &r12q, &fit, &fitsym}) {
+                           &oti, &osym, &oadd, &gfd1, &gfd2, &r12q, &fit, &fitsym, &cex}) {
         failed += s->failed;
     }
     std::printf("%s\n", failed == 0 ? "ALL PASSED" : "FAILURES");

@@ -128,7 +128,7 @@ private:
 
     static real_t max_ln_coeff(const Shell& s, std::size_t p) noexcept
     {
-        if (s.max_ln_coeff.size() == s.alpha.size() && p < s.max_ln_coeff.size()) [[likely]] {
+        if (s.max_ln_coeff.size() == s.alpha.size() && p < s.max_ln_coeff.size()) {
             return s.max_ln_coeff[p];
         }
         if (s.contr.empty()) return real_t(0);

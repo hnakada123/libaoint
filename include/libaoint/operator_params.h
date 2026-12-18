@@ -211,9 +211,11 @@ public:
     void apply_defaults_if_empty(Operator oper);
 
     bool is_empty() const noexcept { return !payload_; }
+    std::size_t ncharges() const noexcept;
     scalar_type omega() const noexcept;
     triple_type triple() const noexcept;
     triple_type origin() const noexcept;
+    const gaussian_charges_type& gaussian_charges() const noexcept;
     const point_charges_type& point_charges() const noexcept;
     const std::vector<scalar_type>& charge_zetas() const noexcept;
     const ContractedGaussianGeminal& geminal() const noexcept;
@@ -224,6 +226,37 @@ private:
     std::shared_ptr<const Payload> payload_;
 };
 
+template <typename Params, typename P = std::decay_t<Params>>
+struct is_operator_param_impl
+    : std::bool_constant<
+          std::is_same_v<P, OperatorParamSlot> ||
+          std::is_same_v<P, any> ||
+          (!std::is_same_v<P, bool> && std::is_arithmetic_v<P>) ||
+          std::is_convertible_v<const P&, OperatorParamSlot::point_charges_type> ||
+          std::is_convertible_v<const P&, OperatorParamSlot::gaussian_charges_type> ||
+          std::is_convertible_v<const P&, ContractedGaussianGeminal> ||
+          std::is_convertible_v<const P&, OperatorParamSlot::triple_type> ||
+          std::is_convertible_v<
+              const P&, std::tuple<scalar_type, OperatorParamSlot::point_charges_type>> ||
+          std::is_convertible_v<
+              const P&, std::tuple<scalar_type, OperatorParamSlot::gaussian_charges_type>> ||
+          std::is_convertible_v<
+              const P&,
+              std::tuple<OperatorParamSlot::triple_type, OperatorParamSlot::point_charges_type>> ||
+          std::is_convertible_v<
+              const P&,
+              std::tuple<OperatorParamSlot::triple_type, OperatorParamSlot::gaussian_charges_type>> ||
+          std::is_empty_v<P>> {};
+
 }  // namespace detail
+
+/// Compile-time trait identifying types accepted as operator parameters by
+/// `Engine::set_params_checked`, `Evaluator::set_params_checked`, and
+/// `SchwarzBounds`.
+template <typename Params>
+struct is_operator_param : detail::is_operator_param_impl<Params> {};
+
+template <typename Params>
+inline constexpr bool is_operator_param_v = is_operator_param<Params>::value;
 
 }  // namespace libaoint

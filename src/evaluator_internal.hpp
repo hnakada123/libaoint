@@ -20,6 +20,7 @@
 #include "engine/engine_types.hpp"
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -30,6 +31,16 @@
 #endif
 
 namespace libaoint {
+
+struct TwoBodySlotView {
+    unsigned real_mask = 0xFu;
+    int ncenter = 4;
+    std::array<int, 4> center_of_pos{{0, 1, 2, 3}};
+    std::array<int, 4> atoms{{-1, -1, -1, -1}};
+    std::array<const engine::md_eri::Shell*, 4> kshells{};
+    std::array<engine::ShellAxisMode, 4> modes{};
+    std::size_t out_size = 1u;
+};
 
 #if defined(__GNUC__) || defined(__clang__)
 struct __attribute__((visibility("hidden"))) Evaluator::Impl {
@@ -44,17 +55,21 @@ struct Evaluator::Impl {
 
     double precision = 0.0;
     double ln_precision = std::numeric_limits<double>::lowest();
-    double prescale = 1.0;
+    detail::IntegralConventions conv;
     ScreeningMethod screening_method = ScreeningMethod::Invalid;
     std::optional<SchwarzBounds> held_schwarz_bounds;
+    int held_schwarz_valid_deriv = -1;
 
     const SchwarzBounds* schwarz_bounds() const noexcept
     {
         return held_schwarz_bounds ? &(*held_schwarz_bounds) : nullptr;
     }
 
-    CartesianShellNormalization cartesian_norm = CartesianShellNormalization::standard;
-    SHGShellOrdering shg_ordering = SHGShellOrdering_Standard;
+    void reset_schwarz_bounds() noexcept
+    {
+        held_schwarz_bounds.reset();
+        held_schwarz_valid_deriv = -1;
+    }
 
     detail::OperatorParamSlot params;
     detail::BakedOperatorState baked;
@@ -76,8 +91,32 @@ struct Evaluator::Impl {
 
     void rebuild_axis_modes();
     void validate_params_and_bake(bool from_ctor);
+    void apply_param_slot_impl(
+        detail::OperatorParamSlot slot, bool strict_empty_oper, const char* caller);
     void validate_schwarz_bounds(
         const SchwarzBounds& bounds, const char* caller, int required_deriv = -1) const;
+    int compute_max_valid_schwarz_deriv(const SchwarzBounds& bounds) const noexcept;
+
+    TwoBodySlotView resolve_two_body_slots(
+        int i, int j, int k, int l,
+        engine::md_eri::Shell& unit_bra,
+        engine::md_eri::Shell& unit_ket,
+        const char* caller) const;
+
+    std::array<int, 4> map_3c_slots(int s1, int s2, int s3, const char* caller) const;
+    std::array<int, 4> map_2c_slots(int p, int q, const char* caller) const;
+
+    void ensure_schwarz_bounds_valid(
+        const SchwarzBounds& bounds, const char* caller, int required_deriv) const
+    {
+        const int req_d = (required_deriv >= 0) ? required_deriv : deriv_order;
+        if (held_schwarz_bounds &&
+            &detail::impl_of(bounds) == &detail::impl_of(*held_schwarz_bounds) &&
+            req_d <= held_schwarz_valid_deriv) {
+            return;
+        }
+        validate_schwarz_bounds(bounds, caller, req_d);
+    }
 
     void ensure_ready_for_compute() const
     {

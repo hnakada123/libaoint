@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -109,6 +110,14 @@ const char* libaoint_last_error(void)
     return last_error_cstr();
 }
 
+void libaoint_params_desc_init(libaoint_params_desc_t* desc)
+{
+    if (desc) {
+        std::memset(desc, 0, sizeof(*desc));
+        desc->kind = LIBAOINT_PARAM_NONE;
+    }
+}
+
 libaoint_shell_t* libaoint_shell_create(
     int l,
     int pure,
@@ -184,6 +193,50 @@ size_t libaoint_shell_nprim(const libaoint_shell_t* shell)
     }
     clear_last_error();
     return shell->impl.nprim();
+}
+
+int libaoint_shell_get_l(const libaoint_shell_t* shell, int* out_l)
+{
+    return guard([&] {
+        if (!shell || !out_l || shell->impl.contr.empty()) {
+            throw std::invalid_argument("libaoint_shell_get_l: null or empty shell");
+        }
+        *out_l = shell->impl.contr[0].l;
+    });
+}
+
+int libaoint_shell_get_pure(const libaoint_shell_t* shell, int* out_pure)
+{
+    return guard([&] {
+        if (!shell || !out_pure || shell->impl.contr.empty()) {
+            throw std::invalid_argument("libaoint_shell_get_pure: null or empty shell");
+        }
+        *out_pure = shell->impl.contr[0].pure ? 1 : 0;
+    });
+}
+
+int libaoint_shell_get_size(const libaoint_shell_t* shell, size_t* out_size)
+{
+    return c_get_value(shell, out_size, "libaoint_shell_get_size",
+                       [](const libaoint::Shell& s) { return s.size(); });
+}
+
+int libaoint_shell_get_nprim(const libaoint_shell_t* shell, size_t* out_nprim)
+{
+    return c_get_value(shell, out_nprim, "libaoint_shell_get_nprim",
+                       [](const libaoint::Shell& s) { return s.nprim(); });
+}
+
+int libaoint_shell_get_origin(const libaoint_shell_t* shell, double out_origin[3])
+{
+    return guard([&] {
+        if (!shell || !out_origin) {
+            throw std::invalid_argument("libaoint_shell_get_origin: null argument");
+        }
+        out_origin[0] = shell->impl.O[0];
+        out_origin[1] = shell->impl.O[1];
+        out_origin[2] = shell->impl.O[2];
+    });
 }
 
 libaoint_engine_t* libaoint_engine_create(
@@ -295,6 +348,13 @@ int libaoint_engine_set_geminal(
     libaoint_engine_t* eng, size_t nterms, const double* exponents, const double* coeffs)
 {
     return c_set_geminal(eng, nterms, exponents, coeffs, "libaoint_engine_set_geminal");
+}
+
+int libaoint_engine_set_params_desc(
+    libaoint_engine_t* eng,
+    const libaoint_params_desc_t* desc)
+{
+    return c_set_params_desc(eng, desc, "libaoint_engine_set_params_desc");
 }
 
 int libaoint_engine_nshellsets(const libaoint_engine_t* eng, size_t* out_nsets)

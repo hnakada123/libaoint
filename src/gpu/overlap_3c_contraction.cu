@@ -12,6 +12,7 @@
 #include "libaoint/config.h"
 #include "libaoint/operator_params.h"
 
+#include "driver_common.hpp"
 #include "overlap_3c_contraction_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -34,59 +35,6 @@ namespace {
 
 inline constexpr int kOvlp3cContractThreads = 128;
 inline constexpr std::size_t kMaxOvlp3cContractTasksPerBatch = 1u << 20;  // 1M tasks (16 MB)
-
-std::size_t checked_mul_ovlp3c_contract(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-bool ovlp3c_buffers_overlap(
-    const double* a, std::size_t na,
-    const double* b, std::size_t nb) noexcept
-{
-    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
-    std::less<const double*> lt{};
-    return lt(b, a + na) && lt(a, b + nb);
-}
-
-void validate_ovlp3c_shell_block_norms(
-    const ShellBlockNorms& dn,
-    const BasisContext& obs_ctx,
-    const char* caller)
-{
-    const int nsh = obs_ctx.nshells();
-    const auto n = static_cast<std::size_t>(nsh);
-    if (dn.nshells != nsh ||
-        dn.nbf != obs_ctx.nbf() ||
-        dn.pair_max.size() != n * n ||
-        dn.pair_l1.size() != n * n ||
-        dn.row_max.size() != n ||
-        dn.row_l1_max.size() != n) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms dimension mismatch");
-    }
-    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-    }
-    auto check_vec = [&](const std::vector<double>& vec) {
-        for (const double v : vec) {
-            if (!ok(v)) {
-                throw std::invalid_argument(
-                    std::string(caller) +
-                    ": ShellBlockNorms contains negative or non-finite values");
-            }
-        }
-    };
-    check_vec(dn.pair_max);
-    check_vec(dn.pair_l1);
-    check_vec(dn.row_max);
-    check_vec(dn.row_l1_max);
-}
 
 void validate_ovlp3c_engine_and_bases(
     const ThreeCenterOverlapEngine& eng,
@@ -126,24 +74,6 @@ void validate_ovlp3c_engine_and_bases(
     check_ctx(aux_ctx);
     if (!aux_ctx.same_shells(obs_ctx)) {
         check_ctx(obs_ctx);
-    }
-}
-
-void validate_host_vector_finite(
-    const double* ptr,
-    std::size_t len,
-    const char* name,
-    const char* caller)
-{
-    if (len == 0) return;
-    if (ptr == nullptr) {
-        throw std::invalid_argument(std::string(caller) + ": null " + name + " pointer");
-    }
-    for (std::size_t i = 0; i < len; ++i) {
-        if (!std::isfinite(ptr[i])) {
-            throw std::invalid_argument(
-                std::string(caller) + ": " + name + " contains non-finite values");
-        }
     }
 }
 
@@ -1554,19 +1484,19 @@ void contract_overlap_3c_to_aux(
     (void)detail::GpuInternalAccess::impl(ws);
     detail::validate_ovlp3c_engine_and_bases(eng, aux_ctx, obs_ctx, 0, cutoff, kCaller);
     if (dnorms != nullptr) {
-        detail::validate_ovlp3c_shell_block_norms(*dnorms, obs_ctx, kCaller);
+        detail::validate_shell_block_norms(*dnorms, obs_ctx, kCaller);
     }
 
     const std::size_t naux = aux_ctx.nbf();
     const std::size_t nbf = obs_ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_ovlp3c_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
 
-    detail::validate_host_vector_finite(D, mat_elems, "D", kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
     if (naux > 0) {
         if (s_aux_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null s_aux_out pointer");
         }
-        if (detail::ovlp3c_buffers_overlap(D, mat_elems, s_aux_out, naux)) {
+        if (detail::buffers_overlap(D, mat_elems, s_aux_out, naux)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": D and s_aux_out buffers must not overlap");
         }
@@ -1597,14 +1527,14 @@ void contract_overlap_3c_from_aux(
 
     const std::size_t naux = aux_ctx.nbf();
     const std::size_t nbf = obs_ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_ovlp3c_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
 
-    detail::validate_host_vector_finite(c_aux, naux, "c_aux", kCaller);
+    detail::validate_host_finite(c_aux, naux, "c_aux", kCaller);
     if (mat_elems > 0) {
         if (V_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null V_out pointer");
         }
-        if (detail::ovlp3c_buffers_overlap(c_aux, naux, V_out, mat_elems)) {
+        if (detail::buffers_overlap(c_aux, naux, V_out, mat_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": c_aux and V_out buffers must not overlap");
         }
@@ -1635,25 +1565,25 @@ void contract_overlap_3c_deriv1(
     (void)detail::GpuInternalAccess::impl(ws);
     detail::validate_ovlp3c_engine_and_bases(eng, aux_ctx, obs_ctx, 1, cutoff, kCaller);
     if (dnorms != nullptr) {
-        detail::validate_ovlp3c_shell_block_norms(*dnorms, obs_ctx, kCaller);
+        detail::validate_shell_block_norms(*dnorms, obs_ctx, kCaller);
     }
 
     const std::size_t naux = aux_ctx.nbf();
     const std::size_t nbf = obs_ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_ovlp3c_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
     const int natoms = std::max(0, std::max(aux_ctx.natoms(), obs_ctx.natoms()));
     const std::size_t ncoords =
-        detail::checked_mul_ovlp3c_contract(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
 
-    detail::validate_host_vector_finite(c_aux, naux, "c_aux", kCaller);
-    detail::validate_host_vector_finite(D, mat_elems, "D", kCaller);
+    detail::validate_host_finite(c_aux, naux, "c_aux", kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
 
     if (ncoords > 0) {
         if (grad_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null grad_out pointer");
         }
-        if (detail::ovlp3c_buffers_overlap(c_aux, naux, grad_out, ncoords) ||
-            detail::ovlp3c_buffers_overlap(D, mat_elems, grad_out, ncoords)) {
+        if (detail::buffers_overlap(c_aux, naux, grad_out, ncoords) ||
+            detail::buffers_overlap(D, mat_elems, grad_out, ncoords)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and grad_out buffers must not overlap");
         }
@@ -1684,27 +1614,27 @@ void contract_overlap_3c_deriv2(
     (void)detail::GpuInternalAccess::impl(ws);
     detail::validate_ovlp3c_engine_and_bases(eng, aux_ctx, obs_ctx, 2, cutoff, kCaller);
     if (dnorms != nullptr) {
-        detail::validate_ovlp3c_shell_block_norms(*dnorms, obs_ctx, kCaller);
+        detail::validate_shell_block_norms(*dnorms, obs_ctx, kCaller);
     }
 
     const std::size_t naux = aux_ctx.nbf();
     const std::size_t nbf = obs_ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_ovlp3c_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
     const int natoms = std::max(0, std::max(aux_ctx.natoms(), obs_ctx.natoms()));
     const std::size_t ncoords =
-        detail::checked_mul_ovlp3c_contract(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     const std::size_t nhess =
-        detail::checked_mul_ovlp3c_contract(ncoords, ncoords, kCaller);
+        detail::checked_mul_size(ncoords, ncoords, kCaller);
 
-    detail::validate_host_vector_finite(c_aux, naux, "c_aux", kCaller);
-    detail::validate_host_vector_finite(D, mat_elems, "D", kCaller);
+    detail::validate_host_finite(c_aux, naux, "c_aux", kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
 
     if (nhess > 0) {
         if (hess_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null hess_out pointer");
         }
-        if (detail::ovlp3c_buffers_overlap(c_aux, naux, hess_out, nhess) ||
-            detail::ovlp3c_buffers_overlap(D, mat_elems, hess_out, nhess)) {
+        if (detail::buffers_overlap(c_aux, naux, hess_out, nhess) ||
+            detail::buffers_overlap(D, mat_elems, hess_out, nhess)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and hess_out buffers must not overlap");
         }

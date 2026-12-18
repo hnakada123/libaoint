@@ -4949,6 +4949,93 @@ void test_complete_coverage_operators_blocks_schwarz_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_options_v2_unified_contractions_gpu()
+{
+    using namespace libaoint;
+
+    const Shell s0({1.5, 0.4}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}});
+    const Shell p1({0.9}, {{1, false, {1.0}}}, {{0.7, -0.3, 0.4}});
+    const BasisContext obs(std::vector<Shell>{s0, p1}, std::vector<int>{0, 1});
+    const BasisContext aux(std::vector<Shell>{s0, p1}, std::vector<int>{0, 1});
+    const std::size_t nbf = obs.nbf();
+    const std::size_t naux = aux.nbf();
+    const std::size_t nc = 3u * static_cast<std::size_t>(obs.natoms());
+
+    gpu::Workspace gws;
+    libaoint_test::Stats st;
+
+    std::vector<double> D2(2 * nbf * nbf, 0.0);
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        D2[i] = 0.1 * static_cast<double>((i % 5) + 1);
+        D2[nbf * nbf + i] = 0.07 * static_cast<double>((i % 3) + 1);
+    }
+
+    Evaluator ev4_0(obs, Operator::coulomb, 0, 0.0);
+    Evaluator ev4_1(obs, Operator::coulomb, 1, 0.0);
+    Evaluator ev4_2(obs, Operator::coulomb, 2, 0.0);
+    Evaluator ev3_0(aux, obs, Operator::coulomb, 0, 0.0, default_parameters{}, BraKet::xs_xx);
+
+    std::vector<double> J_ex(2 * nbf * nbf, 0.0), K_ex(2 * nbf * nbf, 0.0);
+    std::vector<double> J_ref(2 * nbf * nbf, 0.0), K_ref(2 * nbf * nbf, 0.0);
+    gpu::FockOptions fopts;
+    fopts.ndens = 2u;
+    fopts.cutoff = 0.0;
+    gpu::contract_fock_ex(ev4_0, D2.data(), J_ex.data(), K_ex.data(), gws, fopts);
+    gpu::contract_fock_batch(ev4_0, 2u, D2.data(), J_ref.data(), K_ref.data(), gws, 0.0);
+    for (std::size_t i = 0; i < J_ex.size(); ++i) {
+        st.check(J_ex[i], J_ref[i], 1e-13, 1e-13, "contract_fock_ex batch J");
+        st.check(K_ex[i], K_ref[i], 1e-13, 1e-13, "contract_fock_ex batch K");
+    }
+
+    gpu::EnergyDerivOptions dopts;
+    dopts.j_scale = 1.0;
+    dopts.k_scale = 0.5;
+    dopts.cutoff = 0.0;
+    std::vector<double> g_ex(nc, 0.0), g_ref(nc, 0.0);
+    gpu::contract_2body_deriv(ev4_1, D2.data(), g_ex.data(), gws, dopts);
+    gpu::contract_2body_deriv1(ev4_1, D2.data(), g_ref.data(), gws, 1.0, 0.5, 0.0);
+    for (std::size_t i = 0; i < nc; ++i) {
+        st.check(g_ex[i], g_ref[i], 1e-13, 1e-13, "contract_2body_deriv d1");
+    }
+
+    std::vector<double> h_ex(nc * nc, 0.0), h_ref(nc * nc, 0.0);
+    gpu::contract_2body_deriv_uhf(ev4_2, D2.data(), D2.data() + nbf * nbf, h_ex.data(), gws);
+    gpu::contract_2body_deriv2_uhf(
+        ev4_2, D2.data(), D2.data() + nbf * nbf, h_ref.data(), gws, 1.0, 1.0, -1.0);
+    for (std::size_t i = 0; i < nc * nc; ++i) {
+        st.check(h_ex[i], h_ref[i], 1e-12, 1e-12, "contract_2body_deriv_uhf d2");
+    }
+
+    gpu::DfAuxOptions aopts;
+    aopts.nvecs = 2u;
+    aopts.cutoff = 0.0;
+    std::vector<double> v_ex(2 * naux, 0.0), v_ref(2 * naux, 0.0);
+    gpu::contract_3c_to_aux_ex(ev3_0, D2.data(), v_ex.data(), gws, aopts);
+    gpu::contract_3c_to_aux_batch(ev3_0, 2u, D2.data(), v_ref.data(), gws, 0.0);
+    for (std::size_t i = 0; i < 2 * naux; ++i) {
+        st.check(v_ex[i], v_ref[i], 1e-13, 1e-13, "contract_3c_to_aux_ex");
+    }
+
+    std::vector<double> j3_ex(2 * nbf * nbf, 0.0), j3_ref(2 * nbf * nbf, 0.0);
+    gpu::contract_3c_from_aux_ex(ev3_0, v_ex.data(), j3_ex.data(), gws, aopts);
+    gpu::contract_3c_from_aux_batch(ev3_0, 2u, v_ex.data(), j3_ref.data(), gws, 0.0);
+    for (std::size_t i = 0; i < j3_ex.size(); ++i) {
+        st.check(j3_ex[i], j3_ref[i], 1e-13, 1e-13, "contract_3c_from_aux_ex");
+    }
+
+    std::vector<double> minv(naux * naux, 0.0), cmo(nbf * 2, 0.15);
+    for (std::size_t p = 0; p < naux; ++p) minv[p * naux + p] = 1.0;
+    std::vector<double> k_ex(nbf * nbf, 0.0), k_ref(nbf * nbf, 0.0);
+    gpu::contract_3c_ri_exchange_ex(ev3_0, minv.data(), cmo.data(), nullptr, 2u, k_ex.data(), gws);
+    gpu::contract_3c_ri_exchange(ev3_0, minv.data(), cmo.data(), 2u, k_ref.data(), gws);
+    for (std::size_t i = 0; i < k_ex.size(); ++i) {
+        st.check(k_ex[i], k_ref[i], 1e-13, 1e-13, "contract_3c_ri_exchange_ex");
+    }
+
+    st.report("GPU Options v2 Unified Contractions");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -4982,6 +5069,7 @@ int main()
     test_phase17_rik_response_and_deriv1_gpu();
     test_phase18_4c_block_and_mo_transform_gpu();
     test_complete_coverage_operators_blocks_schwarz_gpu();
+    test_options_v2_unified_contractions_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

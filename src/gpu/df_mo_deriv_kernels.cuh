@@ -160,40 +160,7 @@ __device__ inline void transform_df3c_axis_transpose_block_device(
 #endif
 
 // ---------------------------------------------------------------------------
-// 2. Host/device reference half-backtransform building block:
-//    `U_sub[(P_rel * nbf + mu) * sub_nket + q] =
-//         sum_{p = 0..nmo_bra-1} C_bra[mu * nmo_bra + p] * Gamma_sub[(P_rel * nmo_bra + p) * sub_nket + q]`.
-// ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void df_mo_half_backtransform_serial_device(
-    const double* __restrict__ C_bra,
-    const double* __restrict__ Gamma_sub,
-    std::size_t sub_naux,
-    std::size_t nbf,
-    std::size_t nmo_bra,
-    std::size_t sub_nket,
-    double* __restrict__ U_sub_out) noexcept
-{
-    for (std::size_t P_rel = 0; P_rel < sub_naux; ++P_rel) {
-        const double* G_P = Gamma_sub + P_rel * nmo_bra * sub_nket;
-        double* U_P = U_sub_out + P_rel * nbf * sub_nket;
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-            const double* cb_row = C_bra + mu * nmo_bra;
-            double* u_row = U_P + mu * sub_nket;
-            for (std::size_t q = 0; q < sub_nket; ++q) u_row[q] = 0.0;
-            for (std::size_t p = 0; p < nmo_bra; ++p) {
-                const double cbp = cb_row[p];
-                if (cbp == 0.0) continue;
-                const double* g_row = G_P + p * sub_nket;
-                for (std::size_t q = 0; q < sub_nket; ++q) {
-                    u_row[q] = std::fma(cbp, g_row[q], u_row[q]);
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 3. Folded canonical 3-centre MO->AO->Cartesian triplet weight builder:
+// Folded canonical 3-centre MO->AO->Cartesian triplet weight builder:
 //    Forms `W^AO[a, b, c]` on canonical orbital pair `(sh_hi >= sh_lo)` from
 //    `U_sub[sub_naux, nbf, sub_nket]` and `C_ket_sub[nbf, sub_nket]`, then
 //    applies 3-axis transposed transformation into `[np, n_hi, n_lo]`.

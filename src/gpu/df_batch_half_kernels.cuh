@@ -127,7 +127,8 @@ void eval_df3c_half_transform_chunk_to_device(
     double prescale,
     std::size_t sub_nmo,
     double* d_B_chunk_out,
-    Workspace& ws);
+    Workspace& ws,
+    const double* d_C_sub_override = nullptr);
 
 // ---------------------------------------------------------------------------
 // 1. Multi-density `d0` 3c RI-J projection (`sub_nd <= kMaxDf3cBatchSubSize`):

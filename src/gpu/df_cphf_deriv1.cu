@@ -14,6 +14,7 @@
 #include "libaoint/schwarz.h"
 
 #include "df_cphf_deriv1_kernels.cuh"
+#include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -38,59 +39,6 @@ namespace {
 inline constexpr int kDfCphfThreads = 128;
 inline constexpr std::size_t kMaxDfCphfTasksPerBatch = 1u << 20;  // 1M tasks
 
-std::size_t checked_mul_dfcphf(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-bool dfcphf_buffers_overlap(
-    const double* a, std::size_t na,
-    const double* b, std::size_t nb) noexcept
-{
-    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
-    std::less<const double*> lt{};
-    return lt(b, a + na) && lt(a, b + nb);
-}
-
-void validate_dfcphf_shell_block_norms(
-    const ShellBlockNorms& dn,
-    const BasisContext& obs_basis,
-    const char* caller)
-{
-    const int nsh = obs_basis.nshells();
-    const auto n = static_cast<std::size_t>(nsh);
-    if (dn.nshells != nsh ||
-        dn.nbf != obs_basis.nbf() ||
-        dn.pair_max.size() != n * n ||
-        dn.pair_l1.size() != n * n ||
-        dn.row_max.size() != n ||
-        dn.row_l1_max.size() != n) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms dimension mismatch");
-    }
-    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-    }
-    auto check_vec = [&](const std::vector<double>& vec) {
-        for (const double v : vec) {
-            if (!ok(v)) {
-                throw std::invalid_argument(
-                    std::string(caller) +
-                    ": ShellBlockNorms contains negative or non-finite values");
-            }
-        }
-    };
-    check_vec(dn.pair_max);
-    check_vec(dn.pair_l1);
-    check_vec(dn.row_max);
-    check_vec(dn.row_l1_max);
-}
-
 std::vector<double> compute_aux_l1_norms_dfcphf(
     const BasisContext& aux_basis,
     const double* c_aux,
@@ -114,47 +62,6 @@ std::vector<double> compute_aux_l1_norms_dfcphf(
         norms[static_cast<std::size_t>(p)] = s;
     }
     return norms;
-}
-
-bool rsh_is_definite_sign_dfcphf(const GpuRshParams& rsh) noexcept
-{
-    if (rsh.is_zero()) return true;
-    const double s0 = rsh.full_scale;
-    const double s_inf = rsh.full_scale + (rsh.has_lr ? rsh.erf_scale : 0.0);
-    return (s0 >= 0.0 && s_inf >= 0.0) || (s0 <= 0.0 && s_inf <= 0.0);
-}
-
-std::unique_ptr<SchwarzBounds> build_auto_dfcphf_schwarz_bounds(
-    const BasisContext& obs_basis,
-    const BasisContext& aux_basis,
-    const GpuRshParams& rsh,
-    CartesianShellNormalization cart_norm,
-    SHGShellOrdering shg_order,
-    double& bound_scale_out)
-{
-    bound_scale_out = 1.0;
-    if (!rsh.has_lr && rsh.has_full) {
-        bound_scale_out = std::abs(rsh.full_scale);
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::coulomb, /*deriv_order=*/1,
-            default_parameters{}, cart_norm, shg_order);
-    }
-    if (rsh.has_lr && !rsh.has_full) {
-        bound_scale_out = std::abs(rsh.erf_scale);
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::erf_coulomb, /*deriv_order=*/1,
-            std::sqrt(rsh.omega2), cart_norm, shg_order);
-    }
-    if (rsh.has_lr && rsh.has_full) {
-        const double w = std::sqrt(rsh.omega2);
-        const std::array<double, 3> triple{{w, rsh.full_scale + rsh.erf_scale, rsh.full_scale}};
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::erfx_coulomb, /*deriv_order=*/1,
-            triple, cart_norm, shg_order);
-    }
-    return std::make_unique<SchwarzBounds>(
-        obs_basis, aux_basis, Operator::coulomb, /*deriv_order=*/1,
-        default_parameters{}, cart_norm, shg_order);
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,7 +961,7 @@ void contract_2c_deriv1_to_aux_coord_range(
 
     const int natoms = std::max(0, aux_basis.natoms());
     const std::size_t ncoords_tot =
-        detail::checked_mul_dfcphf(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1063,7 +970,7 @@ void contract_2c_deriv1_to_aux_coord_range(
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t naux = aux_basis.nbf();
     const std::size_t out_elems =
-        detail::checked_mul_dfcphf(ncoords_sub, naux, kCaller);
+        detail::checked_mul_size(ncoords_sub, naux, kCaller);
 
     if (out_elems > 0) {
         if (w_aux_deriv_out == nullptr) {
@@ -1073,7 +980,7 @@ void contract_2c_deriv1_to_aux_coord_range(
         if (c_aux == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null c_aux buffer");
         }
-        if (detail::dfcphf_buffers_overlap(c_aux, naux, w_aux_deriv_out, out_elems)) {
+        if (detail::buffers_overlap(c_aux, naux, w_aux_deriv_out, out_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": c_aux and w_aux_deriv_out buffers must not overlap");
         }
@@ -1114,9 +1021,9 @@ void contract_2c_deriv1_to_aux_coord_range(
     double sb_scale = 1.0;
     if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign_dfcphf(rsh)) {
-        auto_sb = detail::build_auto_dfcphf_schwarz_bounds(
-            BasisContext(), aux_basis, rsh,
+        detail::rsh_is_definite_sign(rsh)) {
+        auto_sb = detail::build_auto_2c_rsh_schwarz_bounds(
+            aux_basis, rsh, /*max_deriv_order=*/1,
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             sb_scale);
@@ -1291,7 +1198,7 @@ void contract_3c_deriv1_to_aux_coord_range(
     const BasisContext& obs_basis = is_xs_xx ? ev.ket_basis() : ev.bra_basis();
     const int natoms = std::max(0, std::max(obs_basis.natoms(), aux_basis.natoms()));
     const std::size_t ncoords_tot =
-        detail::checked_mul_dfcphf(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1300,12 +1207,12 @@ void contract_3c_deriv1_to_aux_coord_range(
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t naux = aux_basis.nbf();
     const std::size_t nbf = obs_basis.nbf();
-    const std::size_t nbf2 = detail::checked_mul_dfcphf(nbf, nbf, kCaller);
+    const std::size_t nbf2 = detail::checked_mul_size(nbf, nbf, kCaller);
     const std::size_t out_elems =
-        detail::checked_mul_dfcphf(ncoords_sub, naux, kCaller);
+        detail::checked_mul_size(ncoords_sub, naux, kCaller);
 
     if (dnorms != nullptr) {
-        detail::validate_dfcphf_shell_block_norms(*dnorms, obs_basis, kCaller);
+        detail::validate_shell_block_norms(*dnorms, obs_basis, kCaller);
     }
     if (out_elems > 0) {
         if (v_aux_deriv_out == nullptr) {
@@ -1315,7 +1222,7 @@ void contract_3c_deriv1_to_aux_coord_range(
         if (nbf2 > 0 && D == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null D buffer");
         }
-        if (nbf2 > 0 && detail::dfcphf_buffers_overlap(D, nbf2, v_aux_deriv_out, out_elems)) {
+        if (nbf2 > 0 && detail::buffers_overlap(D, nbf2, v_aux_deriv_out, out_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": D and v_aux_deriv_out buffers must not overlap");
         }
@@ -1368,9 +1275,9 @@ void contract_3c_deriv1_to_aux_coord_range(
     double sb_scale = 1.0;
     if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign_dfcphf(rsh)) {
-        auto_sb = detail::build_auto_dfcphf_schwarz_bounds(
-            obs_basis, aux_basis, rsh,
+        detail::rsh_is_definite_sign(rsh)) {
+        auto_sb = detail::build_auto_3c_rsh_schwarz_bounds(
+            obs_basis, aux_basis, rsh, /*max_deriv_order=*/1,
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             sb_scale);
@@ -1572,7 +1479,7 @@ void contract_3c_deriv1_from_aux_coord_range(
     const BasisContext& obs_basis = is_xs_xx ? ev.ket_basis() : ev.bra_basis();
     const int natoms = std::max(0, std::max(obs_basis.natoms(), aux_basis.natoms()));
     const std::size_t ncoords_tot =
-        detail::checked_mul_dfcphf(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1581,9 +1488,9 @@ void contract_3c_deriv1_from_aux_coord_range(
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t naux = aux_basis.nbf();
     const std::size_t nbf = obs_basis.nbf();
-    const std::size_t nbf2 = detail::checked_mul_dfcphf(nbf, nbf, kCaller);
+    const std::size_t nbf2 = detail::checked_mul_size(nbf, nbf, kCaller);
     const std::size_t out_elems =
-        detail::checked_mul_dfcphf(ncoords_sub, nbf2, kCaller);
+        detail::checked_mul_size(ncoords_sub, nbf2, kCaller);
 
     if (out_elems > 0) {
         if (J_3c_deriv_out == nullptr) {
@@ -1593,7 +1500,7 @@ void contract_3c_deriv1_from_aux_coord_range(
         if (naux > 0 && c_aux == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null c_aux buffer");
         }
-        if (naux > 0 && detail::dfcphf_buffers_overlap(c_aux, naux, J_3c_deriv_out, out_elems)) {
+        if (naux > 0 && detail::buffers_overlap(c_aux, naux, J_3c_deriv_out, out_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": c_aux and J_3c_deriv_out buffers must not overlap");
         }
@@ -1640,9 +1547,9 @@ void contract_3c_deriv1_from_aux_coord_range(
     double sb_scale = 1.0;
     if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign_dfcphf(rsh)) {
-        auto_sb = detail::build_auto_dfcphf_schwarz_bounds(
-            obs_basis, aux_basis, rsh,
+        detail::rsh_is_definite_sign(rsh)) {
+        auto_sb = detail::build_auto_3c_rsh_schwarz_bounds(
+            obs_basis, aux_basis, rsh, /*max_deriv_order=*/1,
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             sb_scale);

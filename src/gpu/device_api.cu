@@ -7,10 +7,13 @@
 
 #include "libaoint/gpu/device_api.h"
 
+#include "ao_transform.cuh"
 #include "device_api_kernels.cuh"
+#include "driver_common.hpp"
 #include "libaoint/config.h"
 #include "libaoint/gpu/contraction.h"
 #include "one_body_deriv_kernels.cuh"
+#include "rys_device_drivers.hpp"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -27,15 +30,6 @@ namespace libaoint::gpu::detail {
 namespace {
 
 inline constexpr int kSchwarzBlockThreads = 128;
-inline constexpr std::size_t kMaxSchwarzScratchBytes = 64u * 1024u * 1024u;
-
-std::size_t checked_mul_dev(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
 
 GpuAxisMode to_schwarz_gpu_axis_mode(
     int l,
@@ -50,21 +44,6 @@ GpuAxisMode to_schwarz_gpu_axis_mode(
     return (cart_norm == CartesianShellNormalization::uniform)
                ? GpuAxisMode::uniform_cartesian
                : GpuAxisMode::xl_cartesian;
-}
-
-unsigned int choose_schwarz_blocks(
-    std::size_t num_tasks,
-    int sm_count,
-    std::size_t per_block_doubles) noexcept
-{
-    if (num_tasks == 0) return 0u;
-    std::size_t cap = static_cast<std::size_t>(std::max(1, 2 * sm_count));
-    if (per_block_doubles > 0) {
-        const std::size_t max_by_mem = std::max<std::size_t>(
-            1u, kMaxSchwarzScratchBytes / (per_block_doubles * sizeof(double)));
-        cap = std::min(cap, max_by_mem);
-    }
-    return static_cast<unsigned int>(std::min(num_tasks, cap));
 }
 
 int extract_unprescaled_schwarz_kernel_terms(
@@ -95,11 +74,7 @@ int extract_unprescaled_schwarz_kernel_terms(
     double omega = 0.0;
     if (ev.try_get_rsh_params(full_s, erf_s, omega)) {
         const GpuRshParams rsh = GpuRshParams::from_scales(full_s, erf_s, omega);
-        const double s0 = rsh.full_scale;
-        const double sinf = rsh.full_scale + (rsh.has_lr ? rsh.erf_scale : 0.0);
-        const bool rsh_def =
-            rsh.is_zero() || ((s0 >= 0.0 && sinf >= 0.0) || (s0 <= 0.0 && sinf <= 0.0));
-        if (!rsh_def) {
+        if (!rsh_is_definite_sign(rsh)) {
             throw std::invalid_argument(
                 std::string(caller) +
                 ": operator / parameters do not define a definite Cauchy-Schwarz kernel");
@@ -205,85 +180,6 @@ void build_unpruned_pair_schwarz_host_inputs(
             h_tasks[tri] = task;
         }
     }
-}
-
-__device__ void schwarz_transform_single_axis_block_device(
-    int l,
-    GpuAxisMode mode,
-    int outer,
-    int inner,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    const double* __restrict__ src,
-    double* __restrict__ dst) noexcept
-{
-    const int dim_in = gpu_ncart(l);
-    const int dim_out = gpu_axis_output_dim(l, mode);
-    const int total_out = outer * dim_out * inner;
-
-    if (mode == GpuAxisMode::uniform_cartesian) {
-        const double* corr = ftab.corr[l].data();
-        for (int idx = static_cast<int>(threadIdx.x);
-             idx < total_out;
-             idx += static_cast<int>(blockDim.x)) {
-            const int c = (idx / inner) % dim_in;
-            dst[idx] = corr[c] * src[idx];
-        }
-        return;
-    }
-
-    const auto& csr =
-        (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
-    for (int idx = static_cast<int>(threadIdx.x);
-         idx < total_out;
-         idx += static_cast<int>(blockDim.x)) {
-        const int in = idx % inner;
-        const int tmp = idx / inner;
-        const int r = tmp % dim_out;
-        const int o = tmp / dim_out;
-        const double* s_blk = src + o * dim_in * inner + in;
-        const int p0 = csr.row_ptr[r];
-        const int p1 = csr.row_ptr[r + 1];
-        double sum = 0.0;
-        for (int p = p0; p < p1; ++p) {
-            sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner], sum);
-        }
-        dst[idx] = sum;
-    }
-}
-
-__device__ const double* schwarz_transform_4c_4axis_block_device(
-    int la, int lb, int lc, int ld,
-    GpuAxisMode ma, GpuAxisMode mb, GpuAxisMode mc, GpuAxisMode md,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    double* __restrict__ buf0,
-    double* __restrict__ buf1) noexcept
-{
-    const int l_arr[4] = {la, lb, lc, ld};
-    const GpuAxisMode m_arr[4] = {ma, mb, mc, md};
-    int dims[4] = {gpu_ncart(la), gpu_ncart(lb), gpu_ncart(lc), gpu_ncart(ld)};
-
-    double* cur = buf0;
-    double* nxt = buf1;
-
-    for (int ax = 3; ax >= 0; --ax) {
-        const int l = l_arr[ax];
-        const GpuAxisMode mode = m_arr[ax];
-        if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-            (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-            continue;
-        }
-        int outer = 1;
-        int inner = 1;
-        for (int k = 0; k < ax; ++k) outer *= dims[k];
-        for (int k = ax + 1; k < 4; ++k) inner *= dims[k];
-        schwarz_transform_single_axis_block_device(l, mode, outer, inner, ftab, cur, nxt);
-        __syncthreads();
-        dims[ax] = gpu_axis_output_dim(l, mode);
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    return cur;
 }
 
 __device__ double reduce_block_max_diag_device(
@@ -408,8 +304,8 @@ __global__ __launch_bounds__(kSchwarzBlockThreads) void gpu_pair_schwarz_diag_ke
 
         const auto mi = static_cast<GpuAxisMode>(si.axis_mode);
         const auto mj = static_cast<GpuAxisMode>(sj.axis_mode);
-        const double* ao = schwarz_transform_4c_4axis_block_device(
-            li, lj, li, lj, mi, mj, mi, mj, *tables.fused_xform, cart0, cart1);
+        const double* ao = block_transform_4axis_scaled_device(
+            li, lj, li, lj, mi, mj, mi, mj, 1.0, *tables.fused_xform, cart0, cart1);
 
         const int dim_ij = si.dim_out * sj.dim_out;
         double local_max = 0.0;
@@ -514,10 +410,8 @@ __global__ __launch_bounds__(kSchwarzBlockThreads) void gpu_aux_schwarz_diag_ker
         }
 
         const auto mp = static_cast<GpuAxisMode>(sp.axis_mode);
-        const double* ao = schwarz_transform_4c_4axis_block_device(
-            lp, 0, lp, 0,
-            mp, GpuAxisMode::xl_cartesian, mp, GpuAxisMode::xl_cartesian,
-            *tables.fused_xform, cart0, cart1);
+        const double* ao = block_transform_2axis_scaled_device(
+            lp, lp, mp, mp, 1.0, *tables.fused_xform, cart0, cart1);
 
         const int dim_p = sp.dim_out;
         double local_max = 0.0;
@@ -567,9 +461,9 @@ void run_pair_schwarz_norms_impl(
 
     const int nsh = basis.nshells();
     const std::size_t npairs =
-        checked_mul_dev(static_cast<std::size_t>(nsh),
-                        static_cast<std::size_t>(nsh) + 1u,
-                        caller) / 2u;
+        checked_mul_size(static_cast<std::size_t>(nsh),
+                         static_cast<std::size_t>(nsh) + 1u,
+                         caller) / 2u;
     if (npairs > 0 && out_or_d_out == nullptr) {
         throw std::invalid_argument(
             std::string(caller) + ": null output buffer");
@@ -637,32 +531,48 @@ void run_pair_schwarz_norms_impl(
     const std::size_t y_stride =
         static_cast<std::size_t>(gpu_num_hermite(2 * max_l)) * max_nc2;
     const std::size_t cart_stride = max_nc2 * max_nc2;
-    const unsigned int blocks = choose_schwarz_blocks(
+    const unsigned int blocks = choose_bounded_blocks(
         npairs, ws_impl.multi_processor_count, y_stride + 2u * cart_stride);
 
-    DeviceBuffer<GpuShellData> d_shells(ws_impl.device_id);
-    DeviceBuffer<GpuSchwarzPairTask> d_tasks(ws_impl.device_id);
-    DeviceBuffer<GpuRysPreparedPair> d_prims(ws_impl.device_id);
-    d_shells.upload(h_shells.data(), h_shells.size(), stream);
-    d_tasks.upload(h_tasks.data(), h_tasks.size(), stream);
-    d_prims.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    GpuShellData* d_shells = scope.alloc<GpuShellData>(h_shells.size());
+    GpuSchwarzPairTask* d_tasks = scope.alloc<GpuSchwarzPairTask>(h_tasks.size());
+    GpuRysPreparedPair* d_prims = scope.alloc<GpuRysPreparedPair>(h_prim_pairs.size());
+    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+        d_shells,
+        h_shells.data(),
+        h_shells.size() * sizeof(GpuShellData),
+        cudaMemcpyHostToDevice,
+        stream));
+    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+        d_tasks,
+        h_tasks.data(),
+        h_tasks.size() * sizeof(GpuSchwarzPairTask),
+        cudaMemcpyHostToDevice,
+        stream));
+    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+        d_prims,
+        h_prim_pairs.data(),
+        h_prim_pairs.size() * sizeof(GpuRysPreparedPair),
+        cudaMemcpyHostToDevice,
+        stream));
     ws_impl.d_kernel_terms.upload(terms, static_cast<std::size_t>(nterms), stream);
 
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride);
-    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride);
+    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride, stream);
+    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
 
     double* d_dst = out_or_d_out;
     if (!out_is_device) {
-        ws_impl.d_df_out.ensure(npairs);
+        ws_impl.d_df_out.ensure(npairs, stream);
         d_dst = ws_impl.d_df_out.data();
     }
 
     gpu_pair_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
-        d_tasks.data(),
+        d_tasks,
         static_cast<int>(npairs),
-        d_shells.data(),
-        d_prims.data(),
+        d_shells,
+        d_prims,
         ws_impl.d_kernel_terms.data(),
         nterms,
         *ws_impl.tables,
@@ -676,10 +586,7 @@ void run_pair_schwarz_norms_impl(
 
     if (!out_is_device) {
         ws_impl.d_df_out.download(out_or_d_out, npairs, stream);
-    }
-    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-
-    if (!out_is_device) {
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         for (std::size_t idx = 0; idx < npairs; ++idx) {
             if (!std::isfinite(out_or_d_out[idx])) {
                 throw std::overflow_error(
@@ -758,16 +665,16 @@ void run_aux_schwarz_norms_impl(
     const std::size_t y_stride =
         static_cast<std::size_t>(gpu_num_hermite(max_lp)) * max_nc;
     const std::size_t cart_stride = max_nc * max_nc;
-    const unsigned int blocks = choose_schwarz_blocks(
+    const unsigned int blocks = choose_bounded_blocks(
         naux_sh, ws_impl.multi_processor_count, y_stride + 2u * cart_stride);
 
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride);
-    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride);
+    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride, stream);
+    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
 
     double* d_dst = out_or_d_out;
     if (!out_is_device) {
-        ws_impl.d_df_out.ensure(naux_sh);
+        ws_impl.d_df_out.ensure(naux_sh, stream);
         d_dst = ws_impl.d_df_out.data();
     }
 
@@ -850,7 +757,7 @@ void compute_auto_d0_pair_schwarz_norms_gpu(
     const std::size_t y_stride =
         static_cast<std::size_t>(gpu_num_hermite(2 * max_l)) * max_nc2;
     const std::size_t cart_stride = max_nc2 * max_nc2;
-    const unsigned int blocks = choose_schwarz_blocks(
+    const unsigned int blocks = choose_bounded_blocks(
         npairs, sm_count, y_stride + 2u * cart_stride);
 
     DeviceBuffer<GpuShellData> d_shells(device_id);
@@ -866,10 +773,10 @@ void compute_auto_d0_pair_schwarz_norms_gpu(
     d_tasks.upload(h_tasks.data(), h_tasks.size(), stream);
     d_prims.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
     d_terms.upload(terms, nterms, stream);
-    d_y.ensure(static_cast<std::size_t>(blocks) * y_stride);
-    d_cart0.ensure(static_cast<std::size_t>(blocks) * cart_stride);
-    d_cart1.ensure(static_cast<std::size_t>(blocks) * cart_stride);
-    d_out.ensure(npairs);
+    d_y.ensure(static_cast<std::size_t>(blocks) * y_stride, stream);
+    d_cart0.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    d_cart1.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    d_out.ensure(npairs, stream);
 
     gpu_pair_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
         d_tasks.data(),
@@ -964,9 +871,9 @@ void compute_matrix_device(
         throw std::logic_error(
             std::string(kCaller) + ": requires BraKet::x_x or BraKet::xs_xs");
     }
-    const std::size_t total_elems = detail::checked_mul_dev(
+    const std::size_t total_elems = detail::checked_mul_size(
         ev.nshellsets(),
-        detail::checked_mul_dev(ev.bra_basis().nbf(), ev.ket_basis().nbf(), kCaller),
+        detail::checked_mul_size(ev.bra_basis().nbf(), ev.ket_basis().nbf(), kCaller),
         kCaller);
     if (total_elems > 0 && d_out == nullptr) {
         throw std::invalid_argument(std::string(kCaller) + ": null d_out buffer");
@@ -985,7 +892,7 @@ void compute_matrix_device(
         return;
     }
 
-    detail::general_compute2c_block_gpu(
+    detail::rys_or_general_compute2c_block_gpu(
         ev,
         0, ev.bra_basis().nshells(),
         0, ev.ket_basis().nshells(),
@@ -1025,7 +932,7 @@ void compute2c_block_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_compute2c_block_gpu(
+    detail::rys_or_general_compute2c_block_gpu(
         ev,
         bra_sh_begin, bra_sh_end,
         ket_sh_begin, ket_sh_end,
@@ -1047,7 +954,7 @@ void compute3c_block_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_compute3c_block_gpu(
+    detail::rys_or_general_compute3c_block_gpu(
         ev,
         s1_begin, s1_end,
         s2_begin, s2_end,
@@ -1072,7 +979,7 @@ void compute4c_block_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_compute4c_block_gpu(
+    detail::rys_or_general_compute4c_block_gpu(
         ev,
         s1_begin, s1_end,
         s2_begin, s2_end,
@@ -1098,13 +1005,14 @@ void contract_fock_device(
     const ShellBlockNorms* dnorms)
 {
     const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
-    detail::general_contract_fock_batch_range_gpu(
+    detail::rys_or_general_contract_fock_batch_range_gpu(
         ev,
         0u, npairs,
         /*ndens=*/1u,
         d_D, d_J_out, d_K_out,
         /*io_is_device=*/true,
-        ws, cutoff, dnorms);
+        ws, cutoff, dnorms,
+        "libaoint::gpu::contract_fock_device");
 }
 
 void contract_fock_batch_device(
@@ -1118,13 +1026,14 @@ void contract_fock_batch_device(
     const ShellBlockNorms* dnorms_envelope)
 {
     const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
-    detail::general_contract_fock_batch_range_gpu(
+    detail::rys_or_general_contract_fock_batch_range_gpu(
         ev,
         0u, npairs,
         ndens,
         d_D_batch, d_J_batch_out, d_K_batch_out,
         /*io_is_device=*/true,
-        ws, cutoff, dnorms_envelope);
+        ws, cutoff, dnorms_envelope,
+        "libaoint::gpu::contract_fock_batch_device");
 }
 
 void contract_2body_deriv1_device(
@@ -1138,14 +1047,15 @@ void contract_2body_deriv1_device(
     const ShellBlockNorms* dnorms)
 {
     const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
-    detail::general_contract_2body_deriv1_uhf_range_gpu(
+    detail::rys_or_general_contract_2body_deriv1_uhf_range_gpu(
         ev,
         0u, npairs,
         d_D, /*Db_or_d_Db=*/nullptr,
         d_grad_out,
         /*io_is_device=*/true,
         ws, j_scale, k_scale, cutoff,
-        dnorms, /*dnorms_beta=*/nullptr);
+        dnorms, /*dnorms_beta=*/nullptr,
+        "libaoint::gpu::contract_2body_deriv1_device");
 }
 
 void contract_2body_deriv2_device(
@@ -1159,14 +1069,15 @@ void contract_2body_deriv2_device(
     const ShellBlockNorms* dnorms)
 {
     const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
-    detail::general_contract_2body_deriv2_uhf_range_gpu(
+    detail::rys_or_general_contract_2body_deriv2_uhf_range_gpu(
         ev,
         0u, npairs,
         d_D, /*Db_or_d_Db=*/nullptr,
         d_hess_out,
         /*io_is_device=*/true,
         ws, j_scale, k_scale, cutoff,
-        dnorms, /*dnorms_beta=*/nullptr);
+        dnorms, /*dnorms_beta=*/nullptr,
+        "libaoint::gpu::contract_2body_deriv2_device");
 }
 
 // ---------------------------------------------------------------------------
@@ -1181,12 +1092,13 @@ void contract_3c_to_aux_device(
     double cutoff,
     const ShellBlockNorms* dnorms)
 {
-    detail::general_contract_3c_to_aux_batch_gpu(
+    detail::rys_or_general_contract_3c_to_aux_batch_gpu(
         ev,
         /*ndens=*/1u,
         d_D, d_v_aux_out,
         /*io_is_device=*/true,
-        ws, cutoff, dnorms);
+        ws, cutoff, dnorms,
+        "libaoint::gpu::contract_3c_to_aux_device");
 }
 
 void contract_3c_to_aux_batch_device(
@@ -1198,12 +1110,13 @@ void contract_3c_to_aux_batch_device(
     double cutoff,
     const ShellBlockNorms* dnorms_envelope)
 {
-    detail::general_contract_3c_to_aux_batch_gpu(
+    detail::rys_or_general_contract_3c_to_aux_batch_gpu(
         ev,
         ndens,
         d_D_batch, d_v_aux_batch_out,
         /*io_is_device=*/true,
-        ws, cutoff, dnorms_envelope);
+        ws, cutoff, dnorms_envelope,
+        "libaoint::gpu::contract_3c_to_aux_batch_device");
 }
 
 void contract_3c_from_aux_device(
@@ -1213,12 +1126,13 @@ void contract_3c_from_aux_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_contract_3c_from_aux_batch_gpu(
+    detail::rys_or_general_contract_3c_from_aux_batch_gpu(
         ev,
         /*nvecs=*/1u,
         d_c_aux, d_J_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_from_aux_device");
 }
 
 void contract_3c_from_aux_batch_device(
@@ -1229,12 +1143,13 @@ void contract_3c_from_aux_batch_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_contract_3c_from_aux_batch_gpu(
+    detail::rys_or_general_contract_3c_from_aux_batch_gpu(
         ev,
         nvecs,
         d_c_aux_batch, d_J_batch_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_from_aux_batch_device");
 }
 
 void contract_3c_half_transform_device(
@@ -1246,13 +1161,14 @@ void contract_3c_half_transform_device(
     double cutoff)
 {
     const int naux_sh = detail::aux_nshells_for_3c(ev);
-    detail::general_contract_3c_half_transform_aux_range_gpu(
+    detail::rys_or_general_contract_3c_half_transform_aux_range_gpu(
         ev,
         0, naux_sh,
         d_C_mo, nmo,
         d_B_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_half_transform_device");
 }
 
 void contract_3c_mo_transform_device(
@@ -1266,14 +1182,15 @@ void contract_3c_mo_transform_device(
     double cutoff)
 {
     const int naux_sh = detail::aux_nshells_for_3c(ev);
-    detail::general_contract_3c_mo_transform_aux_range_gpu(
+    detail::rys_or_general_contract_3c_mo_transform_aux_range_gpu(
         ev,
         0, naux_sh,
         d_C_bra_mo, nmo_bra,
         d_C_ket_mo, nmo_ket,
         d_B_mo_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_mo_transform_device");
 }
 
 void contract_3c_ri_exchange_device(
@@ -1287,7 +1204,7 @@ void contract_3c_ri_exchange_device(
 {
     const double* const c_sets[1] = {d_C_mo};
     const std::size_t nmo_sets[1] = {nmo};
-    detail::general_contract_3c_ri_exchange_batch_gpu(
+    detail::rys_or_general_contract_3c_ri_exchange_batch_gpu(
         ev,
         d_metric_inv_aux,
         /*nsets=*/1u,
@@ -1295,7 +1212,8 @@ void contract_3c_ri_exchange_device(
         nmo_sets,
         d_K_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_ri_exchange_device");
 }
 
 void contract_3c_ri_exchange_asymmetric_batch_device(
@@ -1309,7 +1227,7 @@ void contract_3c_ri_exchange_asymmetric_batch_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_contract_3c_ri_exchange_asymmetric_batch_gpu(
+    detail::rys_or_general_contract_3c_ri_exchange_asymmetric_batch_gpu(
         ev,
         d_metric_inv_aux,
         d_C_left_mo,
@@ -1318,7 +1236,8 @@ void contract_3c_ri_exchange_asymmetric_batch_device(
         d_C_right_batch,
         d_K_batch_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_3c_ri_exchange_asymmetric_batch_device");
 }
 
 // ---------------------------------------------------------------------------
@@ -1337,14 +1256,15 @@ void contract_4c_half_transform_device(
 {
     const int nsh =
         (ev.braket() == BraKet::xx_xx) ? ev.bra_basis().nshells() : 0;
-    detail::general_contract_4c_half_transform_bra_shell_range_gpu(
+    detail::rys_or_general_contract_4c_half_transform_bra_shell_range_gpu(
         ev,
         0, nsh,
         d_C_ket1_mo, nmo_ket1,
         d_C_ket2_mo, nmo_ket2,
         d_half_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_4c_half_transform_device");
 }
 
 void contract_4c_mo_transform_device(
@@ -1361,7 +1281,7 @@ void contract_4c_mo_transform_device(
     Workspace& ws,
     double cutoff)
 {
-    detail::general_contract_4c_mo_transform_bra_mo_range_gpu(
+    detail::rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
         ev,
         0u, nmo_1,
         d_C1_mo, nmo_1,
@@ -1370,7 +1290,218 @@ void contract_4c_mo_transform_device(
         d_C4_mo, nmo_4,
         d_eri_mo_out,
         /*io_is_device=*/true,
-        ws, cutoff);
+        ws, cutoff,
+        "libaoint::gpu::contract_4c_mo_transform_device");
+}
+
+// ---------------------------------------------------------------------------
+// 5. Unified Options / Descriptor v2 API (`*_ex`, `contract_2body_deriv*`)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline bool parse_memory_space_is_device(MemorySpace ms, const char* caller)
+{
+    if (ms == MemorySpace::host) return false;
+    if (ms == MemorySpace::device) return true;
+    throw std::invalid_argument(
+        std::string(caller) + ": invalid MemorySpace code");
+}
+
+}  // namespace
+
+void contract_fock_ex(
+    const Evaluator& ev,
+    const double* D,
+    double* J,
+    double* K,
+    Workspace& ws,
+    const FockOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_fock_ex";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
+    const std::size_t p_begin =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.begin : 0u;
+    const std::size_t p_end =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.end : npairs;
+
+    detail::rys_or_general_contract_fock_batch_range_gpu(
+        ev,
+        p_begin, p_end,
+        opts.ndens,
+        D, J, K,
+        io_is_device,
+        ws, opts.cutoff, opts.dnorms,
+        kCaller);
+}
+
+void contract_2body_deriv(
+    const Evaluator& ev,
+    const double* D,
+    double* deriv_out,
+    Workspace& ws,
+    const EnergyDerivOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_2body_deriv";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
+    const std::size_t p_begin =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.begin : 0u;
+    const std::size_t p_end =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.end : npairs;
+
+    if (ev.deriv_order() == 1) {
+        detail::rys_or_general_contract_2body_deriv1_uhf_range_gpu(
+            ev,
+            p_begin, p_end,
+            D, /*Db_or_d_Db=*/nullptr,
+            deriv_out,
+            io_is_device,
+            ws, opts.j_scale, opts.k_scale, opts.cutoff,
+            opts.dnorms, /*dnorms_beta=*/nullptr,
+            kCaller);
+        return;
+    }
+    if (ev.deriv_order() == 2) {
+        detail::rys_or_general_contract_2body_deriv2_uhf_range_gpu(
+            ev,
+            p_begin, p_end,
+            D, /*Db_or_d_Db=*/nullptr,
+            deriv_out,
+            io_is_device,
+            ws, opts.j_scale, opts.k_scale, opts.cutoff,
+            opts.dnorms, /*dnorms_beta=*/nullptr,
+            kCaller);
+        return;
+    }
+    throw std::logic_error(
+        std::string(kCaller) + ": requires deriv_order == 1 or 2");
+}
+
+void contract_2body_deriv_uhf(
+    const Evaluator& ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* deriv_out,
+    Workspace& ws,
+    const EnergyDerivOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_2body_deriv_uhf";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    if (ev.bra_basis().natoms() > 0 && ev.bra_basis().nbf() > 0 && D_beta == nullptr) {
+        throw std::invalid_argument(
+            std::string(kCaller) + ": null spin density matrix");
+    }
+    const std::size_t npairs = detail::obs_canonical_npairs_for_4c(ev);
+    const std::size_t p_begin =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.begin : 0u;
+    const std::size_t p_end =
+        opts.bra_pair_range.is_subrange ? opts.bra_pair_range.end : npairs;
+
+    if (ev.deriv_order() == 1) {
+        detail::rys_or_general_contract_2body_deriv1_uhf_range_gpu(
+            ev,
+            p_begin, p_end,
+            D_alpha, D_beta,
+            deriv_out,
+            io_is_device,
+            ws, opts.j_scale, opts.k_scale, opts.cutoff,
+            opts.dnorms, opts.dnorms_beta,
+            kCaller);
+        return;
+    }
+    if (ev.deriv_order() == 2) {
+        detail::rys_or_general_contract_2body_deriv2_uhf_range_gpu(
+            ev,
+            p_begin, p_end,
+            D_alpha, D_beta,
+            deriv_out,
+            io_is_device,
+            ws, opts.j_scale, opts.k_scale, opts.cutoff,
+            opts.dnorms, opts.dnorms_beta,
+            kCaller);
+        return;
+    }
+    throw std::logic_error(
+        std::string(kCaller) + ": requires deriv_order == 1 or 2");
+}
+
+void contract_3c_to_aux_ex(
+    const Evaluator& ev,
+    const double* D,
+    double* v_aux_out,
+    Workspace& ws,
+    const DfAuxOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_3c_to_aux_ex";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    detail::rys_or_general_contract_3c_to_aux_batch_gpu(
+        ev,
+        opts.nvecs,
+        D, v_aux_out,
+        io_is_device,
+        ws, opts.cutoff, opts.dnorms,
+        kCaller);
+}
+
+void contract_3c_from_aux_ex(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* J_out,
+    Workspace& ws,
+    const DfAuxOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_3c_from_aux_ex";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    detail::rys_or_general_contract_3c_from_aux_batch_gpu(
+        ev,
+        opts.nvecs,
+        c_aux, J_out,
+        io_is_device,
+        ws, opts.cutoff,
+        kCaller);
+}
+
+void contract_3c_ri_exchange_ex(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    const double* C_right_batch,
+    std::size_t nmo,
+    double* K_batch_out,
+    Workspace& ws,
+    const RiExchangeOptions& opts)
+{
+    const char* const kCaller = "libaoint::gpu::contract_3c_ri_exchange_ex";
+    const bool io_is_device = parse_memory_space_is_device(opts.memory_space, kCaller);
+    if (opts.nvecs == 1u &&
+        (C_right_batch == nullptr || C_right_batch == C_left_mo)) {
+        const double* const c_sets[1] = {C_left_mo};
+        const std::size_t nmo_sets[1] = {nmo};
+        detail::rys_or_general_contract_3c_ri_exchange_batch_gpu(
+            ev,
+            metric_inv_aux,
+            /*nsets=*/1u,
+            c_sets,
+            nmo_sets,
+            K_batch_out,
+            io_is_device,
+            ws, opts.cutoff,
+            kCaller);
+        return;
+    }
+    detail::rys_or_general_contract_3c_ri_exchange_asymmetric_batch_gpu(
+        ev,
+        metric_inv_aux,
+        C_left_mo,
+        nmo,
+        opts.nvecs,
+        C_right_batch,
+        K_batch_out,
+        io_is_device,
+        ws, opts.cutoff,
+        kCaller);
 }
 
 }  // namespace libaoint::gpu

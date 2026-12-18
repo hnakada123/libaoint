@@ -3,6 +3,7 @@
 #include "one_electron.hpp"
 
 #include "axis_transform.hpp"
+#include "csr_contraction.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "simd.hpp"
@@ -17,20 +18,6 @@
 #include <vector>
 
 namespace libaoint::engine {
-
-namespace {
-
-constexpr int kMaxL = md_eri::kMaxAngularMomentum;
-
-// ---------------------------------------------------------------------------
-// Real spherical multipole projection table (Perez-Jorda & Yang, 1996)
-// ---------------------------------------------------------------------------
-
-struct SpheMultipoleCsr {
-    std::array<int, 26> row_ptr{};
-    std::array<int, 128> moment{};
-    std::array<double, 128> coef{};
-};
 
 const SpheMultipoleCsr& spherical_multipole_csr()
 {
@@ -67,6 +54,10 @@ const SpheMultipoleCsr& spherical_multipole_csr()
     return csr;
 }
 
+namespace {
+
+constexpr int kMaxL = md_eri::kMaxAngularMomentum;
+
 inline void combine_spherical_multipoles(
     const double* __restrict__ src_base,
     double* __restrict__ dst_base,
@@ -78,43 +69,13 @@ inline void combine_spherical_multipoles(
 {
     const auto& csr = spherical_multipole_csr();
     for (std::size_t d = 0; d < nderiv; ++d) {
-        const double* src = src_base + d * ncart_comp * cart_size;
-        double* dst = dst_base + d * nsphe_comp * cart_size;
-        for (std::size_t op = 0; op < nsphe_comp; ++op) {
-            double* __restrict__ t = dst + op * cart_size;
-            const int p0 = csr.row_ptr[op];
-            const int p1 = csr.row_ptr[op + 1];
-            if (p0 >= p1) {
-                std::fill_n(t, cart_size, 0.0);
-                continue;
-            }
-            {
-                const double c0 = extra_scale * csr.coef[static_cast<std::size_t>(p0)];
-                const double* __restrict__ s0 =
-                    src + static_cast<std::size_t>(csr.moment[static_cast<std::size_t>(p0)]) * cart_size;
-                if (c0 == 1.0) {
-                    std::memcpy(t, s0, cart_size * sizeof(double));
-                } else {
-                    const Vec4d vc0(c0);
-                    std::size_t i = 0;
-                    for (; i + 4 <= cart_size; i += 4) {
-                        (vc0 * Vec4d::loadu(s0 + i)).storeu(t + i);
-                    }
-                    for (; i < cart_size; ++i) t[i] = c0 * s0[i];
-                }
-            }
-            for (int p = p0 + 1; p < p1; ++p) {
-                const double ck = extra_scale * csr.coef[static_cast<std::size_t>(p)];
-                const double* __restrict__ sk =
-                    src + static_cast<std::size_t>(csr.moment[static_cast<std::size_t>(p)]) * cart_size;
-                const Vec4d vck(ck);
-                std::size_t i = 0;
-                for (; i + 4 <= cart_size; i += 4) {
-                    vec4_fmadd(vck, Vec4d::loadu(sk + i), Vec4d::loadu(t + i)).storeu(t + i);
-                }
-                for (; i < cart_size; ++i) t[i] += ck * sk[i];
-            }
-        }
+        csr_times_dense_rows<true>(
+            static_cast<int>(nsphe_comp),
+            csr.row_ptr.data(), csr.moment.data(), csr.coef.data(),
+            src_base + d * ncart_comp * cart_size,
+            cart_size,
+            dst_base + d * nsphe_comp * cart_size,
+            extra_scale);
     }
 }
 
@@ -148,22 +109,12 @@ void require_multipole_order(int order)
     }
 }
 
-struct PairScratch {
-    std::vector<double> cart;
-    std::vector<double> sphe;
-};
-
 inline std::size_t checked_mul_1e(std::size_t a, std::size_t b)
 {
     if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
         throw std::overflow_error("compute_one_body_pair: buffer size overflow");
     }
     return a * b;
-}
-
-PairScratch& pair_scratch()
-{
-    return engine_scratch_slot<ScratchSlot::OneElectronPair, PairScratch>();
 }
 
 inline void permute_sp_sets_to_modes(
@@ -389,17 +340,14 @@ void compute_one_body_pair(
         static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
         static_cast<std::size_t>(axis_output_dim(b.l, params.axis_modes[1]));
 
+    ScratchArenaScope arena_scope;
+
     // Fast stack-allocated path for s/p shell pairs (`corr == 1`, simple axis permutation).
     if (oper != OneBodyOperator::sphemultipole && a.l <= 1 && b.l <= 1) {
         const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
         const std::size_t total_cart = checked_mul_1e(nsets, cart_size);
-        alignas(64) double stk_buf[512];
-        double* raw = stk_buf;
-        if (total_cart > 512) [[unlikely]] {
-            PairScratch& scr_sp = pair_scratch();
-            scr_sp.cart.resize(total_cart);
-            raw = scr_sp.cart.data();
-        }
+        SmallScratchBuffer<double, 512u> raw_buf;
+        double* raw = raw_buf.acquire(total_cart, arena_scope.arena());
         compute_cartesian_pair_raw(oper, deriv_order, a, b, params, raw, /*apply_norm=*/false);
         permute_sp_sets_to_modes(
             a.l, b.l, params.axis_modes[0], params.axis_modes[1], a_id, b_id,
@@ -416,15 +364,9 @@ void compute_one_body_pair(
         const std::size_t nderiv = ncart_sets / ncart_comp;
         const std::size_t nout_sets = nderiv * nsphe_comp;
 
-        alignas(64) double stk_cart[35 * 36];
-        alignas(64) double stk_sphe[25 * 36];
-        double* cart_buf = stk_cart;
         const std::size_t total_m_cart = checked_mul_1e(ncart_sets, cart_size);
-        if (total_m_cart > 35 * 36) {
-            PairScratch& scr_m = pair_scratch();
-            scr_m.cart.resize(total_m_cart);
-            cart_buf = scr_m.cart.data();
-        }
+        SmallScratchBuffer<double, 35u * 36u> cart_buf_s;
+        double* cart_buf = cart_buf_s.acquire(total_m_cart, arena_scope.arena());
         compute_cartesian_pair_raw(
             OneBodyOperator::multipole, deriv_order, a, b, params, cart_buf,
             /*apply_norm=*/(a_id && b_id));
@@ -435,13 +377,9 @@ void compute_one_body_pair(
             return;
         }
 
-        double* sphe_buf = stk_sphe;
         const std::size_t total_m_sphe = checked_mul_1e(nout_sets, cart_size);
-        if (total_m_sphe > 25 * 36) {
-            PairScratch& scr_m = pair_scratch();
-            scr_m.sphe.resize(total_m_sphe);
-            sphe_buf = scr_m.sphe.data();
-        }
+        SmallScratchBuffer<double, 25u * 36u> sphe_buf_s;
+        double* sphe_buf = sphe_buf_s.acquire(total_m_sphe, arena_scope.arena());
         combine_spherical_multipoles(
             cart_buf, sphe_buf, ncart_comp, nsphe_comp, nderiv, cart_size, 1.0);
 
@@ -464,13 +402,8 @@ void compute_one_body_pair(
 
     const std::size_t nsets = one_body_pair_set_count(oper, deriv_order, params);
     const std::size_t total_cart = checked_mul_1e(nsets, cart_size);
-    alignas(64) double stk_cart[2048];
-    double* cart_ptr = stk_cart;
-    if (total_cart > 2048) {
-        PairScratch& scr = pair_scratch();
-        scr.cart.resize(total_cart);
-        cart_ptr = scr.cart.data();
-    }
+    SmallScratchBuffer<double, 2048u> cart_buf_s;
+    double* cart_ptr = cart_buf_s.acquire(total_cart, arena_scope.arena());
     compute_cartesian_pair_raw(oper, deriv_order, a, b, params, cart_ptr, /*apply_norm=*/false);
     constexpr std::size_t kBatchLimit = 32768;
     for (std::size_t t0 = 0; t0 < nsets; t0 += kBatchLimit) {

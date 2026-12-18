@@ -91,6 +91,39 @@ bool is_psd_two_body_kernel(
 
 }  // namespace
 
+namespace detail {
+
+bool is_psd_two_body_operator_slot(
+    Operator oper,
+    const OperatorParamSlot& slot)
+{
+    return is_psd_two_body_kernel(oper, slot);
+}
+
+std::unique_ptr<SchwarzBounds> try_make_schwarz_bounds_from_slot(
+    const BasisContext& obs_basis,
+    const BasisContext& aux_basis,
+    Operator oper,
+    int max_deriv_order,
+    const OperatorParamSlot& slot,
+    CartesianShellNormalization cart_norm,
+    SHGShellOrdering shg_ordering)
+{
+    if (max_deriv_order < 0 || max_deriv_order > 2) return nullptr;
+    if (!is_psd_two_body_kernel(oper, slot)) return nullptr;
+    if (!obs_basis.empty() && obs_basis.max_l() > max_am(max_deriv_order)) {
+        return nullptr;
+    }
+    if (!aux_basis.empty() && aux_basis.max_l() > max_am_fitting(0)) {
+        return nullptr;
+    }
+    return InternalAccess::make_unique_private<SchwarzBounds>(
+        obs_basis, aux_basis, oper, max_deriv_order,
+        slot, /*apply_defaults=*/false, cart_norm, shg_ordering);
+}
+
+}  // namespace detail
+
 bool SchwarzBounds::supports_operator(Operator oper, const any& params)
 {
     detail::OperatorParamSlot slot;
@@ -100,6 +133,245 @@ bool SchwarzBounds::supports_operator(Operator oper, const any& params)
     slot.apply_defaults_if_empty(oper);
     return is_psd_two_body_kernel(oper, slot);
 }
+
+namespace {
+
+void build_orbital_bounds_d0(
+    SchwarzImpl& impl,
+    const detail::BasisContextImpl& b_impl,
+    const engine::QuartetConfig& base_cfg,
+    const std::vector<engine::ShellAxisMode>& modes)
+{
+    const int nsh = impl.basis.nshells();
+    std::vector<double> self_buf(
+        impl.basis.max_shell_size() * impl.basis.max_shell_size() *
+        impl.basis.max_shell_size() * impl.basis.max_shell_size());
+
+    for (int i = 0; i < nsh; ++i) {
+        const auto si = static_cast<std::size_t>(i);
+        const auto& shi = b_impl.engine_shells[si];
+        for (int j = 0; j <= i; ++j) {
+            const auto sj = static_cast<std::size_t>(j);
+            const auto& shj = b_impl.engine_shells[sj];
+            const double max_diag = engine::compute_self_quartet_max_diag(
+                base_cfg, shi, modes[si], shj, modes[sj], self_buf);
+            if (!std::isfinite(max_diag)) {
+                throw std::overflow_error(
+                    "libaoint::SchwarzBounds: diagonal self-bound overflowed");
+            }
+            impl.pairs_sqrt_d0[impl.tri_index(i, j)] = upper_sqrt(max_diag);
+            impl.emax = std::max(impl.emax, max_diag);
+        }
+    }
+}
+
+void build_orbital_bounds_d1(
+    SchwarzImpl& impl,
+    const detail::BasisContextImpl& b_impl,
+    const engine::QuartetConfig& base_cfg,
+    const std::vector<engine::ShellAxisMode>& modes,
+    const std::vector<const engine::ShellDerivBasis*>& deriv_bases)
+{
+    const int nsh = impl.basis.nshells();
+    engine::SinglePairDerivWork dwork;
+    for (int i = 0; i < nsh; ++i) {
+        const auto si = static_cast<std::size_t>(i);
+        for (int j = 0; j <= i; ++j) {
+            const auto sj = static_cast<std::size_t>(j);
+            const std::size_t ij = impl.tri_index(i, j);
+            auto& rec = impl.pairs_sqrt_d1[ij];
+            const auto d_first = engine::compute_exact_single_deriv_pair_bounds(
+                base_cfg,
+                b_impl.engine_shells[si], *deriv_bases[si],
+                b_impl.engine_shells[sj], modes[sj],
+                dwork);
+            const auto d_second =
+                (i == j)
+                    ? d_first
+                    : engine::compute_exact_single_deriv_pair_bounds(
+                          base_cfg,
+                          b_impl.engine_shells[sj], *deriv_bases[sj],
+                          b_impl.engine_shells[si], modes[si],
+                          dwork);
+            double max_sd1 = 0.0;
+            for (int ax = 0; ax < 3; ++ax) {
+                const auto u = static_cast<std::size_t>(ax);
+                if (!std::isfinite(d_first[u]) || !std::isfinite(d_second[u])) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: 1st-derivative diagonal bound overflowed");
+                }
+                rec.sqrt_d_first[u] = upper_sqrt(d_first[u]);
+                rec.sqrt_d_second[u] = upper_sqrt(d_second[u]);
+                max_sd1 = std::max({max_sd1, rec.sqrt_d_first[u], rec.sqrt_d_second[u]});
+                impl.dmax = std::max({impl.dmax, d_first[u], d_second[u]});
+            }
+            impl.pair_max_sqrt_d1[ij] = max_sd1;
+        }
+    }
+}
+
+void build_orbital_bounds_d2(
+    SchwarzImpl& impl,
+    const detail::BasisContextImpl& b_impl,
+    const engine::QuartetConfig& base_cfg,
+    const std::vector<engine::ShellAxisMode>& modes,
+    const std::vector<const engine::ShellDerivBasis*>& deriv_bases)
+{
+    const int nsh = impl.basis.nshells();
+    std::vector<const engine::ShellDeriv2Basis*> deriv2_bases(static_cast<std::size_t>(nsh));
+    for (int i = 0; i < nsh; ++i) {
+        const auto si = static_cast<std::size_t>(i);
+        deriv2_bases[si] =
+            &engine::shell_deriv2_basis(b_impl.engine_shells[si].l, modes[si]);
+    }
+
+    engine::SameShellDeriv2PairWork swork;
+    engine::CrossShellDeriv2PairWork cwork;
+    for (int i = 0; i < nsh; ++i) {
+        const auto si = static_cast<std::size_t>(i);
+        for (int j = 0; j <= i; ++j) {
+            const auto sj = static_cast<std::size_t>(j);
+            const std::size_t ij = impl.tri_index(i, j);
+
+            const auto aa = engine::compute_exact_same_shell_deriv2_pair_bounds(
+                base_cfg,
+                b_impl.engine_shells[si], *deriv2_bases[si],
+                b_impl.engine_shells[sj], modes[sj],
+                swork);
+            const auto bb =
+                (i == j)
+                    ? aa
+                    : engine::compute_exact_same_shell_deriv2_pair_bounds(
+                          base_cfg,
+                          b_impl.engine_shells[sj], *deriv2_bases[sj],
+                          b_impl.engine_shells[si], modes[si],
+                          swork);
+            const auto ab = engine::compute_exact_cross_deriv2_pair_bounds(
+                base_cfg,
+                b_impl.engine_shells[si], *deriv_bases[si],
+                b_impl.engine_shells[sj], *deriv_bases[sj],
+                cwork);
+
+            std::array<double, 21> h{};
+            auto& sh = impl.pairs_sqrt_d2[ij];
+            for (int u = 0; u < 3; ++u) {
+                for (int v = u; v < 3; ++v) {
+                    const std::size_t t3 = tri3_index(u, v);
+                    h[tri6_index(u, v)] = aa[t3];
+                    h[tri6_index(3 + u, 3 + v)] = bb[t3];
+                }
+                for (int v = 0; v < 3; ++v) {
+                    h[tri6_index(u, 3 + v)] = ab[static_cast<std::size_t>(u * 3 + v)];
+                }
+            }
+
+            double max_sd2 = 0.0;
+            for (std::size_t t = 0; t < 21; ++t) {
+                if (!std::isfinite(h[t])) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: 2nd-derivative diagonal bound overflowed");
+                }
+                sh[t] = upper_sqrt(h[t]);
+                max_sd2 = std::max(max_sd2, sh[t]);
+                impl.hmax = std::max(impl.hmax, h[t]);
+            }
+            impl.pair_max_sqrt_d2[ij] = max_sd2;
+        }
+    }
+}
+
+void build_aux_bounds(
+    SchwarzImpl& impl,
+    const engine::QuartetConfig& base_cfg,
+    const detail::ShellConvention& conv)
+{
+    const auto& aux_basis = impl.aux_basis;
+    const auto& a_impl = detail::impl_of(aux_basis);
+    const int naux = aux_basis.nshells();
+    const auto unaux = static_cast<std::size_t>(naux);
+    impl.aux_sqrt_d0.assign(unaux, 0.0);
+    impl.aux_has_deriv1 =
+        (impl.max_deriv_order >= 1 && aux_basis.max_l() <= max_am_fitting(1));
+    impl.aux_has_deriv2 =
+        (impl.max_deriv_order >= 2 && aux_basis.max_l() <= max_am_fitting(2));
+    if (impl.aux_has_deriv2) {
+        a_impl.ensure_shifted_shells(2);
+    } else if (impl.aux_has_deriv1) {
+        a_impl.ensure_shifted_shells(1);
+    }
+    if (impl.aux_has_deriv1) {
+        impl.aux_sqrt_d1.assign(unaux, std::array<double, 3>{{0.0, 0.0, 0.0}});
+        impl.aux_max_sqrt_d1.assign(unaux, 0.0);
+    }
+    if (impl.aux_has_deriv2) {
+        impl.aux_sqrt_d2.assign(unaux, std::array<double, 6>{});
+        impl.aux_max_sqrt_d2.assign(unaux, 0.0);
+    }
+    if (impl.baked.zero_two_body) return;
+
+    std::vector<double> aux_buf(
+        aux_basis.max_shell_size() * aux_basis.max_shell_size());
+    engine::md_eri::Shell unit;
+    detail::make_unit_shell({0.0, 0.0, 0.0}, unit);
+
+    engine::SinglePairDerivWork aux_d1_work;
+    engine::SameShellDeriv2PairWork aux_d2_work;
+
+    for (int p = 0; p < naux; ++p) {
+        const auto sp = static_cast<std::size_t>(p);
+        const auto& shp = a_impl.engine_shells[sp];
+        const auto& c = a_impl.shells[sp].contr[0];
+        const auto mode_p = detail::to_shell_axis_mode(c.l, c.pure, conv);
+        unit.center = shp.center;
+
+        const double max_diag = engine::compute_self_quartet_max_diag(
+            base_cfg, shp, mode_p, unit,
+            engine::ShellAxisMode::uniform_cartesian, aux_buf);
+        if (!std::isfinite(max_diag)) {
+            throw std::overflow_error(
+                "libaoint::SchwarzBounds: auxiliary diagonal self-bound overflowed");
+        }
+        impl.aux_sqrt_d0[sp] = upper_sqrt(max_diag);
+
+        if (impl.aux_has_deriv1) {
+            const auto& db1 = engine::shell_deriv_basis(shp.l, mode_p);
+            const auto d1 = engine::compute_exact_single_deriv_pair_bounds(
+                base_cfg, shp, db1, unit,
+                engine::ShellAxisMode::uniform_cartesian, aux_d1_work);
+            double m1 = 0.0;
+            for (std::size_t u = 0; u < 3; ++u) {
+                if (!std::isfinite(d1[u])) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: auxiliary 1st-derivative bound overflowed");
+                }
+                const double s1 = upper_sqrt(d1[u]);
+                impl.aux_sqrt_d1[sp][u] = s1;
+                m1 = std::max(m1, s1);
+            }
+            impl.aux_max_sqrt_d1[sp] = m1;
+        }
+
+        if (impl.aux_has_deriv2) {
+            const auto& db2 = engine::shell_deriv2_basis(shp.l, mode_p);
+            const auto d2 = engine::compute_exact_same_shell_deriv2_pair_bounds(
+                base_cfg, shp, db2, unit,
+                engine::ShellAxisMode::uniform_cartesian, aux_d2_work);
+            double m2 = 0.0;
+            for (std::size_t t = 0; t < 6; ++t) {
+                if (!std::isfinite(d2[t])) {
+                    throw std::overflow_error(
+                        "libaoint::SchwarzBounds: auxiliary 2nd-derivative bound overflowed");
+                }
+                const double s2 = upper_sqrt(d2[t]);
+                impl.aux_sqrt_d2[sp][t] = s2;
+                m2 = std::max(m2, s2);
+            }
+            impl.aux_max_sqrt_d2[sp] = m2;
+        }
+    }
+}
+
+}  // namespace
 
 SchwarzBounds::SchwarzBounds(
     const BasisContext& basis,
@@ -115,11 +387,7 @@ SchwarzBounds::SchwarzBounds(
         throw std::invalid_argument(
             "libaoint::SchwarzBounds: max_deriv_order must be 0, 1, or 2");
     }
-    if (cart_norm != CartesianShellNormalization::standard &&
-        cart_norm != CartesianShellNormalization::uniform) {
-        throw std::invalid_argument(
-            "libaoint::SchwarzBounds: invalid Cartesian shell normalization");
-    }
+    detail::validate_cartesian_normalization(cart_norm, "libaoint::SchwarzBounds");
     detail::validate_shg_ordering(shg_ordering, "libaoint::SchwarzBounds");
     if (apply_defaults || params.is_empty()) {
         params.apply_defaults_if_empty(oper);
@@ -155,21 +423,19 @@ SchwarzBounds::SchwarzBounds(
     impl->cartesian_norm = cart_norm;
     impl->shg_ordering = shg_ordering;
 
-    const detail::ShellConvention conv{
-        cart_norm == CartesianShellNormalization::uniform,
-        impl->shg_ordering != SHGShellOrdering_Standard};
+    const detail::ShellConvention conv =
+        detail::to_shell_convention(cart_norm, shg_ordering);
 
-    engine::TwoBodyKernel kernel;
-    engine::QuartetConfig base_cfg;
-    base_cfg.precision = 0.0;
-    base_cfg.prescale = 1.0;
-    const bool zero_op =
-        detail::populate_two_body_operator(oper, params, kernel, base_cfg);
-    impl->zero_op = zero_op;
-    impl->full_scale = base_cfg.full_scale;
-    impl->erf_scale = base_cfg.erf_scale;
-    impl->omega = base_cfg.omega;
-    impl->kernel_terms = kernel.terms;
+    impl->baked.bake(oper, params, /*precision=*/0.0, /*prescale=*/1.0, "libaoint::SchwarzBounds");
+    impl->baked.ensure_ready();
+    const engine::QuartetConfig base_cfg = impl->baked.make_quartet_config(
+        {
+            engine::ShellAxisMode::uniform_cartesian,
+            engine::ShellAxisMode::uniform_cartesian,
+            engine::ShellAxisMode::uniform_cartesian,
+            engine::ShellAxisMode::uniform_cartesian,
+        },
+        /*precision_override=*/0.0);
 
     const auto& b_impl = detail::impl_of(basis);
     b_impl.ensure_shifted_shells(max_deriv_order);
@@ -201,227 +467,25 @@ SchwarzBounds::SchwarzBounds(
     const engine::ScratchScope scratch_scope(build_scratch);
 
     try {
-    if (!zero_op && nsh > 0) {
-        std::vector<double> self_buf(
-            basis.max_shell_size() * basis.max_shell_size() *
-            basis.max_shell_size() * basis.max_shell_size());
-
-        for (int i = 0; i < nsh; ++i) {
-            const auto si = static_cast<std::size_t>(i);
-            const auto& shi = b_impl.engine_shells[si];
-
-            for (int j = 0; j <= i; ++j) {
-                const auto sj = static_cast<std::size_t>(j);
-                const auto& shj = b_impl.engine_shells[sj];
-                const double max_diag = engine::compute_self_quartet_max_diag(
-                    base_cfg, shi, modes[si], shj, modes[sj], self_buf);
-                if (!std::isfinite(max_diag)) {
-                    throw std::overflow_error(
-                        "libaoint::SchwarzBounds: diagonal self-bound overflowed");
-                }
-                impl->pairs_sqrt_d0[impl->tri_index(i, j)] = upper_sqrt(max_diag);
-                impl->emax = std::max(impl->emax, max_diag);
-            }
-        }
-
-        if (max_deriv_order >= 1) {
-            std::vector<const engine::ShellDerivBasis*> deriv_bases(static_cast<std::size_t>(nsh));
-            for (int i = 0; i < nsh; ++i) {
-                const auto si = static_cast<std::size_t>(i);
-                deriv_bases[si] =
-                    &engine::shell_deriv_basis(b_impl.engine_shells[si].l, modes[si]);
-            }
-
-            {
-                engine::SinglePairDerivWork dwork;
-                for (int i = 0; i < nsh; ++i) {
-                    const auto si = static_cast<std::size_t>(i);
-                    for (int j = 0; j <= i; ++j) {
-                        const auto sj = static_cast<std::size_t>(j);
-                        const std::size_t ij = impl->tri_index(i, j);
-                        auto& rec = impl->pairs_sqrt_d1[ij];
-                        const auto d_first = engine::compute_exact_single_deriv_pair_bounds(
-                            base_cfg,
-                            b_impl.engine_shells[si], *deriv_bases[si],
-                            b_impl.engine_shells[sj], modes[sj],
-                            dwork);
-                        const auto d_second =
-                            (i == j)
-                                ? d_first
-                                : engine::compute_exact_single_deriv_pair_bounds(
-                                      base_cfg,
-                                      b_impl.engine_shells[sj], *deriv_bases[sj],
-                                      b_impl.engine_shells[si], modes[si],
-                                      dwork);
-                        double max_sd1 = 0.0;
-                        for (int ax = 0; ax < 3; ++ax) {
-                            const auto u = static_cast<std::size_t>(ax);
-                            if (!std::isfinite(d_first[u]) || !std::isfinite(d_second[u])) {
-                                throw std::overflow_error(
-                                    "libaoint::SchwarzBounds: 1st-derivative diagonal bound overflowed");
-                            }
-                            rec.sqrt_d_first[u] = upper_sqrt(d_first[u]);
-                            rec.sqrt_d_second[u] = upper_sqrt(d_second[u]);
-                            max_sd1 = std::max({max_sd1, rec.sqrt_d_first[u], rec.sqrt_d_second[u]});
-                            impl->dmax = std::max({impl->dmax, d_first[u], d_second[u]});
-                        }
-                        impl->pair_max_sqrt_d1[ij] = max_sd1;
-                    }
-                }
-            }
-
-            if (max_deriv_order >= 2) {
-                std::vector<const engine::ShellDeriv2Basis*> deriv2_bases(
+        if (!impl->baked.zero_two_body && nsh > 0) {
+            build_orbital_bounds_d0(*impl, b_impl, base_cfg, modes);
+            if (max_deriv_order >= 1) {
+                std::vector<const engine::ShellDerivBasis*> deriv_bases(
                     static_cast<std::size_t>(nsh));
                 for (int i = 0; i < nsh; ++i) {
                     const auto si = static_cast<std::size_t>(i);
-                    deriv2_bases[si] =
-                        &engine::shell_deriv2_basis(b_impl.engine_shells[si].l, modes[si]);
+                    deriv_bases[si] =
+                        &engine::shell_deriv_basis(b_impl.engine_shells[si].l, modes[si]);
                 }
-
-                engine::SameShellDeriv2PairWork swork;
-                engine::CrossShellDeriv2PairWork cwork;
-                for (int i = 0; i < nsh; ++i) {
-                    const auto si = static_cast<std::size_t>(i);
-                    for (int j = 0; j <= i; ++j) {
-                        const auto sj = static_cast<std::size_t>(j);
-                        const std::size_t ij = impl->tri_index(i, j);
-
-                        const auto aa = engine::compute_exact_same_shell_deriv2_pair_bounds(
-                            base_cfg,
-                            b_impl.engine_shells[si], *deriv2_bases[si],
-                            b_impl.engine_shells[sj], modes[sj],
-                            swork);
-                        const auto bb =
-                            (i == j)
-                                ? aa
-                                : engine::compute_exact_same_shell_deriv2_pair_bounds(
-                                      base_cfg,
-                                      b_impl.engine_shells[sj], *deriv2_bases[sj],
-                                      b_impl.engine_shells[si], modes[si],
-                                      swork);
-                        const auto ab = engine::compute_exact_cross_deriv2_pair_bounds(
-                            base_cfg,
-                            b_impl.engine_shells[si], *deriv_bases[si],
-                            b_impl.engine_shells[sj], *deriv_bases[sj],
-                            cwork);
-
-                        std::array<double, 21> h{};
-                        auto& sh = impl->pairs_sqrt_d2[ij];
-                        for (int u = 0; u < 3; ++u) {
-                            for (int v = u; v < 3; ++v) {
-                                const std::size_t t3 = tri3_index(u, v);
-                                h[tri6_index(u, v)] = aa[t3];
-                                h[tri6_index(3 + u, 3 + v)] = bb[t3];
-                            }
-                            for (int v = 0; v < 3; ++v) {
-                                h[tri6_index(u, 3 + v)] = ab[static_cast<std::size_t>(u * 3 + v)];
-                            }
-                        }
-
-                        double max_sd2 = 0.0;
-                        for (std::size_t t = 0; t < 21; ++t) {
-                            if (!std::isfinite(h[t])) {
-                                throw std::overflow_error(
-                                    "libaoint::SchwarzBounds: 2nd-derivative diagonal bound overflowed");
-                            }
-                            sh[t] = upper_sqrt(h[t]);
-                            max_sd2 = std::max(max_sd2, sh[t]);
-                            impl->hmax = std::max(impl->hmax, h[t]);
-                        }
-                        impl->pair_max_sqrt_d2[ij] = max_sd2;
-                    }
+                build_orbital_bounds_d1(*impl, b_impl, base_cfg, modes, deriv_bases);
+                if (max_deriv_order >= 2) {
+                    build_orbital_bounds_d2(*impl, b_impl, base_cfg, modes, deriv_bases);
                 }
             }
         }
-    }
-
-    if (!aux_basis.empty()) {
-        const auto& a_impl = detail::impl_of(aux_basis);
-        const int naux = aux_basis.nshells();
-        const auto unaux = static_cast<std::size_t>(naux);
-        impl->aux_sqrt_d0.assign(unaux, 0.0);
-        impl->aux_has_deriv1 =
-            (max_deriv_order >= 1 && aux_basis.max_l() <= max_am_fitting(1));
-        impl->aux_has_deriv2 =
-            (max_deriv_order >= 2 && aux_basis.max_l() <= max_am_fitting(2));
-        if (impl->aux_has_deriv2) {
-            a_impl.ensure_shifted_shells(2);
-        } else if (impl->aux_has_deriv1) {
-            a_impl.ensure_shifted_shells(1);
+        if (!aux_basis.empty()) {
+            build_aux_bounds(*impl, base_cfg, conv);
         }
-        if (impl->aux_has_deriv1) {
-            impl->aux_sqrt_d1.assign(unaux, std::array<double, 3>{{0.0, 0.0, 0.0}});
-            impl->aux_max_sqrt_d1.assign(unaux, 0.0);
-        }
-        if (impl->aux_has_deriv2) {
-            impl->aux_sqrt_d2.assign(unaux, std::array<double, 6>{});
-            impl->aux_max_sqrt_d2.assign(unaux, 0.0);
-        }
-
-        if (!zero_op) {
-            std::vector<double> aux_buf(
-                aux_basis.max_shell_size() * aux_basis.max_shell_size());
-            engine::md_eri::Shell unit;
-            detail::make_unit_shell({0.0, 0.0, 0.0}, unit);
-
-            engine::SinglePairDerivWork aux_d1_work;
-            engine::SameShellDeriv2PairWork aux_d2_work;
-
-            for (int p = 0; p < naux; ++p) {
-                const auto sp = static_cast<std::size_t>(p);
-                const auto& shp = a_impl.engine_shells[sp];
-                const auto& c = a_impl.shells[sp].contr[0];
-                const auto mode_p = detail::to_shell_axis_mode(c.l, c.pure, conv);
-                unit.center = shp.center;
-
-                const double max_diag = engine::compute_self_quartet_max_diag(
-                    base_cfg, shp, mode_p, unit,
-                    engine::ShellAxisMode::uniform_cartesian, aux_buf);
-                if (!std::isfinite(max_diag)) {
-                    throw std::overflow_error(
-                        "libaoint::SchwarzBounds: auxiliary diagonal self-bound overflowed");
-                }
-                impl->aux_sqrt_d0[sp] = upper_sqrt(max_diag);
-
-                if (impl->aux_has_deriv1) {
-                    const auto& db1 = engine::shell_deriv_basis(shp.l, mode_p);
-                    const auto d1 = engine::compute_exact_single_deriv_pair_bounds(
-                        base_cfg, shp, db1, unit,
-                        engine::ShellAxisMode::uniform_cartesian, aux_d1_work);
-                    double m1 = 0.0;
-                    for (std::size_t u = 0; u < 3; ++u) {
-                        if (!std::isfinite(d1[u])) {
-                            throw std::overflow_error(
-                                "libaoint::SchwarzBounds: auxiliary 1st-derivative bound overflowed");
-                        }
-                        const double s1 = upper_sqrt(d1[u]);
-                        impl->aux_sqrt_d1[sp][u] = s1;
-                        m1 = std::max(m1, s1);
-                    }
-                    impl->aux_max_sqrt_d1[sp] = m1;
-                }
-
-                if (impl->aux_has_deriv2) {
-                    const auto& db2 = engine::shell_deriv2_basis(shp.l, mode_p);
-                    const auto d2 = engine::compute_exact_same_shell_deriv2_pair_bounds(
-                        base_cfg, shp, db2, unit,
-                        engine::ShellAxisMode::uniform_cartesian, aux_d2_work);
-                    double m2 = 0.0;
-                    for (std::size_t t = 0; t < 6; ++t) {
-                        if (!std::isfinite(d2[t])) {
-                            throw std::overflow_error(
-                                "libaoint::SchwarzBounds: auxiliary 2nd-derivative bound overflowed");
-                        }
-                        const double s2 = upper_sqrt(d2[t]);
-                        impl->aux_sqrt_d2[sp][t] = s2;
-                        m2 = std::max(m2, s2);
-                    }
-                    impl->aux_max_sqrt_d2[sp] = m2;
-                }
-            }
-        }
-    }
     } catch (const engine::am_limit_exceeded&) {
         const bool aux_over = !aux_basis.empty() && aux_basis.max_l() > max_am_fitting(0);
         if (aux_over) {
@@ -828,26 +892,65 @@ double ShellBlockNorms::fock_bra_bound(
     return 4.0 * std::max(j_bnd, k_bnd);
 }
 
+namespace {
+
+struct NormChannelView {
+    int nshells;
+    const std::vector<double>& pair;
+    const std::vector<double>& row;
+    double global;
+
+    double quartet_factor(
+        int i, int j, int k, int l,
+        double j_scale,
+        double k_scale) const noexcept
+    {
+        if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
+            k < 0 || k >= nshells || l < 0 || l >= nshells) {
+            return 0.0;
+        }
+        const auto n = static_cast<std::size_t>(nshells);
+        if (pair.size() < n * n) return 0.0;
+        const auto si = static_cast<std::size_t>(i);
+        const auto sj = static_cast<std::size_t>(j);
+        const auto sk = static_cast<std::size_t>(k);
+        const auto sl = static_cast<std::size_t>(l);
+        const double mult = ShellBlockNorms::canonical_multiplicity(i, j, k, l);
+        return 0.5 * mult *
+               (std::abs(j_scale) * pair[si * n + sj] * pair[sk * n + sl] +
+                0.5 * std::abs(k_scale) * (pair[si * n + sk] * pair[sj * n + sl] +
+                                           pair[si * n + sl] * pair[sj * n + sk]));
+    }
+
+    double bra_bound(
+        int i, int j,
+        double j_scale,
+        double k_scale) const noexcept
+    {
+        if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
+        const auto n = static_cast<std::size_t>(nshells);
+        if (pair.size() < n * n || row.size() < n) return 0.0;
+        const auto si = static_cast<std::size_t>(i);
+        const auto sj = static_cast<std::size_t>(j);
+        return 4.0 * (std::abs(j_scale) * pair[si * n + sj] * global +
+                      std::abs(k_scale) * row[si] * row[sj]);
+    }
+
+    double global_factor(double j_scale, double k_scale) const noexcept
+    {
+        return 4.0 * (std::abs(j_scale) + std::abs(k_scale)) * global * global;
+    }
+};
+
+}  // namespace
+
 double ShellBlockNorms::max_quartet_factor(
     int i, int j, int k, int l,
     double j_scale,
     double k_scale) const noexcept
 {
-    if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
-        k < 0 || k >= nshells || l < 0 || l >= nshells) {
-        return 0.0;
-    }
-    const auto n = static_cast<std::size_t>(nshells);
-    if (pair_max.size() < n * n) return 0.0;
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const double mult = canonical_multiplicity(i, j, k, l);
-    return 0.5 * mult *
-           (std::abs(j_scale) * pair_max[si * n + sj] * pair_max[sk * n + sl] +
-            0.5 * std::abs(k_scale) * (pair_max[si * n + sk] * pair_max[sj * n + sl] +
-                                       pair_max[si * n + sl] * pair_max[sj * n + sk]));
+    return NormChannelView{nshells, pair_max, row_max, global_max}
+        .quartet_factor(i, j, k, l, j_scale, k_scale);
 }
 
 double ShellBlockNorms::max_bra_bound(
@@ -855,20 +958,16 @@ double ShellBlockNorms::max_bra_bound(
     double j_scale,
     double k_scale) const noexcept
 {
-    if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
-    const auto n = static_cast<std::size_t>(nshells);
-    if (pair_max.size() < n * n || row_max.size() < n) return 0.0;
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    return 4.0 * (std::abs(j_scale) * pair_max[si * n + sj] * global_max +
-                  std::abs(k_scale) * row_max[si] * row_max[sj]);
+    return NormChannelView{nshells, pair_max, row_max, global_max}
+        .bra_bound(i, j, j_scale, k_scale);
 }
 
 double ShellBlockNorms::global_max_quartet_factor(
     double j_scale,
     double k_scale) const noexcept
 {
-    return 4.0 * (std::abs(j_scale) + std::abs(k_scale)) * global_max * global_max;
+    return NormChannelView{nshells, pair_max, row_max, global_max}
+        .global_factor(j_scale, k_scale);
 }
 
 double ShellBlockNorms::energy_quartet_factor(
@@ -876,21 +975,8 @@ double ShellBlockNorms::energy_quartet_factor(
     double j_scale,
     double k_scale) const noexcept
 {
-    if (i < 0 || i >= nshells || j < 0 || j >= nshells ||
-        k < 0 || k >= nshells || l < 0 || l >= nshells) {
-        return 0.0;
-    }
-    const auto n = static_cast<std::size_t>(nshells);
-    if (pair_l1.size() < n * n) return 0.0;
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const double mult = canonical_multiplicity(i, j, k, l);
-    return 0.5 * mult *
-           (std::abs(j_scale) * pair_l1[si * n + sj] * pair_l1[sk * n + sl] +
-            0.5 * std::abs(k_scale) * (pair_l1[si * n + sk] * pair_l1[sj * n + sl] +
-                                       pair_l1[si * n + sl] * pair_l1[sj * n + sk]));
+    return NormChannelView{nshells, pair_l1, row_l1_max, global_l1_max}
+        .quartet_factor(i, j, k, l, j_scale, k_scale);
 }
 
 double ShellBlockNorms::energy_bra_bound(
@@ -898,20 +984,16 @@ double ShellBlockNorms::energy_bra_bound(
     double j_scale,
     double k_scale) const noexcept
 {
-    if (i < 0 || i >= nshells || j < 0 || j >= nshells) return 0.0;
-    const auto n = static_cast<std::size_t>(nshells);
-    if (pair_l1.size() < n * n || row_l1_max.size() < n) return 0.0;
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    return 4.0 * (std::abs(j_scale) * pair_l1[si * n + sj] * global_l1_max +
-                  std::abs(k_scale) * row_l1_max[si] * row_l1_max[sj]);
+    return NormChannelView{nshells, pair_l1, row_l1_max, global_l1_max}
+        .bra_bound(i, j, j_scale, k_scale);
 }
 
 double ShellBlockNorms::global_energy_factor(
     double j_scale,
     double k_scale) const noexcept
 {
-    return 4.0 * (std::abs(j_scale) + std::abs(k_scale)) * global_l1_max * global_l1_max;
+    return NormChannelView{nshells, pair_l1, row_l1_max, global_l1_max}
+        .global_factor(j_scale, k_scale);
 }
 
 ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const double* D)

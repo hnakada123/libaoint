@@ -11,6 +11,7 @@
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "simd512.hpp"
+#include "translational_invariance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -417,7 +418,6 @@ void compute_opvop_1pass(
         X = (la == 0) ? ((shell_max_exponent(a) >= shell_max_exponent(b)) ? 0 : 1)
                       : ((shell_max_exponent(a) <= shell_max_exponent(b)) ? 0 : 1);
     }
-    const int Y = 1 - X;
 
     OpVopScratch& scr = opvop_scratch();
     scr.op_zeta.clear();
@@ -730,22 +730,12 @@ void compute_opvop_1pass(
 
     if (deriv_order == 1) {
         double* const dX_base = out + static_cast<std::size_t>(3 * X) * set4;
-        double* const dY_base = out + static_cast<std::size_t>(3 * Y) * set4;
         if (need_corr) {
             for (int ax = 0; ax < 3; ++ax) {
                 normalize_opvop_block4(la, lb, set, dX_base + static_cast<std::size_t>(ax) * set4);
             }
         }
-        for (int ax = 0; ax < 3; ++ax) {
-            const double* __restrict__ sx_ptr = dX_base + static_cast<std::size_t>(ax) * set4;
-            double* __restrict__ dy_ptr = dY_base + static_cast<std::size_t>(ax) * set4;
-            for (std::size_t k = 0; k < set4; ++k) dy_ptr[k] = -sx_ptr[k];
-            for (std::size_t c = 0; c < ncharges; ++c) {
-                const double* __restrict__ sc_ptr =
-                    out + (6 + 3 * c + static_cast<std::size_t>(ax)) * set4;
-                for (std::size_t k = 0; k < set4; ++k) dy_ptr[k] -= sc_ptr[k];
-            }
-        }
+        ti::recover_1e_charges_d1(X, ncharges, set4, out);
         return;
     }
 
@@ -756,48 +746,7 @@ void compute_opvop_1pass(
             }
         }
     }
-    for (std::size_t c = 0; c < ncharges; ++c) {
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                const double* __restrict__ xc = charge_set4(c, 9 * X + 3 * i + j);
-                const double* __restrict__ cc =
-                    charge_set4(c, 18 + tri_index(3, std::min(i, j), std::max(i, j)));
-                double* __restrict__ yc = charge_set4(c, 9 * Y + 3 * i + j);
-                for (std::size_t k = 0; k < set4; ++k) yc[k] = -xc[k] - cc[k];
-            }
-        }
-    }
-
-    auto h_ab_slot4 = [&](int ix, int jy) -> double* {
-        return (X == 0) ? shell_set4(ix, 3 + jy) : shell_set4(jy, 3 + ix);
-    };
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            double* __restrict__ h_xy = h_ab_slot4(i, j);
-            const double* __restrict__ h_xx =
-                shell_set4(3 * X + std::min(i, j), 3 * X + std::max(i, j));
-            for (std::size_t k = 0; k < set4; ++k) h_xy[k] = -h_xx[k];
-            for (std::size_t c = 0; c < ncharges; ++c) {
-                const double* __restrict__ xc = charge_set4(c, 9 * X + 3 * i + j);
-                for (std::size_t k = 0; k < set4; ++k) h_xy[k] -= xc[k];
-            }
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j) {
-            double* __restrict__ h_yy = shell_set4(3 * Y + i, 3 * Y + j);
-            const double* __restrict__ h_xx = shell_set4(3 * X + i, 3 * X + j);
-            std::copy_n(h_xx, set4, h_yy);
-            for (std::size_t c = 0; c < ncharges; ++c) {
-                const double* __restrict__ xc_ij = charge_set4(c, 9 * X + 3 * i + j);
-                const double* __restrict__ xc_ji = charge_set4(c, 9 * X + 3 * j + i);
-                const double* __restrict__ cc_ij = charge_set4(c, 18 + tri_index(3, i, j));
-                for (std::size_t k = 0; k < set4; ++k) {
-                    h_yy[k] += (xc_ij[k] + xc_ji[k]) + cc_ij[k];
-                }
-            }
-        }
-    }
+    ti::recover_1e_charges_d2(X, ncharges, set4, out);
 }
 
 }  // namespace libaoint::engine::md_1e

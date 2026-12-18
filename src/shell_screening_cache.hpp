@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace libaoint::detail {
@@ -55,6 +56,10 @@ double estimate_pair_screening_uid(
 class EngineThreadCache {
 public:
     EngineThreadCache();
+    EngineThreadCache(const EngineThreadCache&) = delete;
+    EngineThreadCache& operator=(const EngineThreadCache&) = delete;
+    EngineThreadCache(EngineThreadCache&&) noexcept;
+    EngineThreadCache& operator=(EngineThreadCache&&) noexcept;
     ~EngineThreadCache();
 
     // Reset UID tables and underlying engine primitive-pair caches if near
@@ -86,7 +91,7 @@ public:
 
 private:
     struct Impl;
-    Impl* impl_;
+    std::unique_ptr<Impl> impl_;
 };
 
 EngineThreadCache& engine_thread_cache();

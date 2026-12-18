@@ -16,31 +16,12 @@
 
 namespace libaoint::engine {
 
+static_assert(kEngineMaxL == md_eri::kMaxAngularMomentum,
+              "kEngineMaxL must match md_eri::kMaxAngularMomentum");
+static_assert(kGeneralMaxL == md_eri::kMaxShellL,
+              "kGeneralMaxL must match md_eri::kMaxShellL");
+
 struct TwoBodyKernel;
-
-// Largest angular momentum of any shell (after derivative shifts) that the
-// optimized kernels (PH+MD, Rys) evaluate.  Quartets with a shell beyond it,
-// up to kGeneralMaxL, go through the general McMurchie-Davidson path.
-inline constexpr int kEngineMaxL = md_eri::kMaxAngularMomentum;  // 6
-inline constexpr int kGeneralMaxL = md_eri::kMaxShellL;          // 8
-
-// Per-shell output basis convention applied directly during rotate-back /
-// contraction, avoiding a separate post-contraction conversion pass.
-enum class ShellAxisMode : std::uint8_t {
-    uniform_cartesian = 0,  // internal per-component normalized Cartesian: ncart(l)
-    xl_cartesian = 1,       // libint2 x^l-normalized Cartesian: ncart(l)
-    pure_standard = 2,      // solid harmonics, m = -l .. +l: 2*l + 1
-    pure_gaussian = 3,      // solid harmonics, m = 0, +1, -1, ...: 2*l + 1
-};
-
-inline constexpr int axis_output_dim(int l, ShellAxisMode mode) noexcept
-{
-    if (l <= 0) return 1;
-    if (mode == ShellAxisMode::pure_standard || mode == ShellAxisMode::pure_gaussian) {
-        return 2 * l + 1;
-    }
-    return ncart(l);
-}
 
 inline std::array<int, 4> quartet_output_dims(
     const std::array<const md_eri::Shell*, 4>& shells,
@@ -82,29 +63,5 @@ struct QuartetConfig {
     // outlive the call.
     const TwoBodyKernel* kernel = nullptr;
 };
-
-// Normalize `(full_scale, erf_scale, omega)` for negative, zero, infinite, or
-// omega^2-overflowing attenuation parameters, returning finite `omega2 >= 0`.
-inline double normalize_rsh_scales(
-    double& full_scale, double& erf_scale, double& omega) noexcept
-{
-    if (omega < 0.0) {
-        omega = -omega;
-        erf_scale = -erf_scale;
-    }
-    if (omega == 0.0) erf_scale = 0.0;
-    const double omega2 = omega * omega;
-    if (!std::isfinite(omega2)) {
-        full_scale += erf_scale;
-        erf_scale = 0.0;
-        omega = 0.0;
-        return 0.0;
-    }
-    if (erf_scale == 0.0) {
-        omega = 0.0;
-        return 0.0;
-    }
-    return omega2;
-}
 
 }  // namespace libaoint::engine

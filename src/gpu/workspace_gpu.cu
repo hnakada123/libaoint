@@ -2,6 +2,7 @@
 
 #include "workspace_gpu.hpp"
 
+#include "driver_common.hpp"
 #include "libaoint/config.h"
 #include "libaoint/evaluator.h"
 #include "libaoint/operator_params.h"
@@ -55,50 +56,6 @@ GpuAxisMode to_gpu_axis_mode(
     return (cart_norm == CartesianShellNormalization::uniform)
                ? GpuAxisMode::uniform_cartesian
                : GpuAxisMode::xl_cartesian;
-}
-
-bool rsh_is_definite_sign(double full_s, double erf_s, double omega) noexcept
-{
-    const GpuRshParams rsh = GpuRshParams::from_scales(full_s, erf_s, omega);
-    if (rsh.is_zero()) return true;
-    const double s0 = rsh.full_scale;
-    const double s_inf = rsh.full_scale + (rsh.has_lr ? rsh.erf_scale : 0.0);
-    return (s0 >= 0.0 && s_inf >= 0.0) || (s0 <= 0.0 && s_inf <= 0.0);
-}
-
-std::unique_ptr<SchwarzBounds> build_auto_rsh_schwarz_bounds(
-    const BasisContext& basis,
-    double full_s,
-    double erf_s,
-    double omega,
-    int max_deriv_order,
-    CartesianShellNormalization cart_norm,
-    SHGShellOrdering shg_order,
-    double& scale_out)
-{
-    scale_out = 1.0;
-    const GpuRshParams rsh = GpuRshParams::from_scales(full_s, erf_s, omega);
-    if (!rsh.has_lr && rsh.has_full) {
-        scale_out = std::sqrt(std::abs(rsh.full_scale));
-        return std::make_unique<SchwarzBounds>(
-            basis, Operator::coulomb, max_deriv_order, default_parameters{}, cart_norm, shg_order);
-    }
-    if (rsh.has_lr && !rsh.has_full) {
-        scale_out = std::sqrt(std::abs(rsh.erf_scale));
-        return std::make_unique<SchwarzBounds>(
-            basis, Operator::erf_coulomb, max_deriv_order, std::sqrt(rsh.omega2),
-            cart_norm, shg_order);
-    }
-    if (rsh.has_lr && rsh.has_full) {
-        const double w = std::sqrt(rsh.omega2);
-        // `erfx_coulomb`: kernel = sigma / r + (lambda - sigma) * erf(w * r) / r
-        // => sigma = full_scale, lambda = full_scale + erf_scale.
-        const std::array<double, 3> triple{{w, rsh.full_scale + rsh.erf_scale, rsh.full_scale}};
-        return std::make_unique<SchwarzBounds>(
-            basis, Operator::erfx_coulomb, max_deriv_order, triple, cart_norm, shg_order);
-    }
-    return std::make_unique<SchwarzBounds>(
-        basis, Operator::coulomb, max_deriv_order, default_parameters{}, cart_norm, shg_order);
 }
 
 }  // namespace
@@ -264,9 +221,9 @@ void DeviceBasisCache::prepare(
             auto_sb = ::libaoint::detail::try_make_evaluator_schwarz_bounds(
                 *general_ev, basis, BasisContext(), auto_order);
         } else {
-            auto_sb = build_auto_rsh_schwarz_bounds(
-                basis, rsh_full, rsh_erf, rsh_omega, auto_order,
-                cart_norm, shg_order, auto_scale);
+            auto_sb = build_auto_4c_rsh_schwarz_bounds(
+                basis, GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega),
+                auto_order, cart_norm, shg_order, auto_scale);
         }
         if (auto_sb != nullptr) {
             if (sb_d0 == nullptr) {
@@ -722,7 +679,8 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       d_overlap_3c_tasks(dev_id),
       d_overlap_3c_contract_tasks(dev_id),
       d_charge_atoms(dev_id),
-      d_kernel_terms(dev_id)
+      d_kernel_terms(dev_id),
+      scratch_arena(dev_id)
 {
     int count = 0;
     LIBAOINT_CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -826,6 +784,7 @@ void Workspace::Impl::release_buffers() noexcept
     d_overlap_3c_contract_tasks.release();
     d_charge_atoms.release();
     d_kernel_terms.release();
+    scratch_arena.release();
     cpu_fallback_ws.release();
 }
 

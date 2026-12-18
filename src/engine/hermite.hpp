@@ -9,6 +9,8 @@
 // and `eri_hermite_ss_deriv`.
 
 #include "engine_types.hpp"
+#include "hermite_1d.hpp"
+#include "pod_tables.hpp"
 #include "simd.hpp"
 
 #include <algorithm>
@@ -20,103 +22,6 @@
 #include <vector>
 
 namespace libaoint::engine {
-
-inline constexpr int num_tetrahedral_hermite(int order) noexcept
-{
-    return (order + 1) * (order + 2) * (order + 3) / 6;
-}
-
-// CCA standard Cartesian index for `(lx, ly = l - lx - lz, lz)`.
-inline constexpr int cca_cartesian_index(int l, int lx, int lz) noexcept
-{
-    const int r = l - lx;
-    return (r * (r + 1)) / 2 + lz;
-}
-
-// Precomputed compact tetrahedral `(t, u, v)` index, parent recurrence links,
-// and optional `+e_i` / `+(e_i + e_j)` derivative shift index tables up to
-// `t + u + v <= MaxOrder`.
-template <int MaxOrder, bool WithShifts = false>
-struct TetrahedralHermiteTables {
-    static constexpr int kMaxOrder = MaxOrder;
-    static constexpr int kMaxTerms = num_tetrahedral_hermite(MaxOrder);
-    static constexpr int kStepT = (MaxOrder + 1) * (MaxOrder + 1);
-
-    std::array<short, kMaxTerms> lower1{};
-    std::array<short, kMaxTerms> lower2{};
-    std::array<unsigned char, kMaxTerms> axis{};
-    std::array<double, kMaxTerms> coef{};
-    short index[MaxOrder + 1][MaxOrder + 1][MaxOrder + 1]{};
-    short shift1[WithShifts ? 3 : 1][WithShifts ? kMaxTerms : 1]{};
-    short shift2[WithShifts ? 6 : 1][WithShifts ? kMaxTerms : 1]{};
-};
-
-template <int MaxOrder, bool WithShifts = false>
-const TetrahedralHermiteTables<MaxOrder, WithShifts>& tetrahedral_hermite_tables()
-{
-    static const TetrahedralHermiteTables<MaxOrder, WithShifts> tables = [] {
-        TetrahedralHermiteTables<MaxOrder, WithShifts> h{};
-        int pos = 0;
-        for (int order = 0; order <= MaxOrder; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    h.index[t][u][order - t - u] = static_cast<short>(pos++);
-                }
-            }
-        }
-        if constexpr (WithShifts) {
-            for (int order = 0; order < MaxOrder; ++order) {
-                for (int t = order; t >= 0; --t) {
-                    for (int u = order - t; u >= 0; --u) {
-                        const int v = order - t - u;
-                        const auto p = static_cast<std::size_t>(h.index[t][u][v]);
-                        h.shift1[0][p] = h.index[t + 1][u][v];
-                        h.shift1[1][p] = h.index[t][u + 1][v];
-                        h.shift1[2][p] = h.index[t][u][v + 1];
-                        if (order + 2 <= MaxOrder) {
-                            h.shift2[0][p] = h.index[t + 2][u][v];
-                            h.shift2[1][p] = h.index[t + 1][u + 1][v];
-                            h.shift2[2][p] = h.index[t + 1][u][v + 1];
-                            h.shift2[3][p] = h.index[t][u + 2][v];
-                            h.shift2[4][p] = h.index[t][u + 1][v + 1];
-                            h.shift2[5][p] = h.index[t][u][v + 2];
-                        }
-                    }
-                }
-            }
-        }
-        for (int order = 1; order <= MaxOrder; ++order) {
-            for (int t = order; t >= 0; --t) {
-                for (int u = order - t; u >= 0; --u) {
-                    const int v = order - t - u;
-                    const auto p = static_cast<std::size_t>(h.index[t][u][v]);
-                    int ax = 2;
-                    int power = v;
-                    int low[3] = {t, u, v};
-                    if (t > 0) {
-                        ax = 0;
-                        power = t;
-                    } else if (u > 0) {
-                        ax = 1;
-                        power = u;
-                    }
-                    low[ax] -= 1;
-                    h.axis[p] = static_cast<unsigned char>(ax);
-                    h.lower1[p] = h.index[low[0]][low[1]][low[2]];
-                    h.coef[p] = static_cast<double>(power - 1);
-                    if (power > 1) {
-                        low[ax] -= 1;
-                        h.lower2[p] = h.index[low[0]][low[1]][low[2]];
-                    } else {
-                        h.lower2[p] = 0;
-                    }
-                }
-            }
-        }
-        return h;
-    }();
-    return tables;
-}
 
 // Evaluate compact tetrahedral Hermite integrals `R^0_tuv` (`t + u + v <= L`)
 // from `G[m] = R^m_000` (`0 <= m <= L`) using closed-form fast paths for L <= 3
@@ -271,11 +176,8 @@ inline void build_hermite_pair_expansion(
 {
     const int l1 = s1.l;
     const int l2 = s2.l;
-    const int l1_ext = l1 + (need_d1 ? 1 : 0);
-    const int l2_ext = l2 + (need_d2 ? 1 : 0);
     const int nt0 = l1 + l2 + 1;
     const int nt1 = l1 + l2 + 2;
-    const int nt_raw = l1_ext + l2_ext + 1;
     const bool has_deriv = need_d1 || need_d2;
 
     out.l1 = l1;
@@ -300,16 +202,15 @@ inline void build_hermite_pair_expansion(
         s1.center[2] - s2.center[2],
     };
     const double AB2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
-    auto at_raw = [l2_ext, nt_raw](int i, int j, int t) noexcept {
-        return static_cast<std::size_t>((i * (l2_ext + 1) + j) * nt_raw + t);
-    };
+    const int s_i0 = (l2 + 1) * nt0;
+    const int s_i1 = (l2 + 1) * nt1;
     auto at0 = [l2, nt0](int i, int j, int t) noexcept {
         return static_cast<std::size_t>((i * (l2 + 1) + j) * nt0 + t);
     };
     auto at1 = [l2, nt1](int i, int j, int t) noexcept {
         return static_cast<std::size_t>((i * (l2 + 1) + j) * nt1 + t);
     };
-    double E_stk[(kGeneralMaxL + 2) * (kGeneralMaxL + 2) * (2 * kGeneralMaxL + 3)];
+    double E_stk[(kGeneralMaxL + 1) * (kGeneralMaxL + 1) * (2 * kGeneralMaxL + 1)];
 
     for (const auto& pa : s1.primitives) {
         const double ca = pa.coefficient;
@@ -363,49 +264,28 @@ inline void build_hermite_pair_expansion(
             out.coef.push_back(c12);
 
             const double inv2p = 0.5 * inv_p;
+            const double wa = pa.exponent * inv_p;
+            const double wb = pb.exponent * inv_p;
+            const double two_mu = 2.0 * mu;
             for (int axis = 0; axis < 3; ++axis) {
                 const auto x = static_cast<std::size_t>(axis);
                 const double P = (pa.exponent * s1.center[x] + pb.exponent * s2.center[x]) * inv_p;
                 out.centre.push_back(P);
-                const double PA = -pb.exponent * inv_p * AB[x];
-                const double PB = pa.exponent * inv_p * AB[x];
-
-                double* __restrict__ E_raw =
-                    (!has_deriv && keep_unsigned_e)
-                        ? (out.E.data() + base0 + x * out.axis_size)
-                        : E_stk;
-                E_raw[at_raw(0, 0, 0)] =
+                const double PA = -wb * AB[x];
+                const double PB = wa * AB[x];
+                const double e000 =
                     (AB[x] == 0.0) ? 1.0 : fast_exp_scalar(-mu * AB[x] * AB[x]);
-                for (int i = 0; i < l1_ext; ++i) {
-                    for (int t = 0; t <= i + 1; ++t) {
-                        double v = 0.0;
-                        if (t > 0) v += inv2p * E_raw[at_raw(i, 0, t - 1)];
-                        if (t <= i) v += PA * E_raw[at_raw(i, 0, t)];
-                        if (t + 1 <= i) v += static_cast<double>(t + 1) * E_raw[at_raw(i, 0, t + 1)];
-                        E_raw[at_raw(i + 1, 0, t)] = v;
-                    }
-                }
-                for (int i = 0; i <= l1_ext; ++i) {
-                    for (int j = 0; j < l2_ext; ++j) {
-                        for (int t = 0; t <= i + j + 1; ++t) {
-                            double v = 0.0;
-                            if (t > 0) v += inv2p * E_raw[at_raw(i, j, t - 1)];
-                            if (t <= i + j) v += PB * E_raw[at_raw(i, j, t)];
-                            if (t + 1 <= i + j) v += static_cast<double>(t + 1) * E_raw[at_raw(i, j, t + 1)];
-                            E_raw[at_raw(i, j + 1, t)] = v;
-                        }
-                    }
-                }
 
-                double* __restrict__ e0 =
-                    keep_unsigned_e ? (out.E.data() + base0 + x * out.axis_size) : nullptr;
+                double* __restrict__ E_base =
+                    keep_unsigned_e ? (out.E.data() + base0 + x * out.axis_size) : E_stk;
+                eval_hermite_e_1d(l1, l2, inv2p, PA, PB, s_i0, nt0, E_base, e000);
+
                 double* __restrict__ e0n = out.E_neg.data() + base0 + x * out.axis_size;
                 for (int i = 0; i <= l1; ++i) {
                     for (int j = 0; j <= l2; ++j) {
                         for (int t = 0; t <= i + j; ++t) {
-                            const double v = E_raw[at_raw(i, j, t)];
                             const std::size_t idx = at0(i, j, t);
-                            if (has_deriv && e0 != nullptr) e0[idx] = v;
+                            const double v = E_base[idx];
                             e0n[idx] = ((t & 1) != 0) ? -v : v;
                         }
                     }
@@ -413,16 +293,14 @@ inline void build_hermite_pair_expansion(
                 if (need_d1) {
                     double* __restrict__ e1 = out.Ed[0].data() + base1_0 + x * out.axis_size1;
                     double* __restrict__ e1n = out.Ed_neg[0].data() + base1_0 + x * out.axis_size1;
-                    const double two_a = 2.0 * pa.exponent;
+                    eval_hermite_e_deriv1_a_1d(
+                        l1, l2, inv2p, PA, PB, wa, -two_mu * AB[x],
+                        s_i0, E_base, s_i1, nt1, e1, e000);
                     for (int i = 0; i <= l1; ++i) {
                         for (int j = 0; j <= l2; ++j) {
                             for (int t = 0; t <= i + j + 1; ++t) {
-                                double v = two_a * E_raw[at_raw(i + 1, j, t)];
-                                if (i > 0 && t <= i - 1 + j) {
-                                    v -= static_cast<double>(i) * E_raw[at_raw(i - 1, j, t)];
-                                }
                                 const std::size_t idx = at1(i, j, t);
-                                e1[idx] = v;
+                                const double v = e1[idx];
                                 e1n[idx] = ((t & 1) != 0) ? -v : v;
                             }
                         }
@@ -431,16 +309,14 @@ inline void build_hermite_pair_expansion(
                 if (need_d2) {
                     double* __restrict__ e2 = out.Ed[1].data() + base1_1 + x * out.axis_size1;
                     double* __restrict__ e2n = out.Ed_neg[1].data() + base1_1 + x * out.axis_size1;
-                    const double two_b = 2.0 * pb.exponent;
+                    eval_hermite_e_deriv1_b_1d(
+                        l1, l2, inv2p, PA, PB, wb, two_mu * AB[x],
+                        s_i0, nt0, E_base, s_i1, nt1, e2, e000);
                     for (int i = 0; i <= l1; ++i) {
                         for (int j = 0; j <= l2; ++j) {
                             for (int t = 0; t <= i + j + 1; ++t) {
-                                double v = two_b * E_raw[at_raw(i, j + 1, t)];
-                                if (j > 0 && t <= i + j - 1) {
-                                    v -= static_cast<double>(j) * E_raw[at_raw(i, j - 1, t)];
-                                }
                                 const std::size_t idx = at1(i, j, t);
-                                e2[idx] = v;
+                                const double v = e2[idx];
                                 e2n[idx] = ((t & 1) != 0) ? -v : v;
                             }
                         }
@@ -450,6 +326,7 @@ inline void build_hermite_pair_expansion(
             ++out.npair;
         }
     }
+    (void)has_deriv;
 }
 
 // Evaluates core integrals + tetrahedral Hermite `R` across `ket.npair`

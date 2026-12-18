@@ -9,6 +9,7 @@
 #include "libaoint/evaluator.h"
 #include "libaoint/schwarz.h"
 
+#include "engine_params.hpp"
 #include "internal_access.hpp"
 
 #include "engine/two_body_core.hpp"
@@ -80,12 +81,37 @@ void apply_deriv1_bound_screening_2body(
     double density_factor,
     QuartetAtomPlan& plan) noexcept;
 
-void apply_deriv2_bound_screening(
+void apply_deriv2_bound_screening_2body(
     const SchwarzBounds& bounds,
+    BraKet braket,
     int i, int j, int k, int l,
     double threshold,
     double density_factor,
     QuartetAtomHessianPlan& plan) noexcept;
+
+inline void apply_deriv2_bound_screening(
+    const SchwarzBounds& bounds,
+    int i, int j, int k, int l,
+    double threshold,
+    double density_factor,
+    QuartetAtomHessianPlan& plan) noexcept
+{
+    apply_deriv2_bound_screening_2body(
+        bounds, BraKet::xx_xx, i, j, k, l, threshold, density_factor, plan);
+}
+
+bool is_psd_two_body_operator_slot(
+    Operator oper,
+    const OperatorParamSlot& slot);
+
+std::unique_ptr<SchwarzBounds> try_make_schwarz_bounds_from_slot(
+    const BasisContext& obs_basis,
+    const BasisContext& aux_basis,
+    Operator oper,
+    int max_deriv_order,
+    const OperatorParamSlot& slot,
+    CartesianShellNormalization cart_norm,
+    SHGShellOrdering shg_ordering);
 
 struct PairDeriv1Norms {
     std::array<double, 3> sqrt_d_first{{0.0, 0.0, 0.0}};
@@ -117,11 +143,7 @@ struct SchwarzBounds::Impl {
     int max_deriv_order = 0;
     CartesianShellNormalization cartesian_norm = CartesianShellNormalization::standard;
     SHGShellOrdering shg_ordering = SHGShellOrdering_Standard;
-    bool zero_op = false;
-    double full_scale = 1.0;
-    double erf_scale = 0.0;
-    double omega = 0.0;
-    std::vector<engine::KernelTerm> kernel_terms;
+    detail::BakedOperatorState baked;
     bool aux_has_deriv1 = false;
     bool aux_has_deriv2 = false;
 

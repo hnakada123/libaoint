@@ -352,6 +352,15 @@ public:
                    bool use_l1_norms = true,
                    double prescale = 1.0);
 
+    /// Zero-copy density-weighted constructor sharing immutable `dnorms`.
+    Deriv1Screener(const SchwarzBounds& bounds,
+                   double threshold,
+                   std::shared_ptr<const ShellBlockNorms> dnorms,
+                   double j_scale = 1.0,
+                   double k_scale = 0.5,
+                   bool use_l1_norms = true,
+                   double prescale = 1.0);
+
     Deriv1Screener(const Deriv1Screener&) = default;
     Deriv1Screener(Deriv1Screener&&) noexcept;
     Deriv1Screener& operator=(const Deriv1Screener&) = default;
@@ -454,6 +463,16 @@ public:
     Deriv2Screener(const SchwarzBounds& bounds,
                    double threshold,
                    const ShellBlockNorms& dnorms,
+                   double j_scale = 1.0,
+                   double k_scale = 0.5,
+                   bool skip_same_atom_quartets = false,
+                   bool use_l1_norms = true,
+                   double prescale = 1.0);
+
+    /// Zero-copy density-weighted constructor sharing immutable `dnorms`.
+    Deriv2Screener(const SchwarzBounds& bounds,
+                   double threshold,
+                   std::shared_ptr<const ShellBlockNorms> dnorms,
                    double j_scale = 1.0,
                    double k_scale = 0.5,
                    bool skip_same_atom_quartets = false,

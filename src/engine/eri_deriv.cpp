@@ -19,6 +19,7 @@
 #include "ph_frame.hpp"
 #include "rys_direct.hpp"
 #include "simd.hpp"
+#include "translational_invariance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -213,98 +214,6 @@ inline const DerivativeShiftMap* shift_term(
 {
     const DerivativeShiftMap& term = variant == 0 ? source.raised : source.lowered;
     return term.present ? &term : nullptr;
-}
-
-inline void neg_sum_ptrs(
-    double* __restrict__ dst, const double* const* srcs, int nsrc, std::size_t n) noexcept
-{
-    if (nsrc == 3) [[likely]] {
-        const double* __restrict__ s0 = srcs[0];
-        const double* __restrict__ s1 = srcs[1];
-        const double* __restrict__ s2 = srcs[2];
-        std::size_t k = 0;
-        for (; k + 4 <= n; k += 4) {
-            (-(Vec4d::loadu(s0 + k) + Vec4d::loadu(s1 + k) + Vec4d::loadu(s2 + k))).storeu(dst + k);
-        }
-        for (; k < n; ++k) dst[k] = -(s0[k] + s1[k] + s2[k]);
-        return;
-    }
-    if (nsrc == 2) {
-        const double* __restrict__ s0 = srcs[0];
-        const double* __restrict__ s1 = srcs[1];
-        std::size_t k = 0;
-        for (; k + 4 <= n; k += 4) {
-            (-(Vec4d::loadu(s0 + k) + Vec4d::loadu(s1 + k))).storeu(dst + k);
-        }
-        for (; k < n; ++k) dst[k] = -(s0[k] + s1[k]);
-        return;
-    }
-    if (nsrc == 1) {
-        const double* __restrict__ s0 = srcs[0];
-        std::size_t k = 0;
-        for (; k + 4 <= n; k += 4) (-Vec4d::loadu(s0 + k)).storeu(dst + k);
-        for (; k < n; ++k) dst[k] = -s0[k];
-        return;
-    }
-    std::fill(dst, dst + n, 0.0);
-}
-
-void fill_translational_invariance_deriv1(
-    unsigned center_mask, int dropped, std::size_t out_size,
-    const std::array<double*, 12>& out) noexcept
-{
-    int act[3]{};
-    int nact = 0;
-    for (int c = 0; c < 4; ++c) {
-        if (c != dropped && (center_mask & (1u << c)) != 0) act[nact++] = c;
-    }
-    for (int axis = 0; axis < 3; ++axis) {
-        double* dst = out[static_cast<std::size_t>(3 * dropped + axis)];
-        if (dst == nullptr) continue;
-        const double* srcs[3]{};
-        for (int a = 0; a < nact; ++a) {
-            srcs[a] = out[static_cast<std::size_t>(3 * act[a] + axis)];
-        }
-        neg_sum_ptrs(dst, srcs, nact, out_size);
-    }
-}
-
-void fill_translational_invariance_deriv2(
-    unsigned center_mask, int dropped, std::size_t out_size,
-    const std::array<double*, 144>& out) noexcept
-{
-    auto sym_ptr = [&](int p, int q) noexcept -> double* {
-        if (p > q) std::swap(p, q);
-        return out[static_cast<std::size_t>(p * 12 + q)];
-    };
-    int act[3]{};
-    int nact = 0;
-    for (int c = 0; c < 4; ++c) {
-        if (c != dropped && (center_mask & (1u << c)) != 0) act[nact++] = c;
-    }
-    for (int ai = 0; ai < nact; ++ai) {
-        const int cX = act[ai];
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                double* dst = sym_ptr(3 * cX + i, 3 * dropped + j);
-                const double* srcs[3]{};
-                for (int aj = 0; aj < nact; ++aj) {
-                    srcs[aj] = sym_ptr(3 * cX + i, 3 * act[aj] + j);
-                }
-                neg_sum_ptrs(dst, srcs, nact, out_size);
-            }
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j) {
-            double* dst = sym_ptr(3 * dropped + i, 3 * dropped + j);
-            const double* srcs[3]{};
-            for (int ai = 0; ai < nact; ++ai) {
-                srcs[ai] = sym_ptr(3 * act[ai] + i, 3 * dropped + j);
-            }
-            neg_sum_ptrs(dst, srcs, nact, out_size);
-        }
-    }
 }
 
 void validate_active_deriv_am(
@@ -868,7 +777,9 @@ void compute_quartet_deriv1(
     evaluate_quartet_deriv1_mask(config, shells, eval_mask, out);
     if (dropped >= 0) {
         const std::size_t out_size = dims_size(quartet_output_dims(shells, config.axis_modes));
-        fill_translational_invariance_deriv1(rmask, dropped, out_size, out);
+        ti::recover_ncenter_d1<4>(rmask, dropped, out_size, [&](int p) noexcept {
+            return out[static_cast<std::size_t>(p)];
+        });
     }
 }
 
@@ -892,7 +803,10 @@ void compute_quartet_deriv2(
     evaluate_quartet_deriv2_mask(config, shells, eval_mask, out);
     if (dropped >= 0) {
         const std::size_t out_size = dims_size(quartet_output_dims(shells, config.axis_modes));
-        fill_translational_invariance_deriv2(rmask, dropped, out_size, out);
+        ti::recover_ncenter_d2<4>(rmask, dropped, out_size, [&](int p, int q) noexcept {
+            if (p > q) std::swap(p, q);
+            return out[static_cast<std::size_t>(p * 12 + q)];
+        });
     }
 }
 

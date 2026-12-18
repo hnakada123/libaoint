@@ -311,6 +311,8 @@ public:
     template <typename Params>
     Engine& set_params_checked(const Params& params)
     {
+        static_assert(is_operator_param_v<Params>,
+                      "libaoint::Engine::set_params_checked: unsupported operator parameter type");
         detail::OperatorParamSlot next;
         next.store(params);
         apply_param_slot_checked(std::move(next));

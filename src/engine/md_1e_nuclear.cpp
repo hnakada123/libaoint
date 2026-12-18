@@ -10,6 +10,7 @@
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "simd512.hpp"
+#include "translational_invariance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -161,7 +162,6 @@ void compute_nuclear_deriv1_1pass(
     if (rsh.is_zero()) return;
 
     const int X = choose_1e_deriv_center(a, b, 1);
-    const int Y = 1 - X;
     NuclearScratch& scr = nuclear_scratch();
     scr.pool.build(a, b, X, 1);
     const std::size_t npairs = scr.pool.size();
@@ -237,7 +237,6 @@ void compute_nuclear_deriv1_1pass(
     }
 
     double* const dX = out + static_cast<std::size_t>(3 * X) * set;
-    double* const dY = out + static_cast<std::size_t>(3 * Y) * set;
     double R_buf[kMaxHermite];
     for (std::size_t p = 0; p < npairs; ++p) {
         reduce_r_sum4_to_scalar(
@@ -251,16 +250,7 @@ void compute_nuclear_deriv1_1pass(
         }
     }
 
-    for (int ax = 0; ax < 3; ++ax) {
-        const double* __restrict__ sx_ptr = dX + static_cast<std::size_t>(ax) * set;
-        double* __restrict__ dy_ptr = dY + static_cast<std::size_t>(ax) * set;
-        for (std::size_t k = 0; k < set; ++k) dy_ptr[k] = -sx_ptr[k];
-        for (std::size_t c = 0; c < ncharges; ++c) {
-            const double* __restrict__ sc_ptr =
-                out + (6 + 3 * c + static_cast<std::size_t>(ax)) * set;
-            for (std::size_t k = 0; k < set; ++k) dy_ptr[k] -= sc_ptr[k];
-        }
-    }
+    ti::recover_1e_charges_d1(X, ncharges, set, out);
 }
 
 void compute_nuclear_deriv2_1pass(
@@ -286,7 +276,6 @@ void compute_nuclear_deriv2_1pass(
     if (rsh.is_zero()) return;
 
     const int X = choose_1e_deriv_center(a, b, 2);
-    const int Y = 1 - X;
     NuclearScratch& scr = nuclear_scratch();
     scr.pool.build(a, b, X, 2);
     const std::size_t npairs = scr.pool.size();
@@ -397,44 +386,7 @@ void compute_nuclear_deriv2_1pass(
         }
     }
 
-    for (std::size_t c = 0; c < ncharges; ++c) {
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                const double* __restrict__ xc = charge_set(c, 9 * X + 3 * i + j);
-                const double* __restrict__ cc =
-                    charge_set(c, 18 + tri_index(3, std::min(i, j), std::max(i, j)));
-                double* __restrict__ yc = charge_set(c, 9 * Y + 3 * i + j);
-                for (std::size_t k = 0; k < set; ++k) yc[k] = -xc[k] - cc[k];
-            }
-        }
-    }
-
-    auto h_ab_slot = [&](int ix, int jy) -> double* {
-        return (X == 0) ? shell_set(ix, 3 + jy) : shell_set(jy, 3 + ix);
-    };
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            double* __restrict__ h_xy = h_ab_slot(i, j);
-            const double* __restrict__ h_xx =
-                shell_set(3 * X + std::min(i, j), 3 * X + std::max(i, j));
-            for (std::size_t k = 0; k < set; ++k) h_xy[k] = -h_xx[k];
-            for (std::size_t c = 0; c < ncharges; ++c) {
-                const double* __restrict__ xc = charge_set(c, 9 * X + 3 * i + j);
-                for (std::size_t k = 0; k < set; ++k) h_xy[k] -= xc[k];
-            }
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j) {
-            double* __restrict__ h_yy = shell_set(3 * Y + i, 3 * Y + j);
-            const double* __restrict__ h_xy_ji = h_ab_slot(j, i);
-            for (std::size_t k = 0; k < set; ++k) h_yy[k] = -h_xy_ji[k];
-            for (std::size_t c = 0; c < ncharges; ++c) {
-                const double* __restrict__ yc = charge_set(c, 9 * Y + 3 * i + j);
-                for (std::size_t k = 0; k < set; ++k) h_yy[k] -= yc[k];
-            }
-        }
-    }
+    ti::recover_1e_charges_d2(X, ncharges, set, out);
 }
 
 }  // namespace libaoint::engine::md_1e

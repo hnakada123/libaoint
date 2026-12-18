@@ -2,6 +2,9 @@
 
 #pragma once
 
+#include <memory>
+#include <utility>
+
 // Controlled internal bridge to private Pimpl accessors on public classes
 // (`BasisContext`, `Workspace`, `Evaluator`, `SchwarzBounds`,
 // `Deriv1ScreenerScratch`, `Deriv2ScreenerScratch`, `GridPotentialEngine`,
@@ -23,6 +26,12 @@ struct InternalAccess {
     static const auto& impl(const T& obj)
     {
         return obj.impl();
+    }
+
+    template <class T, class... Args>
+    static std::unique_ptr<T> make_unique_private(Args&&... args)
+    {
+        return std::unique_ptr<T>(new T(std::forward<Args>(args)...));
     }
 };
 

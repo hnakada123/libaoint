@@ -6,30 +6,12 @@
 // integral evaluators G_n(rho, T) (Coulomb / Boys, erf, Gaussian geminals,
 // delta, r12, Yukawa, Slater) for both scalar and 4-lane SIMD paths.
 
+#include "pod_tables.hpp"
 #include "simd.hpp"
 
 #include <vector>
 
 namespace libaoint::engine {
-
-// g(r) of one term of a kernel; `param` is omega, gamma or zeta.
-enum class KernelKind {
-    coulomb,           // 1 / r
-    erf_coulomb,       // erf(omega r) / r
-    gaussian,          // exp(-gamma r^2)
-    gaussian_coulomb,  // exp(-gamma r^2) / r
-    r2_gaussian,       // r^2 exp(-gamma r^2)
-    delta,             // delta(r), the three-dimensional delta function
-    r12,               // r
-    yukawa,            // exp(-zeta r) / r
-    slater,            // exp(-zeta r)
-};
-
-struct KernelTerm {
-    KernelKind kind = KernelKind::coulomb;
-    double coef = 1.0;
-    double param = 0.0;
-};
 
 // g(r12) = sum of coef * (term).
 struct TwoBodyKernel {

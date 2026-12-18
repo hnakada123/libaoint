@@ -8,55 +8,13 @@
 // Wigner SO(3), and 1-electron integrals.
 
 #include "engine_types.hpp"
+#include "pod_tables.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace libaoint::engine {
-
-struct PureCsrMatrix {
-    static constexpr int kMaxNnz = 256;
-    int dim_in = 1;
-    int dim_out = 1;
-    int g_stride = 4;
-    int nnz = 0;
-    std::array<int, 2 * kGeneralMaxL + 3> row_ptr{};
-    std::array<int, kMaxNnz> cols{};
-    std::array<double, kMaxNnz> vals{};
-    // Pre-transposed 32-byte-aligned dense matrix [dim_in x g_stride] for
-    // register-resident AVX2 `inner == 1` contraction and O(1) element lookup.
-    alignas(32) std::array<double, ((kGeneralMaxL + 1) * (kGeneralMaxL + 2) / 2) *
-                                       (((2 * kGeneralMaxL + 1) + 3) & ~3)>
-        mat_T{};
-
-    constexpr double at(int row, int col) const noexcept
-    {
-        return mat_T[static_cast<std::size_t>(col * g_stride + row)];
-    }
-};
-
-struct FusedTransformTables {
-    static constexpr int kMaxL = kGeneralMaxL;
-    static constexpr int kMaxCart = (kMaxL + 1) * (kMaxL + 2) / 2;  // 45 for l=8
-    static constexpr int kMaxCartPadded = (kMaxCart + 3) & ~3;      // 48 for l=8
-
-    // Stepwise recurrence D_raw(l) from D_raw(l-1) for l = 2..kMaxL.
-    std::array<std::array<int, kMaxCart>, kMaxL + 1> parent_idx{};
-    std::array<std::array<int, kMaxCart>, kMaxL + 1> parent_axis{};
-    std::array<std::array<std::array<int, 3>, kMaxCart>, kMaxL + 1> shift_col{};
-
-    // Unified CSR + pre-transposed solid-harmonic operators (0 <= l <= kMaxL)
-    // and fixed-size per-component Cartesian normalization diagonals.
-    std::array<PureCsrMatrix, kMaxL + 1> csr_std{};
-    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss{};
-    std::array<PureCsrMatrix, kMaxL + 1> csr_std_over_corr{};
-    std::array<PureCsrMatrix, kMaxL + 1> csr_gauss_over_corr{};
-    std::array<std::array<double, kMaxCart>, kMaxL + 1> corr{};
-    std::array<std::array<double, kMaxCart>, kMaxL + 1> inv_corr{};
-};
-
-const FusedTransformTables& fused_transform_tables();
 
 struct FusedAxisStep {
     enum class Kind : std::uint8_t { identity, diag, matrix, sparse_csr };
@@ -90,6 +48,19 @@ void project_axis_sparse_cart2pure(
     int outer,
     int inner) noexcept;
 
+FusedAxisStep make_uniform_cart_axis_step(int l, ShellAxisMode mode) noexcept;
+FusedAxisStep make_global_xl_axis_step(int l, ShellAxisMode mode) noexcept;
+
+// Generalized N-axis (`Rank` in 1..4) fused tensor transformation over a tensor
+// of shape `[batch_count, steps[0].dim_in, ..., steps[Rank - 1].dim_in]`.
+template <std::size_t Rank>
+void execute_axis_steps(
+    const std::array<FusedAxisStep, Rank>& steps_in,
+    double prescale,
+    const double* src,
+    double* dst,
+    int batch_count = 1);
+
 void execute_4axis_steps(
     const std::array<FusedAxisStep, 4>& steps_in,
     double prescale,
@@ -113,6 +84,14 @@ void apply_global_xl_transform_to_modes(
 void apply_global_xl_transform_batch_to_modes(
     const std::array<int, 4>& l_arr,
     const std::array<ShellAxisMode, 4>& modes,
+    int batch_count,
+    double prescale,
+    const double* src,
+    double* dst);
+
+void apply_global_xl_3axis_batch_to_modes(
+    const std::array<int, 3>& l_arr,
+    const std::array<ShellAxisMode, 3>& modes,
     int batch_count,
     double prescale,
     const double* src,

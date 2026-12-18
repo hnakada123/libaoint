@@ -9,6 +9,8 @@
 
 #include "libaoint/config.h"
 
+#include "ao_transform.cuh"
+#include "driver_common.hpp"
 #include "one_body_deriv_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -27,14 +29,6 @@ namespace libaoint::gpu {
 namespace detail {
 
 namespace {
-
-std::size_t checked_mul_1e_deriv(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
 
 std::size_t one_body_base_ncomp(Operator oper)
 {
@@ -919,10 +913,10 @@ void contract_1body_deriv_common(
     const std::size_t out_len =
         (required_deriv == 1)
             ? ncoords
-            : checked_mul_1e_deriv(ncoords, ncoords, caller);
+            : checked_mul_size(ncoords, ncoords, caller);
     const std::size_t nbf = basis.nbf();
-    const std::size_t nbf2 = checked_mul_1e_deriv(nbf, nbf, caller);
-    const std::size_t d_elems = checked_mul_1e_deriv(ncomp, nbf2, caller);
+    const std::size_t nbf2 = checked_mul_size(nbf, nbf, caller);
+    const std::size_t d_elems = checked_mul_size(ncomp, nbf2, caller);
 
     // Validate `charge_atoms` even when `natoms == 0` or `nbf == 0`
     const bool is_nuc_or_opvop =
@@ -1107,7 +1101,7 @@ void contract_1body_deriv_common(
             std::size_t wmom_stride = 0;
             if (nmom * max_cart_sz > kFastMultipoleBufDoubles) {
                 wmom_stride = static_cast<std::size_t>(nmom * max_cart_sz);
-                ws_impl.d_block_cart_scratch.ensure(grid * wmom_stride);
+                ws_impl.d_block_cart_scratch.ensure(grid * wmom_stride, stream);
             }
             one_body_multipole_deriv1_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
                 ws_impl.d_one_body_tasks.data(),
@@ -1168,7 +1162,7 @@ void contract_1body_deriv_common(
             std::size_t wmom_stride = 0;
             if (nmom * max_cart_sz > kFastMultipoleBufDoubles) {
                 wmom_stride = static_cast<std::size_t>(nmom * max_cart_sz);
-                ws_impl.d_block_cart_scratch.ensure(grid * wmom_stride);
+                ws_impl.d_block_cart_scratch.ensure(grid * wmom_stride, stream);
             }
             one_body_multipole_deriv2_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
                 ws_impl.d_one_body_tasks.data(),
@@ -1220,45 +1214,12 @@ __device__ inline const double* transform_1e_block_2axis_coop_device(
     double* __restrict__ s_buf1,
     double& out_rem_scale) noexcept
 {
-    const int la = sa.l;
-    const int lb = sb.l;
-    const auto ma = static_cast<GpuAxisMode>(sa.axis_mode);
-    const auto mb = static_cast<GpuAxisMode>(sb.axis_mode);
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
-
-    const bool xform_b =
-        !(lb == 0 || mb == GpuAxisMode::xl_cartesian ||
-          (lb == 1 && mb == GpuAxisMode::uniform_cartesian));
-    const bool xform_a =
-        !(la == 0 || ma == GpuAxisMode::xl_cartesian ||
-          (la == 1 && ma == GpuAxisMode::uniform_cartesian));
-
-    double* cur = s_buf0;
-    double* nxt = s_buf1;
-    int cur_b = nb;
-    bool scaled = false;
-
-    if (xform_b) {
-        transform_1e_axis_block_device(lb, mb, na, 1, scale, ftab, cur, nxt);
-        __syncthreads();
-        cur_b = sb.dim_out;
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (xform_a) {
-        transform_1e_axis_block_device(
-            la, ma, 1, cur_b, scaled ? 1.0 : scale, ftab, cur, nxt);
-        __syncthreads();
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    out_rem_scale = scaled ? 1.0 : scale;
-    return cur;
+    out_rem_scale = 1.0;
+    return block_transform_2axis_scaled_device(
+        sa.l, sb.l,
+        static_cast<GpuAxisMode>(sa.axis_mode),
+        static_cast<GpuAxisMode>(sb.axis_mode),
+        scale, ftab, s_buf0, s_buf1);
 }
 
 __device__ inline void store_1e_block_ao_coop_device(
@@ -2478,8 +2439,8 @@ void compute_one_body_block_gpu(
     const std::size_t nbf_sub_bra = bra_basis.shell_range_nbf(bra_sh_begin, bra_sh_end);
     const std::size_t nbf_sub_ket = ket_basis.shell_range_nbf(ket_sh_begin, ket_sh_end);
     const std::size_t nsets = compact_only ? ev.ncompact_shellsets() : ev.nshellsets();
-    const std::size_t mat_elems = checked_mul_1e_deriv(nbf_sub_bra, nbf_sub_ket, caller);
-    const std::size_t total_elems = checked_mul_1e_deriv(nsets, mat_elems, caller);
+    const std::size_t mat_elems = checked_mul_size(nbf_sub_bra, nbf_sub_ket, caller);
+    const std::size_t total_elems = checked_mul_size(nsets, mat_elems, caller);
     if (total_elems == 0) return;
     if (out == nullptr) {
         throw std::invalid_argument(std::string(caller) + ": null output buffer");

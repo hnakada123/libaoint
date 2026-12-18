@@ -5,6 +5,7 @@
 // Internal representation of `libaoint::Workspace` shared across `Evaluator`,
 // `contraction.cpp`, `GridPotentialEngine`, and `ThreeCenterOverlapEngine`.
 
+#include "libaoint/schwarz.h"
 #include "libaoint/workspace.h"
 
 #include "engine_bridge.hpp"
@@ -34,6 +35,10 @@ struct Workspace::Impl {
     std::array<engine::md_eri::Shell, 3> converted_shells;
     detail::UidPairScrCache pair_scr_cache;
     engine::EngineScratch engine_scratch;
+    Deriv1ScreenerScratch d1_screener_scratch;
+    Deriv2ScreenerScratch d2_screener_scratch;
+    std::vector<Deriv1QuartetCandidate> d1_row_scratch;
+    std::vector<Deriv2QuartetCandidate> d2_row_scratch;
 
     Impl() { init_unit_shells(); }
 
@@ -73,6 +78,10 @@ struct Workspace::Impl {
         }
         pair_scr_cache.clear();
         engine_scratch.release();
+        d1_screener_scratch.reset();
+        d2_screener_scratch.reset();
+        std::vector<Deriv1QuartetCandidate>().swap(d1_row_scratch);
+        std::vector<Deriv2QuartetCandidate>().swap(d2_row_scratch);
         init_unit_shells();
     }
 };

@@ -14,7 +14,9 @@
 
 #include "md_1e.hpp"
 
+#include "hermite_1d.hpp"
 #include "math_tables.hpp"
+#include "primitive_pair.hpp"
 #include "simd.hpp"
 
 #include <algorithm>
@@ -133,9 +135,12 @@ struct PrimitivePair {
     double scale = 0.0;   // exp(-mu |AB|^2) c_a N_a c_b N_b
     double wa_pos = 0.0;  // alpha / zeta
     double wb_pos = 0.0;  // beta / zeta
+    double two_mu = 0.0;  // 2 * alpha * beta / zeta
     std::array<double, 3> center{};  // P = (alpha A + beta B) / zeta
     std::array<double, 3> pa{};      // P - A
     std::array<double, 3> pb{};      // P - B
+    std::array<double, 3> ga{};      // 2 * alpha * (P - A) = -2 * mu * (A - B)
+    std::array<double, 3> gb{};      // 2 * beta  * (P - B) = +2 * mu * (A - B)
 };
 
 template <class Body>
@@ -163,27 +168,28 @@ inline void for_each_primitive_pair(const Shell& a, const Shell& b, Body&& body)
             if (!std::isfinite(zeta) || !std::isfinite(cacb)) {
                 throw std::invalid_argument("md_1e: primitive pair overflowed");
             }
-            const double inv_zeta = 1.0 / zeta;
+            const auto kin = PrimitivePairKinematics<double>::build(alpha, beta, a.center, b.center);
             const double exp_ab =
-                (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-alpha * beta * inv_zeta * ab2);
+                (ab2 == 0.0) ? 1.0 : fast_exp_scalar(-kin.mu * ab2);
             const double scale = exp_ab * cacb;
             if (scale == 0.0) continue;
 
             PrimitivePair pair;
-            pair.zeta = zeta;
+            pair.zeta = kin.zeta;
             pair.alpha = alpha;
             pair.beta = beta;
-            pair.sigma = 0.5 * inv_zeta;
+            pair.sigma = kin.sigma;
             pair.scale = scale;
-            const double wb_pos = beta * inv_zeta;
-            const double wa_pos = alpha * inv_zeta;
-            pair.wa_pos = wa_pos;
-            pair.wb_pos = wb_pos;
+            pair.wa_pos = kin.wa;
+            pair.wb_pos = kin.wb;
+            pair.two_mu = kin.two_mu;
             for (int axis = 0; axis < 3; ++axis) {
                 const auto x = static_cast<std::size_t>(axis);
-                pair.center[x] = (alpha * a.center[x] + beta * b.center[x]) * inv_zeta;
-                pair.pa[x] = -wb_pos * ab[x];
-                pair.pb[x] = wa_pos * ab[x];
+                pair.center[x] = kin.P[axis];
+                pair.pa[x] = kin.PA[axis];
+                pair.pb[x] = kin.PB[axis];
+                pair.ga[x] = kin.gA[axis];
+                pair.gb[x] = kin.gB[axis];
             }
             body(pair);
         }
@@ -198,31 +204,7 @@ inline void compute_e_coefficients(
 {
     const int stride_j = imax + jmax + 1;
     const int stride_i = (jmax + 1) * stride_j;
-    auto idx = [stride_i, stride_j](int i, int j, int t) {
-        return i * stride_i + j * stride_j + t;
-    };
-
-    E[idx(0, 0, 0)] = 1.0;
-    for (int i = 0; i < imax; ++i) {
-        for (int t = 0; t <= i + 1; ++t) {
-            double value = 0.0;
-            if (t > 0) value += sigma * E[idx(i, 0, t - 1)];
-            if (t <= i) value += XPA * E[idx(i, 0, t)];
-            if (t + 1 <= i) value += (t + 1.0) * E[idx(i, 0, t + 1)];
-            E[idx(i + 1, 0, t)] = value;
-        }
-    }
-    for (int i = 0; i <= imax; ++i) {
-        for (int j = 0; j < jmax; ++j) {
-            for (int t = 0; t <= i + j + 1; ++t) {
-                double value = 0.0;
-                if (t > 0) value += sigma * E[idx(i, j, t - 1)];
-                if (t <= i + j) value += XPB * E[idx(i, j, t)];
-                if (t + 1 <= i + j) value += (t + 1.0) * E[idx(i, j, t + 1)];
-                E[idx(i, j + 1, t)] = value;
-            }
-        }
-    }
+    eval_hermite_e_1d(imax, jmax, sigma, XPA, XPB, stride_i, stride_j, E);
 }
 
 }  // namespace libaoint::engine::md_1e::detail

@@ -5,7 +5,6 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
-#include "initialize_internal.hpp"
 #include "shell_screening_cache.hpp"
 #include "workspace_internal.hpp"
 
@@ -16,24 +15,18 @@
 
 namespace libaoint {
 
+#if defined(__GNUC__) || defined(__clang__)
+struct __attribute__((visibility("hidden"))) GridPotentialEngine::Impl {
+#else
 struct GridPotentialEngine::Impl {
+#endif
     int max_l = 0;
     int deriv_order = 0;
     double full_scale = 1.0;
     double erf_scale = 0.0;
     double omega = 0.0;
-    double prescale = 1.0;
-    CartesianShellNormalization cartesian_normalization = CartesianShellNormalization::standard;
-    SHGShellOrdering solid_harmonics_ordering = SHGShellOrdering_Standard;
+    detail::IntegralConventions conv;
     std::vector<double> storage;
-
-    detail::ShellConvention convention() const noexcept
-    {
-        return {
-            cartesian_normalization == CartesianShellNormalization::uniform,
-            solid_harmonics_ordering != SHGShellOrdering_Standard,
-        };
-    }
 };
 
 namespace {
@@ -98,7 +91,7 @@ GridPotentialEngine::GridPotentialEngine(int max_l, int deriv_order)
     }
     impl_->max_l = max_l;
     impl_->deriv_order = deriv_order;
-    impl_->solid_harmonics_ordering = ::libaoint::solid_harmonics_ordering();
+    impl_->conv.init_from_global();
 }
 
 GridPotentialEngine::GridPotentialEngine(const GridPotentialEngine& other)
@@ -175,41 +168,35 @@ double GridPotentialEngine::omega() const noexcept
 
 GridPotentialEngine& GridPotentialEngine::set(CartesianShellNormalization norm)
 {
-    detail::validate_cartesian_normalization(norm, "libaoint::GridPotentialEngine::set");
-    impl().cartesian_normalization = norm;
+    impl().conv.set_cartesian_normalization(norm, "libaoint::GridPotentialEngine::set");
     return *this;
 }
 
 CartesianShellNormalization GridPotentialEngine::cartesian_shell_normalization() const noexcept
 {
-    return impl_ ? impl_->cartesian_normalization : CartesianShellNormalization::standard;
+    return impl_ ? impl_->conv.cartesian_normalization : CartesianShellNormalization::standard;
 }
 
 GridPotentialEngine& GridPotentialEngine::set(SHGShellOrdering sho)
 {
-    detail::validate_shg_ordering(sho, "libaoint::GridPotentialEngine::set");
-    impl().solid_harmonics_ordering = sho;
+    impl().conv.set_solid_harmonics_ordering(sho, "libaoint::GridPotentialEngine::set");
     return *this;
 }
 
 SHGShellOrdering GridPotentialEngine::solid_harmonics_ordering() const noexcept
 {
-    return impl_ ? impl_->solid_harmonics_ordering : SHGShellOrdering_Standard;
+    return impl_ ? impl_->conv.solid_harmonics_ordering : SHGShellOrdering_Standard;
 }
 
 GridPotentialEngine& GridPotentialEngine::prescale_by(double sc)
 {
-    if (!std::isfinite(sc)) {
-        throw std::invalid_argument(
-            "libaoint::GridPotentialEngine::prescale_by: scale factor must be finite");
-    }
-    impl().prescale = sc;
+    impl().conv.set_prescale_checked(sc, "libaoint::GridPotentialEngine::prescale_by");
     return *this;
 }
 
 double GridPotentialEngine::prescaled_by() const noexcept
 {
-    return impl_ ? impl_->prescale : 1.0;
+    return impl_ ? impl_->conv.prescale : 1.0;
 }
 
 GridPotentialEngine& GridPotentialEngine::set_max_l(std::size_t L)
@@ -246,17 +233,17 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
 {
     const auto& st = impl();
     check_grid_args(
-        st.prescale, grids, ngrids, out, s1.size(), s2.size(),
+        st.conv.prescale, grids, ngrids, out, s1.size(), s2.size(),
         detail::grid_potential_set_count(st.deriv_order));
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
-    const auto axis_modes = detail::convert_extension_shells<2>(
-        {&s1, &s2}, cache.shells.data(), st.max_l, st.convention(),
+    const auto resolved = detail::resolve_extension_shells<2>(
+        {&s1, &s2}, cache, cache.shells.data(), st.max_l, st.conv.shell_convention(),
         "grid_potential", "libaoint::GridPotentialEngine");
 
     detail::evaluate_grid_potential_pair(
-        st.deriv_order, cache.shells[0], cache.shells[1], grids, ngrids,
-        st.full_scale, st.erf_scale, st.omega, axis_modes, st.prescale, out);
+        st.deriv_order, *resolved.kshells[0], *resolved.kshells[1], grids, ngrids,
+        st.full_scale, st.erf_scale, st.omega, resolved.axis_modes, st.conv.prescale, out);
 }
 
 void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
@@ -267,16 +254,18 @@ void GridPotentialEngine::compute(const Shell& s1, const Shell& s2,
     auto& ws_impl = detail::impl_of(ws);
     const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
     check_grid_args(
-        st.prescale, grids, ngrids, out, s1.size(), s2.size(),
+        st.conv.prescale, grids, ngrids, out, s1.size(), s2.size(),
         detail::grid_potential_set_count(st.deriv_order));
 
-    const auto axis_modes = detail::convert_extension_shells<2>(
-        {&s1, &s2}, ws_impl.converted_shells.data(), st.max_l, st.convention(),
+    detail::EngineThreadCache& cache = detail::engine_thread_cache();
+    const auto resolved = detail::resolve_extension_shells<2>(
+        {&s1, &s2}, cache, ws_impl.converted_shells.data(), st.max_l, st.conv.shell_convention(),
         "grid_potential", "libaoint::GridPotentialEngine");
 
     detail::evaluate_grid_potential_pair(
-        st.deriv_order, ws_impl.converted_shells[0], ws_impl.converted_shells[1],
-        grids, ngrids, st.full_scale, st.erf_scale, st.omega, axis_modes, st.prescale, out);
+        st.deriv_order, *resolved.kshells[0], *resolved.kshells[1],
+        grids, ngrids, st.full_scale, st.erf_scale, st.omega,
+        resolved.axis_modes, st.conv.prescale, out);
 }
 
 void GridPotentialEngine::compute(const BasisContext& ctx, int i, int j,
@@ -309,7 +298,7 @@ void GridPotentialEngine::compute(const BasisContext& bra_ctx, int i,
     const auto i1 = static_cast<std::size_t>(i);
     const auto i2 = static_cast<std::size_t>(j);
     check_grid_args(
-        st.prescale, grids, ngrids, out, c1.shell_sizes[i1], c2.shell_sizes[i2],
+        st.conv.prescale, grids, ngrids, out, c1.shell_sizes[i1], c2.shell_sizes[i2],
         detail::grid_potential_set_count(st.deriv_order));
 
     const auto& sh1 = c1.engine_shells[i1];
@@ -322,14 +311,14 @@ void GridPotentialEngine::compute(const BasisContext& bra_ctx, int i,
         throw lmax_exceeded("grid_potential", static_cast<std::size_t>(st.max_l + 1),
                             static_cast<std::size_t>(sh2.l));
     }
-    const detail::ShellConvention conv = st.convention();
+    const detail::ShellConvention conv = st.conv.shell_convention();
     const std::array<engine::ShellAxisMode, 2> axis_modes{
         detail::to_shell_axis_mode(sh1.l, c1.shells[i1].contr[0].pure, conv),
         detail::to_shell_axis_mode(sh2.l, c2.shells[i2].contr[0].pure, conv),
     };
     detail::evaluate_grid_potential_pair(
         st.deriv_order, sh1, sh2, grids, ngrids,
-        st.full_scale, st.erf_scale, st.omega, axis_modes, st.prescale, out);
+        st.full_scale, st.erf_scale, st.omega, axis_modes, st.conv.prescale, out);
 }
 
 void GridPotentialEngine::compute(const BasisContext& bra_ctx, int i,
@@ -346,7 +335,7 @@ const std::vector<double>& GridPotentialEngine::compute(
     const std::array<double, 3>* grids, std::size_t ngrids)
 {
     auto& st = impl();
-    if (!std::isfinite(st.prescale)) {
+    if (!std::isfinite(st.conv.prescale)) {
         throw std::invalid_argument("libaoint::GridPotentialEngine: prescale must be finite");
     }
     if (ngrids > 0 && grids == nullptr) {
@@ -354,8 +343,8 @@ const std::vector<double>& GridPotentialEngine::compute(
             "libaoint::GridPotentialEngine: grids pointer must not be null when ngrids > 0");
     }
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
-    const auto axis_modes = detail::convert_extension_shells<2>(
-        {&s1, &s2}, cache.shells.data(), st.max_l, st.convention(),
+    const auto resolved = detail::resolve_extension_shells<2>(
+        {&s1, &s2}, cache, cache.shells.data(), st.max_l, st.conv.shell_convention(),
         "grid_potential", "libaoint::GridPotentialEngine");
 
     const std::size_t block =
@@ -368,8 +357,9 @@ const std::vector<double>& GridPotentialEngine::compute(
     st.storage.resize(needed);
     if (ngrids > 0) {
         detail::evaluate_grid_potential_pair(
-            st.deriv_order, cache.shells[0], cache.shells[1], grids, ngrids,
-            st.full_scale, st.erf_scale, st.omega, axis_modes, st.prescale, st.storage.data());
+            st.deriv_order, *resolved.kshells[0], *resolved.kshells[1], grids, ngrids,
+            st.full_scale, st.erf_scale, st.omega, resolved.axis_modes,
+            st.conv.prescale, st.storage.data());
     }
     return st.storage;
 }

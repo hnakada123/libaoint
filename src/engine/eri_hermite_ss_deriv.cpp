@@ -384,107 +384,49 @@ void build_bra_ss_e_tables(
     double (*EBB)[25 * 7]) noexcept
 {
     const int la = A.l, lb = B.l, lab = la + lb;
-    const int l1_ext = la + dA_max;
-    const int l2_ext = lb + dB_max;
     const int nt0 = lab + 1;
     const int nt1 = lab + 2;
     const int nt2 = lab + 3;
+    const int si0 = (lb + 1) * nt0;
+    const int si1 = (lb + 1) * nt1;
+    const int si2 = (lb + 1) * nt2;
     const double inv2p = 0.5 * bp.inv_zeta;
-    const double two_a = 2.0 * bp.alpha;
-    const double two_b = 2.0 * bp.beta;
-    const double four_a2 = two_a * two_a;
-    const double four_ab = two_a * two_b;
-    const double four_b2 = two_b * two_b;
+    const double wa = bp.w1;
+    const double wb = bp.beta * bp.inv_zeta;
+    const double two_mu = bp.two_mu;
+    const bool build_ea = (dA_max >= 1 || need_AA || need_AB);
+    const bool build_eb = (dB_max >= 1 || need_BB || need_AB);
 
     for (int ax = 0; ax < 3; ++ax) {
         const auto axs = static_cast<std::size_t>(ax);
+        const double ab = A.center[axs] - B.center[axs];
         const double PA = bp.P[ax] - A.center[axs];
         const double PB = bp.P[ax] - B.center[axs];
-        double E_raw[7][7][13];
-        E_raw[0][0][0] = 1.0;
-        for (int i = 0; i < l1_ext; ++i) {
-            for (int t = 0; t <= i + 1; ++t) {
-                double v = (t > 0) ? (inv2p * E_raw[i][0][t - 1]) : 0.0;
-                if (t <= i) v += PA * E_raw[i][0][t];
-                if (t + 1 <= i) v += static_cast<double>(t + 1) * E_raw[i][0][t + 1];
-                E_raw[i + 1][0][t] = v;
-            }
+        const double ga = -two_mu * ab;
+        const double gb = two_mu * ab;
+
+        eval_hermite_e_1d(la, lb, inv2p, PA, PB, si0, nt0, E0[ax]);
+
+        if (build_ea) {
+            eval_hermite_e_deriv1_a_1d(
+                la, lb, inv2p, PA, PB, wa, ga, si0, E0[ax], si1, nt1, EA[ax]);
         }
-        for (int i = 0; i <= l1_ext; ++i) {
-            for (int j = 0; j < l2_ext; ++j) {
-                for (int t = 0; t <= i + j + 1; ++t) {
-                    double v = (t > 0) ? (inv2p * E_raw[i][j][t - 1]) : 0.0;
-                    if (t <= i + j) v += PB * E_raw[i][j][t];
-                    if (t + 1 <= i + j) v += static_cast<double>(t + 1) * E_raw[i][j][t + 1];
-                    E_raw[i][j + 1][t] = v;
-                }
-            }
+        if (build_eb) {
+            eval_hermite_e_deriv1_b_1d(
+                la, lb, inv2p, PA, PB, wb, gb, si0, nt0, E0[ax], si1, nt1, EB[ax]);
         }
-        for (int i = 0; i <= la; ++i) {
-            for (int j = 0; j <= lb; ++j) {
-                const int ij = i * (lb + 1) + j;
-                const int b0 = ij * nt0;
-                const int b1 = ij * nt1;
-                const int b2 = ij * nt2;
-                for (int t = 0; t <= i + j; ++t) E0[ax][b0 + t] = E_raw[i][j][t];
-                if (dA_max >= 1) {
-                    for (int t = 0; t <= i + j + 1; ++t) {
-                        double v = (t <= i + 1 + j) ? (two_a * E_raw[i + 1][j][t]) : 0.0;
-                        if (i > 0 && t <= i - 1 + j) {
-                            v -= static_cast<double>(i) * E_raw[i - 1][j][t];
-                        }
-                        EA[ax][b1 + t] = v;
-                    }
-                }
-                if (dB_max >= 1) {
-                    for (int t = 0; t <= i + j + 1; ++t) {
-                        double v = (t <= i + j + 1) ? (two_b * E_raw[i][j + 1][t]) : 0.0;
-                        if (j > 0 && t <= i + j - 1) {
-                            v -= static_cast<double>(j) * E_raw[i][j - 1][t];
-                        }
-                        EB[ax][b1 + t] = v;
-                    }
-                }
-                if (need_AA) {
-                    for (int t = 0; t <= i + j + 2; ++t) {
-                        double v = (t <= i + 2 + j) ? (four_a2 * E_raw[i + 2][j][t]) : 0.0;
-                        if (t <= i + j) {
-                            v -= two_a * static_cast<double>(2 * i + 1) * E_raw[i][j][t];
-                        }
-                        if (i >= 2 && t <= i - 2 + j) {
-                            v += static_cast<double>(i * (i - 1)) * E_raw[i - 2][j][t];
-                        }
-                        EAA[ax][b2 + t] = v;
-                    }
-                }
-                if (need_AB) {
-                    for (int t = 0; t <= i + j + 2; ++t) {
-                        double v = (t <= i + 2 + j) ? (four_ab * E_raw[i + 1][j + 1][t]) : 0.0;
-                        if (j >= 1 && t <= i + j) {
-                            v -= two_a * static_cast<double>(j) * E_raw[i + 1][j - 1][t];
-                        }
-                        if (i >= 1 && t <= i + j) {
-                            v -= two_b * static_cast<double>(i) * E_raw[i - 1][j + 1][t];
-                        }
-                        if (i >= 1 && j >= 1 && t <= i + j - 2) {
-                            v += static_cast<double>(i * j) * E_raw[i - 1][j - 1][t];
-                        }
-                        EAB[ax][b2 + t] = v;
-                    }
-                }
-                if (need_BB) {
-                    for (int t = 0; t <= i + j + 2; ++t) {
-                        double v = (t <= i + j + 2) ? (four_b2 * E_raw[i][j + 2][t]) : 0.0;
-                        if (t <= i + j) {
-                            v -= two_b * static_cast<double>(2 * j + 1) * E_raw[i][j][t];
-                        }
-                        if (j >= 2 && t <= i + j - 2) {
-                            v += static_cast<double>(j * (j - 1)) * E_raw[i][j - 2][t];
-                        }
-                        EBB[ax][b2 + t] = v;
-                    }
-                }
-            }
+        if (need_AA) {
+            eval_hermite_e_deriv2_aa_1d(
+                la, lb, inv2p, PA, PB, wa, ga, two_mu, si1, EA[ax], si2, nt2, EAA[ax]);
+        }
+        if (need_AB) {
+            eval_hermite_e_mixed_ab_1d(
+                la, lb, inv2p, PA, PB, wa, wb, ga, two_mu,
+                si1, nt1, EA[ax], si1, EB[ax], si2, nt2, EAB[ax]);
+        }
+        if (need_BB) {
+            eval_hermite_e_deriv2_bb_1d(
+                la, lb, inv2p, PA, PB, wb, gb, two_mu, si1, nt1, EB[ax], si2, nt2, EBB[ax]);
         }
     }
 }

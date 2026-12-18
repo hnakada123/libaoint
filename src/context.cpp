@@ -47,7 +47,7 @@ const std::shared_ptr<const BasisContextImpl>& empty_context_impl() noexcept
 }
 
 std::shared_ptr<const BasisContextImpl> build_context_impl(
-    const std::vector<Shell>& shells,
+    Span<const Shell> shells,
     const int* atom_map,
     std::size_t atom_map_len)
 {
@@ -66,7 +66,7 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
 
     const std::uint64_t base_id = allocate_context_id_block(nsh);
 
-    impl->shells = shells;
+    impl->shells.assign(shells.begin(), shells.end());
     impl->engine_shells.resize(nsh);
     impl->shell_sizes.resize(nsh);
     impl->shell2bf.resize(nsh);
@@ -74,6 +74,8 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
 
     std::size_t offset = 0;
     int max_atom = -1;
+    std::uint64_t atom_hash = 0xcbf29ce484222325ULL;
+    bool any_neg_atom = false;
     for (std::size_t i = 0; i < nsh; ++i) {
         const engine::ShellId sh_id =
             (base_id != 0ULL)
@@ -119,10 +121,16 @@ std::shared_ptr<const BasisContextImpl> build_context_impl(
             }
             impl->shell2atom[i] = atom_map[i];
             max_atom = std::max(max_atom, atom_map[i]);
+        } else {
+            any_neg_atom = true;
         }
+        atom_hash ^= static_cast<std::uint64_t>(static_cast<std::uint32_t>(impl->shell2atom[i]));
+        atom_hash *= 0x100000001b3ULL;
     }
     impl->nbf = offset;
     impl->natoms = (max_atom >= 0) ? (max_atom + 1) : 0;
+    impl->shell2atom_hash = atom_hash;
+    impl->has_negative_atom = any_neg_atom;
     return impl;
 }
 
@@ -248,6 +256,23 @@ BasisContext::BasisContext(const std::vector<Shell>& shells,
         shells, mapped.empty() ? nullptr : mapped.data(), mapped.size());
 }
 
+BasisContext::BasisContext(Span<const Shell> shells, Span<const int> shell2atom)
+{
+    if (!shell2atom.empty() && shell2atom.size() != shells.size()) {
+        throw std::invalid_argument(
+            "libaoint::BasisContext: shell2atom length does not match shell count");
+    }
+    impl_ = detail::build_context_impl(
+        shells,
+        shell2atom.empty() ? nullptr : shell2atom.data(),
+        shell2atom.empty() ? 0u : shell2atom.size());
+}
+
+BasisContext BasisContext::from_shells(Span<const Shell> shells, Span<const int> shell2atom)
+{
+    return BasisContext(shells, shell2atom);
+}
+
 BasisContext BasisContext::from_flat(
     std::size_t nshells,
     const int* angular_momenta,
@@ -319,7 +344,13 @@ BasisContext BasisContext::from_flat(
 
 bool BasisContext::same_shells(const BasisContext& other) const noexcept
 {
-    return impl_ == other.impl_ || impl_->shells == other.impl_->shells;
+    if (impl_ == other.impl_) return true;
+    if (impl_->shells.size() != other.impl_->shells.size() ||
+        impl_->nbf != other.impl_->nbf ||
+        impl_->max_l != other.impl_->max_l) {
+        return false;
+    }
+    return impl_->shells == other.impl_->shells;
 }
 
 bool BasisContext::empty() const noexcept { return impl_->shells.empty(); }

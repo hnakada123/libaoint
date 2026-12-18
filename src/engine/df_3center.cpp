@@ -3,6 +3,7 @@
 #include "df_3center.hpp"
 
 #include "axis_transform.hpp"
+#include "csr_contraction.hpp"
 #include "df_hermite_internal.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
@@ -167,17 +168,10 @@ void compute_df_3center(
             }
         }
 
-        const int* __restrict__ p_rptr = shP.row_ptr.data();
-        const unsigned short* __restrict__ p_slot = shP.col_slot.data();
-        const double* __restrict__ p_bcoef = shP.bra_coef.data();
-        for (int rp = 0; rp < dimP; ++rp) {
-            double acc = 0.0;
-            const int ke = p_rptr[rp + 1];
-            for (int k = p_rptr[rp]; k < ke; ++k) {
-                acc += p_bcoef[k] * y_slots_ss[p_slot[k]];
-            }
-            out[rp] = config.prescale * acc;
-        }
+        csr_dot_outer_rows(
+            1, static_cast<std::size_t>(nSlotP), dimP, static_cast<std::size_t>(dimP),
+            shP.row_ptr.data(), shP.col_slot.data(), shP.bra_coef.data(),
+            y_slots_ss, out, config.prescale);
         return;
     }
 
@@ -285,41 +279,9 @@ void compute_df_3center(
         p_target = scr.p_ij_buf.data();
     }
 
-    const int* __restrict__ p_rptr = shP.row_ptr.data();
-    const unsigned short* __restrict__ p_slot = shP.col_slot.data();
-    const double* __restrict__ p_bcoef = shP.bra_coef.data();
-    const double* __restrict__ y_out = scr.Y_ij_out.data();
-
-    for (int rp = 0; rp < dimP; ++rp) {
-        double* __restrict__ drow = p_target + static_cast<std::size_t>(rp) * dim_ij;
-        const int kb = p_rptr[rp];
-        const int ke = p_rptr[rp + 1];
-        if (kb == ke) {
-            std::fill_n(drow, dim_ij, 0.0);
-            continue;
-        }
-        const double c0 = p_bcoef[kb];
-        const double* __restrict__ s0 =
-            y_out + static_cast<std::size_t>(p_slot[kb]) * dim_ij;
-        std::size_t ij = 0;
-        const Vec4d c0v(c0);
-        for (; ij + 4 <= dim_ij; ij += 4) {
-            (c0v * Vec4d::loadu(s0 + ij)).storeu(drow + ij);
-        }
-        for (; ij < dim_ij; ++ij) drow[ij] = c0 * s0[ij];
-
-        for (int k = kb + 1; k < ke; ++k) {
-            const double ck = p_bcoef[k];
-            const double* __restrict__ sk =
-                y_out + static_cast<std::size_t>(p_slot[k]) * dim_ij;
-            std::size_t m = 0;
-            const Vec4d ckv(ck);
-            for (; m + 4 <= dim_ij; m += 4) {
-                vec4_fmadd(ckv, Vec4d::loadu(sk + m), Vec4d::loadu(drow + m)).storeu(drow + m);
-            }
-            for (; m < dim_ij; ++m) drow[m] += ck * sk[m];
-        }
-    }
+    csr_times_dense_rows<true>(
+        dimP, shP.row_ptr.data(), shP.col_slot.data(), shP.bra_coef.data(),
+        scr.Y_ij_out.data(), dim_ij, p_target);
 
     if (!p_on_bra) {
         for (std::size_t ij = 0; ij < dim_ij; ++ij) {

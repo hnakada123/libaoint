@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Unified host/device (`io_is_device`) internal entry points for two-body Rys
+// + general-operator GPU drivers. Used by both public host-pointer APIs
+// (`io_is_device == false`) and zero-copy device-pointer APIs (`*_device`,
+// `io_is_device == true`) so Coulomb / range-separated RSH operators always
+// execute the fast Tier-1/Tier-2 Rys kernels without host round-trips or
+// blocking stream synchronizations.
+
+#pragma once
+
+#include "libaoint/evaluator.h"
+#include "libaoint/gpu/workspace.h"
+#include "libaoint/schwarz.h"
+
+#include "fock_types.cuh"
+
+#include <cstddef>
+
+namespace libaoint::gpu::detail {
+
+void rys_or_general_compute2c_block_gpu(
+    const Evaluator& ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    int ket_sh_begin,
+    int ket_sh_end,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws,
+    double cutoff);
+
+void rys_or_general_compute3c_block_gpu(
+    const Evaluator& ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws,
+    double cutoff);
+
+void rys_or_general_compute4c_block_gpu(
+    const Evaluator& ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    int s4_begin,
+    int s4_end,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws,
+    double cutoff);
+
+void rys_or_general_contract_fock_batch_range_gpu(
+    const Evaluator& ev,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    std::size_t ndens,
+    const double* D_or_d_D,
+    double* J_or_d_J,
+    double* K_or_d_K,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope,
+    const char* caller = "libaoint::gpu::contract_fock");
+
+void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
+    const Evaluator& ev,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    const double* Da_or_d_Da,
+    const double* Db_or_d_Db,
+    double* grad_or_d_grad,
+    bool io_is_device,
+    Workspace& ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const ShellBlockNorms* dnorms_alpha,
+    const ShellBlockNorms* dnorms_beta,
+    const char* caller = "libaoint::gpu::contract_2body_deriv1");
+
+void rys_or_general_contract_2body_deriv2_uhf_range_gpu(
+    const Evaluator& ev,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    const double* Da_or_d_Da,
+    const double* Db_or_d_Db,
+    double* hess_or_d_hess,
+    bool io_is_device,
+    Workspace& ws,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const ShellBlockNorms* dnorms_alpha,
+    const ShellBlockNorms* dnorms_beta,
+    const char* caller = "libaoint::gpu::contract_2body_deriv2");
+
+void rys_or_general_contract_3c_to_aux_batch_gpu(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_or_d_D,
+    double* v_aux_or_d_v,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope,
+    const char* caller = "libaoint::gpu::contract_3c_to_aux");
+
+void rys_or_general_contract_3c_from_aux_batch_gpu(
+    const Evaluator& ev,
+    std::size_t nvecs,
+    const double* c_aux_or_d_c,
+    double* J_or_d_J,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_3c_from_aux");
+
+void rys_or_general_contract_3c_half_transform_aux_range_gpu(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_mo_or_d,
+    std::size_t nmo,
+    double* B_out_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_3c_half_transform");
+
+void rys_or_general_contract_3c_mo_transform_aux_range_gpu(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_or_d,
+    std::size_t nmo_bra,
+    const double* C_ket_or_d,
+    std::size_t nmo_ket,
+    double* B_mo_out_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_3c_mo_transform");
+
+void rys_or_general_contract_3c_ri_exchange_batch_gpu(
+    const Evaluator& ev,
+    const double* metric_or_d_m,
+    std::size_t nsets,
+    const double* const* C_mo_sets_or_d,
+    const std::size_t* nmo_per_set,
+    double* K_batch_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_3c_ri_exchange");
+
+void rys_or_general_contract_3c_ri_exchange_asymmetric_batch_gpu(
+    const Evaluator& ev,
+    const double* metric_or_d_m,
+    const double* C_left_or_d,
+    std::size_t nmo,
+    std::size_t nvecs,
+    const double* C_right_batch_or_d,
+    double* K_batch_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_3c_ri_exchange_asymmetric_batch");
+
+void rys_or_general_contract_4c_half_transform_bra_shell_range_gpu(
+    const Evaluator& ev,
+    int bra_sh_begin,
+    int bra_sh_end,
+    const double* C_ket1_or_d,
+    std::size_t nmo_ket1,
+    const double* C_ket2_or_d,
+    std::size_t nmo_ket2,
+    double* half_out_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_4c_half_transform");
+
+void rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
+    const Evaluator& ev,
+    std::size_t p_begin,
+    std::size_t p_end,
+    const double* C1_or_d,
+    std::size_t nmo_1,
+    const double* C2_or_d,
+    std::size_t nmo_2,
+    const double* C3_or_d,
+    std::size_t nmo_3,
+    const double* C4_or_d,
+    std::size_t nmo_4,
+    double* eri_mo_out_or_d,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const char* caller = "libaoint::gpu::contract_4c_mo_transform");
+
+}  // namespace libaoint::gpu::detail

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "libaoint/deriv_map.h"
+#include "libaoint/operator_params.h"
 
 #include <algorithm>
 #include <array>
@@ -9,13 +10,6 @@
 namespace libaoint {
 
 namespace {
-
-std::size_t count_multi_indices(std::size_t order, std::size_t ncoords) noexcept
-{
-    std::size_t count = 1;
-    for (std::size_t i = 0; i < order; ++i) count = count * (ncoords + i) / (i + 1);
-    return count;
-}
 
 std::vector<std::vector<std::size_t>> list_multi_indices(std::size_t ncoords, std::size_t order)
 {
@@ -36,7 +30,7 @@ Tensor<std::size_t> permutation_map(std::size_t order, BraKet braket)
 {
     const std::size_t ncentres = braket == BraKet::xx_xx ? 4 : 3;
     const std::size_t ncoords = 3 * ncentres;
-    const std::size_t nderivs = count_multi_indices(order, ncoords);
+    const std::size_t nderivs = num_geometrical_derivatives(ncentres, order);
     const auto multi_indices = list_multi_indices(ncoords, order);
     Tensor<std::size_t> map(2, 2, 2, nderivs);
     for (int swap_braket = 0; swap_braket < 2; ++swap_braket) {

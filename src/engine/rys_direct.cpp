@@ -5,9 +5,12 @@
 //   - Pople-Hehre Cylindrical Direct Rys + sparse CYL->pure projection + SO(3) Wigner-D
 
 #include "rys_direct.hpp"
-#include "rys_direct_internal.hpp"
+#include "rys_cyl_plan.hpp"
+#include "rys_op_roots.hpp"
+#include "rys_vrr.hpp"
 
 #include "axis_transform.hpp"
+#include "csr_contraction.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "ph_frame.hpp"
@@ -63,16 +66,16 @@ using detail::build_direct_rys_axis_simd_ph_y_seeded;
 using detail::build_direct_rys_axis_simd_seeded;
 using detail::cart_component;
 using detail::direct_rys_scratch;
+using detail::dispatch_bool_pair;
 using detail::expand_compact_rys_representatives;
 using detail::finalize_cyl_via_so3_wigner;
+using detail::for_each_rys_ket_simd_group;
 using detail::get_bra_rep_plan;
 using detail::get_ket_rep_plan;
 using detail::hadd4_vec4_add;
 using detail::prepare_direct_frame_global;
 using detail::prepare_direct_frame_ph;
 using detail::prepare_direct_pairs_in_frame;
-using detail::prepare_rys_ket_group1;
-using detail::prepare_rys_ket_group_n;
 using detail::rys_fmadd_exact;
 using detail::rys_fnmadd_exact;
 
@@ -295,14 +298,10 @@ const KetRepPlan& get_ket_rep_plan(
 namespace {
 
 // Sparse CSR contraction table from 2-shell CYL representatives -> rotated solid harmonics.
-struct PairCylEntry {
-    int rep_idx;
-    double coef;
-};
-
 struct PairCylTable {
-    std::vector<PairCylEntry> entries;
     std::vector<int> row_ptr;
+    std::vector<int> cols;
+    std::vector<double> vals;
 };
 
 PairCylTable build_pair_cyl_csr_table(
@@ -335,9 +334,12 @@ PairCylTable build_pair_cyl_csr_table(
             }
             for (int r = 0; r < nRep; ++r) {
                 const double v = row_acc[static_cast<std::size_t>(r)];
-                if (std::abs(v) > 1.0e-15) tbl.entries.push_back({r, v});
+                if (std::abs(v) > 1.0e-15) {
+                    tbl.cols.push_back(r);
+                    tbl.vals.push_back(v);
+                }
             }
-            tbl.row_ptr[static_cast<std::size_t>(p12 + 1)] = static_cast<int>(tbl.entries.size());
+            tbl.row_ptr[static_cast<std::size_t>(p12 + 1)] = static_cast<int>(tbl.cols.size());
         }
     }
     return tbl;
@@ -439,114 +441,22 @@ void finalize_cyl_via_so3_wigner(
     } else {
         ensure_d(k2, static_cast<std::size_t>(nRepAB_tot) * np_cd);
         const PairCylTable& ktab = get_ket_cyl_table(lc, ld, cd_reduce_mode, reduce_cd_z);
-        const auto& sp_ket = ktab.entries;
-        const auto& krptr = ktab.row_ptr;
-        int rab = 0;
-        for (; rab + 4 <= nRepAB_tot; rab += 4) {
-            const double* __restrict__ s0 = rep_buf + static_cast<std::size_t>(rab + 0) * nRepCD;
-            const double* __restrict__ s1 = rep_buf + static_cast<std::size_t>(rab + 1) * nRepCD;
-            const double* __restrict__ s2 = rep_buf + static_cast<std::size_t>(rab + 2) * nRepCD;
-            const double* __restrict__ s3 = rep_buf + static_cast<std::size_t>(rab + 3) * nRepCD;
-            double* __restrict__ d0 = k2.data() + static_cast<std::size_t>(rab + 0) * np_cd;
-            double* __restrict__ d1 = k2.data() + static_cast<std::size_t>(rab + 1) * np_cd;
-            double* __restrict__ d2 = k2.data() + static_cast<std::size_t>(rab + 2) * np_cd;
-            double* __restrict__ d3 = k2.data() + static_cast<std::size_t>(rab + 3) * np_cd;
-            for (int pcd = 0; pcd < np_cd; ++pcd) {
-                const int b0 = krptr[static_cast<std::size_t>(pcd)];
-                const int b1 = krptr[static_cast<std::size_t>(pcd + 1)];
-                Vec4d acc(0.0);
-                for (int b = b0; b < b1; ++b) {
-                    const auto& e = sp_ket[static_cast<std::size_t>(b)];
-                    const int r = e.rep_idx;
-                    acc = vec4_fmadd(Vec4d(e.coef), Vec4d::make(s0[r], s1[r], s2[r], s3[r]), acc);
-                }
-                alignas(32) double v[4];
-                acc.store(v);
-                d0[pcd] = v[0];
-                d1[pcd] = v[1];
-                d2[pcd] = v[2];
-                d3[pcd] = v[3];
-            }
-        }
-        for (; rab < nRepAB_tot; ++rab) {
-            const double* __restrict__ srow = rep_buf + static_cast<std::size_t>(rab) * nRepCD;
-            double* __restrict__ drow = k2.data() + static_cast<std::size_t>(rab) * np_cd;
-            for (int pcd = 0; pcd < np_cd; ++pcd) {
-                const int b0 = krptr[static_cast<std::size_t>(pcd)];
-                const int b1 = krptr[static_cast<std::size_t>(pcd + 1)];
-                double acc = 0.0;
-                for (int b = b0; b < b1; ++b) {
-                    const auto& e = sp_ket[static_cast<std::size_t>(b)];
-                    acc += e.coef * srow[e.rep_idx];
-                }
-                drow[pcd] = acc;
-            }
-        }
+        csr_dot_outer_rows(
+            nRepAB_tot, static_cast<std::size_t>(nRepCD),
+            np_cd, static_cast<std::size_t>(np_cd),
+            ktab.row_ptr.data(), ktab.cols.data(), ktab.vals.data(),
+            rep_buf, k2.data());
         ket_ptr = k2.data();
     }
 
     // 2. CSR-grouped Bra CYL -> (m_a, m_b) contraction into rot_pure [batch_count x np_ab x np_cd].
     const PairCylTable& btab = get_bra_cyl_table(la, lb, reduce_ab_z);
-    const auto& sp_bra = btab.entries;
-    const auto& rptr = btab.row_ptr;
     for (int bi = 0; bi < batch_count; ++bi) {
-        const double* __restrict__ ket_b =
-            ket_ptr + static_cast<std::size_t>(bi) * nRepAB * np_cd;
-        double* __restrict__ rot_b =
-            rot_pure.data() + static_cast<std::size_t>(bi) * np_ab * np_cd;
-        for (int pab = 0; pab < np_ab; ++pab) {
-            double* __restrict__ drow = rot_b + static_cast<std::size_t>(pab) * np_cd;
-            const int b0 = rptr[static_cast<std::size_t>(pab)];
-            const int b1 = rptr[static_cast<std::size_t>(pab + 1)];
-            if (b0 == b1) {
-                std::memset(drow, 0, static_cast<std::size_t>(np_cd) * sizeof(double));
-                continue;
-            }
-            int idx = 0;
-            for (; idx + 16 <= np_cd; idx += 16) {
-                const auto& e0 = sp_bra[static_cast<std::size_t>(b0)];
-                const double* s0 = ket_b + static_cast<std::size_t>(e0.rep_idx) * np_cd + idx;
-                const Vec4d c0(e0.coef);
-                Vec4d a0 = c0 * Vec4d::loadu(s0);
-                Vec4d a1 = c0 * Vec4d::loadu(s0 + 4);
-                Vec4d a2 = c0 * Vec4d::loadu(s0 + 8);
-                Vec4d a3 = c0 * Vec4d::loadu(s0 + 12);
-                for (int b = b0 + 1; b < b1; ++b) {
-                    const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                    const double* s = ket_b + static_cast<std::size_t>(e.rep_idx) * np_cd + idx;
-                    const Vec4d cv(e.coef);
-                    a0 = vec4_fmadd(cv, Vec4d::loadu(s), a0);
-                    a1 = vec4_fmadd(cv, Vec4d::loadu(s + 4), a1);
-                    a2 = vec4_fmadd(cv, Vec4d::loadu(s + 8), a2);
-                    a3 = vec4_fmadd(cv, Vec4d::loadu(s + 12), a3);
-                }
-                a0.storeu(drow + idx);
-                a1.storeu(drow + idx + 4);
-                a2.storeu(drow + idx + 8);
-                a3.storeu(drow + idx + 12);
-            }
-            for (; idx + 4 <= np_cd; idx += 4) {
-                const auto& e0 = sp_bra[static_cast<std::size_t>(b0)];
-                Vec4d a0 = Vec4d(e0.coef) *
-                    Vec4d::loadu(ket_b + static_cast<std::size_t>(e0.rep_idx) * np_cd + idx);
-                for (int b = b0 + 1; b < b1; ++b) {
-                    const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                    a0 = vec4_fmadd(
-                        Vec4d(e.coef),
-                        Vec4d::loadu(ket_b + static_cast<std::size_t>(e.rep_idx) * np_cd + idx),
-                        a0);
-                }
-                a0.storeu(drow + idx);
-            }
-            for (; idx < np_cd; ++idx) {
-                double acc = 0.0;
-                for (int b = b0; b < b1; ++b) {
-                    const auto& e = sp_bra[static_cast<std::size_t>(b)];
-                    acc += e.coef * ket_b[static_cast<std::size_t>(e.rep_idx) * np_cd + idx];
-                }
-                drow[idx] = acc;
-            }
-        }
+        csr_times_dense_rows<true>(
+            np_ab, btab.row_ptr.data(), btab.cols.data(), btab.vals.data(),
+            ket_ptr + static_cast<std::size_t>(bi) * nRepAB * np_cd,
+            static_cast<std::size_t>(np_cd),
+            rot_pure.data() + static_cast<std::size_t>(bi) * np_ab * np_cd);
     }
 
     // 3. Rotate solid harmonics [batch_count x np_a, np_b, np_c, np_d] in SO(3) via Wigner-D.
@@ -782,60 +692,22 @@ void accumulate_direct_compact_hybrid(
                 ax_base, ax_stride, ay_base, ay_stride, az_base, az_stride, rep_acc);
         };
 
-        int ikp0 = 0;
-        for (; ikp0 + 8 <= n_ket_pairs; ikp0 += 8) {
-            alignas(64) double t2_lane[8][2 * rys::N_RYS_MAX];
-            alignas(64) double prefW_lane[8][2 * rys::N_RYS_MAX];
-            RysKetGroupParams<Vec8d> gp8;
-            prepare_rys_ket_group_n<false, 8>(
-                bp, ket_pairs + ikp0, nroots, op, gp8, t2_lane, prefW_lane);
-
-            build_and_accumulate_batches(
-                scr.axis_x8.data(), scr.axis_y8.data(), scr.axis_z8.data(),
-                max_ket_batches, gp8,
-                [&](int b, Vec8d& v_tr, Vec8d& v_seed) noexcept {
-                    v_tr = Vec8d::make(
-                        t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b],
-                        t2_lane[4][b], t2_lane[5][b], t2_lane[6][b], t2_lane[7][b]);
-                    v_seed = Vec8d::make(
-                        prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b],
-                        prefW_lane[4][b], prefW_lane[5][b], prefW_lane[6][b], prefW_lane[7][b]);
-                });
-        }
-
-        for (; ikp0 + kSimdW <= n_ket_pairs; ikp0 += kSimdW) {
-            alignas(64) double t2_lane[4][2 * rys::N_RYS_MAX];
-            alignas(64) double prefW_lane[4][2 * rys::N_RYS_MAX];
-            RysKetGroupParams<Simd> gp4;
-            prepare_rys_ket_group_n<false, 4>(
-                bp, ket_pairs + ikp0, nroots, op, gp4, t2_lane, prefW_lane);
-
-            build_and_accumulate_batches(
-                scr.axis_x.data(), scr.axis_y.data(), scr.axis_z.data(),
-                max_ket_batches, gp4,
-                [&](int b, Simd& v_tr, Simd& v_seed) noexcept {
-                    v_tr = make_simd4(
-                        t2_lane[0][b], t2_lane[1][b], t2_lane[2][b], t2_lane[3][b]);
-                    v_seed = make_simd4(
-                        prefW_lane[0][b], prefW_lane[1][b], prefW_lane[2][b], prefW_lane[3][b]);
-                });
-        }
-
-        for (int ikp = ikp0; ikp < n_ket_pairs; ++ikp) {
-            alignas(64) double all_t2[2 * rys::N_RYS_MAX + 4];
-            alignas(64) double all_prefW[2 * rys::N_RYS_MAX + 4];
-            RysKetGroupParams<Simd> gp1;
-            const int nbatches = prepare_rys_ket_group1<false>(
-                bp, ket_pairs[ikp], nroots, op, gp1, all_t2, all_prefW);
-
-            build_and_accumulate_batches(
-                scr.axis_x.data(), scr.axis_y.data(), scr.axis_z.data(),
-                nbatches, gp1,
-                [&](int b, Simd& v_tr, Simd& v_seed) noexcept {
-                    v_tr = load_simd(all_t2 + 4 * b);
-                    v_seed = load_simd(all_prefW + 4 * b);
-                });
-        }
+        for_each_rys_ket_simd_group<false>(
+            bp, ket_pairs, n_ket_pairs, nroots, max_ket_batches, op,
+            [&]<typename VecT>(
+                int nbatches,
+                const RysKetGroupParams<VecT>& gp,
+                auto&& load_batch_tr_seed) noexcept {
+                if constexpr (std::is_same_v<VecT, Vec8d>) {
+                    build_and_accumulate_batches(
+                        scr.axis_x8.data(), scr.axis_y8.data(), scr.axis_z8.data(),
+                        nbatches, gp, load_batch_tr_seed);
+                } else {
+                    build_and_accumulate_batches(
+                        scr.axis_x.data(), scr.axis_y.data(), scr.axis_z.data(),
+                        nbatches, gp, load_batch_tr_seed);
+                }
+            });
     }
 }
 
@@ -983,29 +855,12 @@ void contract_rys_cart_from_pairs_full_direct_ph_cyl(
     const std::size_t rep_sz = static_cast<std::size_t>(bplan.nRepAB) * kplan.nRepCD;
     if (scr.rep.size() < rep_sz) scr.rep.resize(rep_sz);
     std::memset(scr.rep.data(), 0, rep_sz * sizeof(double));
-    if (coplanar_y) {
-        if (cd_zero_x) {
-            accumulate_direct_compact_hybrid<true, true, true>(
-                la, lb, lc, ld, frame.AB, frame.CD,
-                scr.bra.data(), n_bra_pairs, scr.ket.data(), n_ket_pairs,
-                view, full_scale, erf_scale, omega, scr.rep.data());
-        } else {
-            accumulate_direct_compact_hybrid<true, true, false>(
-                la, lb, lc, ld, frame.AB, frame.CD,
-                scr.bra.data(), n_bra_pairs, scr.ket.data(), n_ket_pairs,
-                view, full_scale, erf_scale, omega, scr.rep.data());
-        }
-    } else if (cd_zero_x) {
-        accumulate_direct_compact_hybrid<true, false, true>(
+    dispatch_bool_pair(coplanar_y, cd_zero_x, [&](auto cop_tag, auto cd0_tag) {
+        accumulate_direct_compact_hybrid<true, decltype(cop_tag)::value, decltype(cd0_tag)::value>(
             la, lb, lc, ld, frame.AB, frame.CD,
             scr.bra.data(), n_bra_pairs, scr.ket.data(), n_ket_pairs,
             view, full_scale, erf_scale, omega, scr.rep.data());
-    } else {
-        accumulate_direct_compact_hybrid<true, false, false>(
-            la, lb, lc, ld, frame.AB, frame.CD,
-            scr.bra.data(), n_bra_pairs, scr.ket.data(), n_ket_pairs,
-            view, full_scale, erf_scale, omega, scr.rep.data());
-    }
+    });
 
     if (modes_all_pure_so3(la, lb, lc, ld, modes)) {
         finalize_cyl_via_so3_wigner(

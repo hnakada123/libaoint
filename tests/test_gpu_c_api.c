@@ -4360,6 +4360,98 @@ static void test_complete_coverage_c99(
     free(D1);
 }
 
+static void test_descriptor_v2_contractions_c99(
+    libaoint_gpu_workspace_t* gws,
+    const libaoint_basis_t* obs_basis,
+    const libaoint_basis_t* aux_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t naux = libaoint_basis_nbf(aux_basis);
+    const size_t mat = nbf * nbf;
+    const size_t nc = 3u * (size_t)libaoint_basis_natoms(obs_basis);
+    double* D = (double*)calloc(2u * mat, sizeof(double));
+    double* J1 = (double*)calloc(2u * mat, sizeof(double));
+    double* K1 = (double*)calloc(2u * mat, sizeof(double));
+    double* J2 = (double*)calloc(2u * mat, sizeof(double));
+    double* K2 = (double*)calloc(2u * mat, sizeof(double));
+    double* g1 = (double*)calloc(nc, sizeof(double));
+    double* g2 = (double*)calloc(nc, sizeof(double));
+    double* v1 = (double*)calloc(naux, sizeof(double));
+    double* v2 = (double*)calloc(naux, sizeof(double));
+    double* minv = (double*)calloc(naux * naux, sizeof(double));
+    double* cmo = (double*)calloc(nbf * 2u, sizeof(double));
+    libaoint_evaluator_t* ev4_0 = libaoint_evaluator_create(
+        obs_basis, obs_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+    libaoint_evaluator_t* ev4_1 = libaoint_evaluator_create(
+        obs_basis, obs_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+    libaoint_evaluator_t* ev3_0 = libaoint_evaluator_create(
+        aux_basis, obs_basis, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XS_XX, 0, 0.0);
+    libaoint_gpu_fock_desc_t fdesc;
+    libaoint_gpu_deriv_desc_t ddesc;
+    size_t i;
+
+    for (i = 0; i < 2u * mat; ++i) D[i] = 0.08 * (double)((i % 7u) + 1u);
+    for (i = 0; i < naux; ++i) minv[i * naux + i] = 1.0;
+    for (i = 0; i < nbf * 2u; ++i) cmo[i] = 0.12;
+
+    memset(&fdesc, 0, sizeof(fdesc));
+    fdesc.memory_space = LIBAOINT_GPU_MEM_HOST;
+    fdesc.ndens = 2u;
+    fdesc.cutoff = 0.0;
+    expect(libaoint_gpu_contract_fock_ex(ev4_0, D, J1, K1, gws, &fdesc) == LIBAOINT_OK &&
+           libaoint_gpu_contract_fock_batch(ev4_0, 2u, D, J2, K2, gws, 0.0, NULL) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_fock_ex batch");
+    arrays_close(J1, J2, 2u * mat, 1e-13, 1e-13, "libaoint_gpu_contract_fock_ex J");
+    arrays_close(K1, K2, 2u * mat, 1e-13, 1e-13, "libaoint_gpu_contract_fock_ex K");
+
+    memset(&ddesc, 0, sizeof(ddesc));
+    ddesc.memory_space = LIBAOINT_GPU_MEM_HOST;
+    ddesc.j_scale = 1.0;
+    ddesc.k_scale = 0.5;
+    ddesc.cutoff = 0.0;
+    expect(libaoint_gpu_contract_2body_deriv_ex(ev4_1, D, g1, gws, &ddesc) == LIBAOINT_OK &&
+           libaoint_gpu_contract_2body_deriv1(ev4_1, D, g2, gws, 1.0, 0.5, 0.0, NULL) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_2body_deriv_ex");
+    arrays_close(g1, g2, nc, 1e-13, 1e-13, "libaoint_gpu_contract_2body_deriv_ex d1");
+
+    expect(libaoint_gpu_contract_2body_deriv_uhf_ex(ev4_1, D, D + mat, g1, gws, NULL) == LIBAOINT_OK &&
+           libaoint_gpu_contract_2body_deriv1_uhf(
+               ev4_1, D, D + mat, g2, gws, 1.0, 1.0, -1.0, NULL, NULL) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_2body_deriv_uhf_ex");
+    arrays_close(g1, g2, nc, 1e-13, 1e-13, "libaoint_gpu_contract_2body_deriv_uhf_ex d1");
+
+    expect(libaoint_gpu_contract_3c_to_aux_ex(ev3_0, D, v1, gws, NULL) == LIBAOINT_OK &&
+           libaoint_gpu_contract_3c_to_aux(ev3_0, D, v2, gws, -1.0, NULL) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_3c_to_aux_ex");
+    arrays_close(v1, v2, naux, 1e-13, 1e-13, "libaoint_gpu_contract_3c_to_aux_ex");
+
+    expect(libaoint_gpu_contract_3c_from_aux_ex(ev3_0, v1, J1, gws, NULL) == LIBAOINT_OK &&
+           libaoint_gpu_contract_3c_from_aux(ev3_0, v1, J2, gws, -1.0) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_3c_from_aux_ex");
+    arrays_close(J1, J2, mat, 1e-13, 1e-13, "libaoint_gpu_contract_3c_from_aux_ex");
+
+    expect(libaoint_gpu_contract_3c_ri_exchange_ex(ev3_0, minv, cmo, NULL, 2u, K1, gws, NULL) ==
+               LIBAOINT_OK &&
+           libaoint_gpu_contract_3c_ri_exchange(ev3_0, minv, cmo, 2u, K2, gws, -1.0) == LIBAOINT_OK,
+           "C99 libaoint_gpu_contract_3c_ri_exchange_ex");
+    arrays_close(K1, K2, mat, 1e-13, 1e-13, "libaoint_gpu_contract_3c_ri_exchange_ex");
+
+    libaoint_evaluator_destroy(ev3_0);
+    libaoint_evaluator_destroy(ev4_1);
+    libaoint_evaluator_destroy(ev4_0);
+    free(cmo);
+    free(minv);
+    free(v2);
+    free(v1);
+    free(g2);
+    free(g1);
+    free(K2);
+    free(J2);
+    free(K1);
+    free(J1);
+    free(D);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -4435,6 +4527,7 @@ int main(void)
         test_phase17_rik_response_and_deriv1(gws, cws, obs_basis, aux_basis);
         test_phase18_4c_block_and_mo_transform(gws, cws, obs_basis, aux_basis);
         test_complete_coverage_c99(gws, cws, obs_basis, aux_basis);
+        test_descriptor_v2_contractions_c99(gws, obs_basis, aux_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

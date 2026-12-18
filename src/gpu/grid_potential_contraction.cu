@@ -12,6 +12,8 @@
 
 #include "libaoint/config.h"
 
+#include "ao_transform.cuh"
+#include "driver_common.hpp"
 #include "grid_potential_contraction_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -35,23 +37,6 @@ namespace {
 inline constexpr int kGridContractThreads = 128;
 inline constexpr std::size_t kGridChunkPoints = 65536u;
 inline constexpr std::size_t kMaxPhiPoolWaveDoubles = 2u * 1024u * 1024u;  // 16 MB
-
-std::size_t checked_mul_grid_contract(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-bool host_buffers_overlap_grid(
-    const double* a, std::size_t na,
-    const double* b, std::size_t nb) noexcept
-{
-    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
-    std::less<const double*> lt{};
-    return lt(b, a + na) && lt(a, b + nb);
-}
 
 void validate_basis_and_engine_for_grid_contract(
     const GridPotentialEngine& eng,
@@ -121,20 +106,6 @@ void validate_grids_and_weights_host(
                 throw std::invalid_argument(
                     std::string(caller) + ": grid weights must be finite");
             }
-        }
-    }
-}
-
-void validate_density_host(const double* D, std::size_t mat_elems, const char* caller)
-{
-    if (mat_elems == 0) return;
-    if (D == nullptr) {
-        throw std::invalid_argument(std::string(caller) + ": null density matrix D");
-    }
-    for (std::size_t idx = 0; idx < mat_elems; ++idx) {
-        if (!std::isfinite(D[idx])) {
-            throw std::invalid_argument(
-                std::string(caller) + ": density matrix entries must be finite");
         }
     }
 }
@@ -221,75 +192,14 @@ __device__ void block_transform_and_accum_symmetric_1e_pair_device(
     double* __restrict__ s_buf1,
     double* __restrict__ d_V_out)
 {
-    const int la = sa.l;
-    const int lb = sb.l;
-    const auto ma = static_cast<GpuAxisMode>(sa.axis_mode);
-    const auto mb = static_cast<GpuAxisMode>(sb.axis_mode);
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
+    const double* cur = block_transform_2axis_scaled_device(
+        sa.l, sb.l,
+        static_cast<GpuAxisMode>(sa.axis_mode),
+        static_cast<GpuAxisMode>(sb.axis_mode),
+        prescale, ftab, s_buf0, s_buf1);
+
     const int dim_a = sa.dim_out;
     const int dim_b = sb.dim_out;
-
-    const bool xform_b =
-        !(lb == 0 || mb == GpuAxisMode::xl_cartesian ||
-          (lb == 1 && mb == GpuAxisMode::uniform_cartesian));
-    const bool xform_a =
-        !(la == 0 || ma == GpuAxisMode::xl_cartesian ||
-          (la == 1 && ma == GpuAxisMode::uniform_cartesian));
-
-    double* cur = s_buf0;
-    double* nxt = s_buf1;
-    int cur_b = nb;
-    bool scaled = false;
-
-    auto run_axis = [&](int l, GpuAxisMode mode, int outer, int inner, double sc,
-                        const double* src, double* dst) {
-        const int dim_in = gpu_ncart(l);
-        const int dim_out = gpu_axis_output_dim(l, mode);
-        const int tot = outer * dim_out * inner;
-        if (mode == GpuAxisMode::uniform_cartesian) {
-            const double* corr = ftab.corr[l].data();
-            for (int idx = static_cast<int>(threadIdx.x); idx < tot; idx += kGridContractThreads) {
-                const int c = (idx / inner) % dim_in;
-                dst[idx] = (sc * corr[c]) * src[idx];
-            }
-            return;
-        }
-        const auto& csr =
-            (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
-        for (int idx = static_cast<int>(threadIdx.x); idx < tot; idx += kGridContractThreads) {
-            const int in = idx % inner;
-            const int tmp = idx / inner;
-            const int r = tmp % dim_out;
-            const int o = tmp / dim_out;
-            const double* s_blk = src + o * dim_in * inner + in;
-            double sum = 0.0;
-            for (int p = csr.row_ptr[r]; p < csr.row_ptr[r + 1]; ++p) {
-                sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner], sum);
-            }
-            dst[idx] = sc * sum;
-        }
-    };
-
-    if (xform_b) {
-        run_axis(lb, mb, na, 1, prescale, cur, nxt);
-        __syncthreads();
-        cur_b = dim_b;
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (xform_a) {
-        run_axis(la, ma, 1, cur_b, scaled ? 1.0 : prescale, cur, nxt);
-        __syncthreads();
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-
-    const double final_scale = scaled ? 1.0 : prescale;
     const auto row0 = static_cast<std::size_t>(sa.bf_offset);
     const auto col0 = static_cast<std::size_t>(sb.bf_offset);
     const int out_tot = dim_a * dim_b;
@@ -299,7 +209,7 @@ __device__ void block_transform_and_accum_symmetric_1e_pair_device(
         const int b = idx % dim_b;
         const std::size_t mu = row0 + static_cast<std::size_t>(a);
         const std::size_t nu = col0 + static_cast<std::size_t>(b);
-        const double val = final_scale * cur[idx];
+        const double val = cur[idx];
         d_V_out[mu * nbf + nu] += val;
         if (sh_i != sh_j) {
             d_V_out[nu * nbf + mu] += val;
@@ -456,8 +366,6 @@ __device__ const double* block_load_and_transform_pair_weight_device(
     double* __restrict__ s_w0,
     double* __restrict__ s_w1)
 {
-    const int la = sa.l;
-    const int lb = sb.l;
     const int dim_a = sa.dim_out;
     const int dim_b = sb.dim_out;
     const int out_tot = dim_a * dim_b;
@@ -474,19 +382,12 @@ __device__ const double* block_load_and_transform_pair_weight_device(
     }
     __syncthreads();
 
-    if (threadIdx.x == 0) {
-        const double* res = transform_1e_weight_transpose_serial_device(
-            la, lb,
-            static_cast<GpuAxisMode>(sa.axis_mode),
-            static_cast<GpuAxisMode>(sb.axis_mode),
-            prescale, ftab, s_w0, s_w1);
-        if (res != s_w0) {
-            const int cart_sz = gpu_ncart(la) * gpu_ncart(lb);
-            for (int k = 0; k < cart_sz; ++k) s_w0[k] = res[k];
-        }
-    }
-    __syncthreads();
-    return s_w0;
+    const int l_arr[2] = {sa.l, sb.l};
+    const GpuAxisMode m_arr[2] = {
+        static_cast<GpuAxisMode>(sa.axis_mode),
+        static_cast<GpuAxisMode>(sb.axis_mode),
+    };
+    return block_transform_naxis_transpose_device<2>(l_arr, m_arr, prescale, ftab, s_w0, s_w1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1055,11 +956,11 @@ void execute_phi0_to_grids_gpu(
     const auto& basis_shells = ctx.shells();
 
     const std::size_t max_chunk = std::min(kGridChunkPoints, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk);
+    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
     if (weights_opt != nullptr) {
-        ws_impl.d_grid_weights.ensure(max_chunk);
+        ws_impl.d_grid_weights.ensure(max_chunk, stream);
     }
-    ws_impl.d_grid_out.ensure(n_comp * max_chunk);
+    ws_impl.d_grid_out.ensure(n_comp * max_chunk, stream);
 
     // Stream waves of pre-projected non-zero primitive pairs (`<= 16 MB` per wave)
     std::vector<GpuGridPrimPhiMeta> wave_metas;
@@ -1224,18 +1125,18 @@ void contract_grid_potential_to_grids(
 
     const int d_ord = eng.deriv_order();
     const std::size_t n_comp = (d_ord == 0) ? 1u : ((d_ord == 1) ? 3u : 6u);
-    const std::size_t out_elems = detail::checked_mul_grid_contract(n_comp, ngrids, kCaller);
-    const std::size_t grids_doubles = detail::checked_mul_grid_contract(3u, ngrids, kCaller);
+    const std::size_t out_elems = detail::checked_mul_size(n_comp, ngrids, kCaller);
+    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_grid_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
 
-    detail::validate_density_host(D, mat_elems, kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
     if (out_elems > 0) {
         if (out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null out buffer");
         }
-        if (detail::host_buffers_overlap_grid(D, mat_elems, out, out_elems) ||
-            detail::host_buffers_overlap_grid(
+        if (detail::buffers_overlap(D, mat_elems, out, out_elems) ||
+            detail::buffers_overlap(
                 grids != nullptr ? grids[0].data() : nullptr, grids_doubles,
                 out, out_elems)) {
             throw std::invalid_argument(
@@ -1266,15 +1167,15 @@ void contract_grid_potential_from_grids(
     detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 0, kCaller);
     detail::validate_grids_and_weights_host(grids, weights, true, ngrids, kCaller);
 
-    const std::size_t grids_doubles = detail::checked_mul_grid_contract(3u, ngrids, kCaller);
+    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_grid_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
     if (mat_elems > 0) {
         if (V_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null V_out buffer");
         }
-        if (detail::host_buffers_overlap_grid(weights, ngrids, V_out, mat_elems) ||
-            detail::host_buffers_overlap_grid(
+        if (detail::buffers_overlap(weights, ngrids, V_out, mat_elems) ||
+            detail::buffers_overlap(
                 grids != nullptr ? grids[0].data() : nullptr, grids_doubles,
                 V_out, mat_elems)) {
             throw std::invalid_argument(
@@ -1306,8 +1207,8 @@ void contract_grid_potential_from_grids(
     ws_impl.d_df_out.zero(mat_elems, stream);
 
     const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk);
-    ws_impl.d_grid_weights.ensure(max_chunk);
+    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
+    ws_impl.d_grid_weights.ensure(max_chunk, stream);
 
     const int max_l0 = 2 * std::max(0, ob_cache.max_l);
     const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
@@ -1390,38 +1291,38 @@ void contract_grid_potential_deriv1(
 
     const int natoms = std::max(0, ctx.natoms());
     const std::size_t ncoords_atoms =
-        detail::checked_mul_grid_contract(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     const std::size_t ncoords_grids =
-        detail::checked_mul_grid_contract(3u, ngrids, kCaller);
+        detail::checked_mul_size(3u, ngrids, kCaller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_grid_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
 
-    detail::validate_density_host(D, mat_elems, kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
 
     const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
     const bool want_atoms = (grad_atoms_out != nullptr) && (ncoords_atoms > 0);
     const bool want_grids = (grad_grids_out != nullptr) && (ncoords_grids > 0);
 
     if (grad_atoms_out != nullptr && ncoords_atoms > 0) {
-        if (detail::host_buffers_overlap_grid(D, mat_elems, grad_atoms_out, ncoords_atoms) ||
-            detail::host_buffers_overlap_grid(weights, ngrids, grad_atoms_out, ncoords_atoms) ||
-            detail::host_buffers_overlap_grid(
+        if (detail::buffers_overlap(D, mat_elems, grad_atoms_out, ncoords_atoms) ||
+            detail::buffers_overlap(weights, ngrids, grad_atoms_out, ncoords_atoms) ||
+            detail::buffers_overlap(
                 grids_raw, ncoords_grids, grad_atoms_out, ncoords_atoms)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and grad_atoms_out buffers must not overlap");
         }
     }
     if (grad_grids_out != nullptr && ncoords_grids > 0) {
-        if (detail::host_buffers_overlap_grid(D, mat_elems, grad_grids_out, ncoords_grids) ||
-            detail::host_buffers_overlap_grid(weights, ngrids, grad_grids_out, ncoords_grids) ||
-            detail::host_buffers_overlap_grid(
+        if (detail::buffers_overlap(D, mat_elems, grad_grids_out, ncoords_grids) ||
+            detail::buffers_overlap(weights, ngrids, grad_grids_out, ncoords_grids) ||
+            detail::buffers_overlap(
                 grids_raw, ncoords_grids, grad_grids_out, ncoords_grids)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and grad_grids_out buffers must not overlap");
         }
     }
     if (want_atoms && want_grids &&
-        detail::host_buffers_overlap_grid(
+        detail::buffers_overlap(
             grad_atoms_out, ncoords_atoms, grad_grids_out, ncoords_grids)) {
         throw std::invalid_argument(
             std::string(kCaller) + ": grad_atoms_out and grad_grids_out must not overlap");
@@ -1552,20 +1453,20 @@ void contract_grid_potential_deriv2(
 
     const int natoms = std::max(0, ctx.natoms());
     const std::size_t ncoords_atoms =
-        detail::checked_mul_grid_contract(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     const std::size_t nhess_atoms =
-        detail::checked_mul_grid_contract(ncoords_atoms, ncoords_atoms, kCaller);
+        detail::checked_mul_size(ncoords_atoms, ncoords_atoms, kCaller);
     const std::size_t ncoords_grids =
-        detail::checked_mul_grid_contract(3u, ngrids, kCaller);
+        detail::checked_mul_size(3u, ngrids, kCaller);
     const std::size_t ndiag_grids =
-        detail::checked_mul_grid_contract(6u, ngrids, kCaller);
+        detail::checked_mul_size(6u, ngrids, kCaller);
     const std::size_t ncross = (hess_atom_grid_out != nullptr)
-        ? detail::checked_mul_grid_contract(ncoords_atoms, ncoords_grids, kCaller)
+        ? detail::checked_mul_size(ncoords_atoms, ncoords_grids, kCaller)
         : 0u;
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_grid_contract(nbf, nbf, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
 
-    detail::validate_density_host(D, mat_elems, kCaller);
+    detail::validate_host_finite(D, mat_elems, "D", kCaller);
 
     const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
     const bool want_atoms = (hess_atoms_out != nullptr) && (nhess_atoms > 0);
@@ -1574,9 +1475,9 @@ void contract_grid_potential_deriv2(
 
     auto check_input_overlap = [&](const double* out_ptr, std::size_t out_len) {
         if (out_ptr == nullptr || out_len == 0) return;
-        if (detail::host_buffers_overlap_grid(D, mat_elems, out_ptr, out_len) ||
-            detail::host_buffers_overlap_grid(weights, ngrids, out_ptr, out_len) ||
-            detail::host_buffers_overlap_grid(grids_raw, ncoords_grids, out_ptr, out_len)) {
+        if (detail::buffers_overlap(D, mat_elems, out_ptr, out_len) ||
+            detail::buffers_overlap(weights, ngrids, out_ptr, out_len) ||
+            detail::buffers_overlap(grids_raw, ncoords_grids, out_ptr, out_len)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and output buffers must not overlap");
         }
@@ -1586,13 +1487,13 @@ void contract_grid_potential_deriv2(
     check_input_overlap(hess_atom_grid_out, ncross);
 
     if ((want_atoms && want_grids_diag &&
-         detail::host_buffers_overlap_grid(
+         detail::buffers_overlap(
              hess_atoms_out, nhess_atoms, hess_grids_diag_out, ndiag_grids)) ||
         (want_atoms && want_cross &&
-         detail::host_buffers_overlap_grid(
+         detail::buffers_overlap(
              hess_atoms_out, nhess_atoms, hess_atom_grid_out, ncross)) ||
         (want_grids_diag && want_cross &&
-         detail::host_buffers_overlap_grid(
+         detail::buffers_overlap(
              hess_grids_diag_out, ndiag_grids, hess_atom_grid_out, ncross))) {
         throw std::invalid_argument(
             std::string(kCaller) + ": output Hessian buffers must not overlap");
@@ -1641,7 +1542,7 @@ void contract_grid_potential_deriv2(
         ws_impl.d_grid_weights.ensure(max_chunk);
         if (want_cross) {
             ws_impl.d_df_out.ensure(
-                detail::checked_mul_grid_contract(ncoords_atoms, 3u * max_chunk, kCaller));
+                detail::checked_mul_size(ncoords_atoms, 3u * max_chunk, kCaller), stream);
         }
         std::vector<double> host_cross_chunk;
         if (want_cross && ngrids > detail::kGridChunkPoints) {

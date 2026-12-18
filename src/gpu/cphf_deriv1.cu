@@ -14,7 +14,9 @@
 #include "libaoint/config.h"
 #include "libaoint/schwarz.h"
 
+#include "ao_transform.cuh"
 #include "cphf_deriv1_kernels.cuh"
+#include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -34,55 +36,6 @@ namespace libaoint::gpu {
 namespace detail {
 
 namespace {
-
-std::size_t checked_mul_cphf(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-bool is_exact_symmetric_host_matrix_cphf(const double* D, std::size_t nbf) noexcept
-{
-    for (std::size_t p = 0; p < nbf; ++p) {
-        const double* row_p = D + p * nbf;
-        for (std::size_t q = p + 1; q < nbf; ++q) {
-            if (row_p[q] != D[q * nbf + p]) return false;
-        }
-    }
-    return true;
-}
-
-bool host_buffers_overlap_cphf(
-    const double* a, std::size_t na,
-    const double* b, std::size_t nb) noexcept
-{
-    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
-    std::less<const double*> lt{};
-    return lt(b, a + na) && lt(a, b + nb);
-}
-
-void validate_shell_block_norms_cphf(const ShellBlockNorms& dn, const char* caller)
-{
-    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-    }
-    auto check_vec = [&](const std::vector<double>& vec) {
-        for (const double v : vec) {
-            if (!ok(v)) {
-                throw std::invalid_argument(
-                    std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-            }
-        }
-    };
-    check_vec(dn.pair_max);
-    check_vec(dn.pair_l1);
-    check_vec(dn.row_max);
-    check_vec(dn.row_l1_max);
-}
 
 std::size_t cphf_one_body_base_ncomp(Operator oper)
 {
@@ -1363,27 +1316,9 @@ __global__ __launch_bounds__(kCphfFockTier2Threads) void fock_deriv1_tier2_kerne
             for (int s = 0; s < n_kept; ++s) {
                 if (!need_ao_kept[s][ax]) continue;
 
-                int dims[4] = {na, nb, nc, nd};
-                double* cur = block_cart + (3 * s + ax) * ncart_4;
-                double* nxt = xform_tmp;
-                for (int k_ax = 3; k_ax >= 0; --k_ax) {
-                    const int l_ax = l_arr[k_ax];
-                    const GpuAxisMode mode = m_arr[k_ax];
-                    if (l_ax == 0 || mode == GpuAxisMode::xl_cartesian ||
-                        (l_ax == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-                        continue;
-                    }
-                    int outer = 1, inner = 1;
-                    for (int q = 0; q < k_ax; ++q) outer *= dims[q];
-                    for (int q = k_ax + 1; q < 4; ++q) inner *= dims[q];
-                    transform_4c_axis_block_128_device(
-                        l_ax, mode, outer, inner, *tables.fused_xform, cur, nxt);
-                    __syncthreads();
-                    dims[k_ax] = gpu_axis_output_dim(l_ax, mode);
-                    double* tmp = cur;
-                    cur = nxt;
-                    nxt = tmp;
-                }
+                const double* cur = block_transform_naxis_scaled_device<4>(
+                    l_arr, m_arr, 1.0, *tables.fused_xform,
+                    block_cart + (3 * s + ax) * ncart_4, xform_tmp);
 
                 if (scatter_kept[s][ax]) {
                     const std::size_t rel_x =
@@ -1426,40 +1361,6 @@ __global__ __launch_bounds__(kCphfFockTier2Threads) void fock_deriv1_tier2_kerne
                 }
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 4c 2-body Kernel 7: Batched folded Fock symmetrization across `nplanes`
-// Static shared memory: 0 bytes.
-// ---------------------------------------------------------------------------
-__global__ void symmetrize_fock_deriv1_batch_kernel(
-    std::size_t nplanes,
-    std::size_t nbf,
-    double* __restrict__ M_batch)
-{
-    const std::size_t plane = static_cast<std::size_t>(blockIdx.y);
-    if (plane >= nplanes) return;
-
-    const std::size_t total_tri = nbf * (nbf + 1u) / 2u;
-    const std::size_t idx =
-        static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) +
-        static_cast<std::size_t>(threadIdx.x);
-    if (idx >= total_tri) return;
-
-    const double disc = std::sqrt(8.0 * static_cast<double>(idx) + 1.0);
-    std::size_t r = static_cast<std::size_t>((disc - 1.0) * 0.5);
-    while ((r + 1u) * (r + 2u) / 2u <= idx) ++r;
-    while (r * (r + 1u) / 2u > idx) --r;
-    const std::size_t c = idx - r * (r + 1u) / 2u;
-
-    double* M = M_batch + plane * (nbf * nbf);
-    if (c == r) {
-        M[r * nbf + r] *= 2.0;
-    } else {
-        const double s = M[c * nbf + r] + M[r * nbf + c];
-        M[c * nbf + r] = s;
-        M[r * nbf + c] = s;
     }
 }
 
@@ -1515,7 +1416,7 @@ void compute_1body_deriv1_matrices_coord_range(
 
     const int natoms = basis.natoms();
     const std::size_t ncoords_tot =
-        detail::checked_mul_cphf(3u, static_cast<std::size_t>(std::max(0, natoms)), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(std::max(0, natoms)), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1554,10 +1455,10 @@ void compute_1body_deriv1_matrices_coord_range(
 
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t nbf = basis.nbf();
-    const std::size_t mat_elems = detail::checked_mul_cphf(nbf, nbf, kCaller);
-    const std::size_t per_coord_elems = detail::checked_mul_cphf(ncomp, mat_elems, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
+    const std::size_t per_coord_elems = detail::checked_mul_size(ncomp, mat_elems, kCaller);
     const std::size_t total_out_elems =
-        detail::checked_mul_cphf(ncoords_sub, per_coord_elems, kCaller);
+        detail::checked_mul_size(ncoords_sub, per_coord_elems, kCaller);
 
     if (total_out_elems > 0) {
         if (deriv_matrices_out == nullptr) {
@@ -1781,7 +1682,7 @@ void contract_fock_deriv1_batch_coord_range_common(
 
     const int natoms = basis.natoms();
     const std::size_t ncoords_tot =
-        detail::checked_mul_cphf(3u, static_cast<std::size_t>(std::max(0, natoms)), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(std::max(0, natoms)), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1789,10 +1690,10 @@ void contract_fock_deriv1_batch_coord_range_common(
 
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t nbf = basis.nbf();
-    const std::size_t mat_elems = detail::checked_mul_cphf(nbf, nbf, kCaller);
-    const std::size_t per_dens_out_elems = detail::checked_mul_cphf(ncoords_sub, mat_elems, kCaller);
-    const std::size_t total_out_elems = detail::checked_mul_cphf(ndens, per_dens_out_elems, kCaller);
-    const std::size_t total_d_elems = detail::checked_mul_cphf(ndens, mat_elems, kCaller);
+    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
+    const std::size_t per_dens_out_elems = detail::checked_mul_size(ncoords_sub, mat_elems, kCaller);
+    const std::size_t total_out_elems = detail::checked_mul_size(ndens, per_dens_out_elems, kCaller);
+    const std::size_t total_d_elems = detail::checked_mul_size(ndens, mat_elems, kCaller);
     const bool want_J = (J_deriv_batch_out != nullptr);
     const bool want_K = (K_deriv_batch_out != nullptr);
 
@@ -1804,12 +1705,12 @@ void contract_fock_deriv1_batch_coord_range_common(
         if (D_batch == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null density matrix D");
         }
-        if ((want_J && detail::host_buffers_overlap_cphf(
+        if ((want_J && detail::buffers_overlap(
                            D_batch, total_d_elems, J_deriv_batch_out, total_out_elems)) ||
-            (want_K && detail::host_buffers_overlap_cphf(
+            (want_K && detail::buffers_overlap(
                            D_batch, total_d_elems, K_deriv_batch_out, total_out_elems)) ||
             (want_J && want_K &&
-             detail::host_buffers_overlap_cphf(
+             detail::buffers_overlap(
                  J_deriv_batch_out, total_out_elems, K_deriv_batch_out, total_out_elems))) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": D, J_deriv_out, and K_deriv_out buffers must not overlap");
@@ -1821,18 +1722,7 @@ void contract_fock_deriv1_batch_coord_range_common(
     ShellBlockNorms local_dn;
     const ShellBlockNorms* dn_ptr = dnorms_envelope;
     if (dn_ptr != nullptr) {
-        const int nsh = basis.nshells();
-        const auto n = static_cast<std::size_t>(nsh);
-        if (dn_ptr->nshells != nsh ||
-            dn_ptr->nbf != nbf ||
-            dn_ptr->pair_max.size() != n * n ||
-            dn_ptr->pair_l1.size() != n * n ||
-            dn_ptr->row_max.size() != n ||
-            dn_ptr->row_l1_max.size() != n) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": ShellBlockNorms dimension mismatch");
-        }
-        detail::validate_shell_block_norms_cphf(*dn_ptr, kCaller);
+        detail::validate_shell_block_norms(*dn_ptr, basis, kCaller);
     }
 
     if (total_out_elems > 0) {
@@ -1873,7 +1763,7 @@ void contract_fock_deriv1_batch_coord_range_common(
     std::vector<std::uint8_t> h_sym_flags(ndens, 0u);
     for (std::size_t dm = 0; dm < ndens; ++dm) {
         h_sym_flags[dm] =
-            detail::is_exact_symmetric_host_matrix_cphf(D_batch + dm * mat_elems, nbf) ? 1u : 0u;
+            detail::is_exact_symmetric_host_matrix(D_batch + dm * mat_elems, nbf) ? 1u : 0u;
     }
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
@@ -1929,23 +1819,6 @@ void contract_fock_deriv1_batch_coord_range_common(
     constexpr std::size_t kMaxDeviceOutDoubles = 32u * 1024u * 1024u;
     const std::size_t dens_step =
         std::max<std::size_t>(1u, std::min<std::size_t>(16u, kMaxDeviceOutDoubles / mat_elems));
-
-    const std::size_t total_tri = nbf * (nbf + 1u) / 2u;
-    constexpr unsigned int kSymThreads = 256u;
-    const auto sym_blocks_x =
-        static_cast<unsigned int>((total_tri + kSymThreads - 1u) / kSymThreads);
-
-    auto launch_sym_batch = [&](std::size_t nplanes, double* d_M_batch) {
-        constexpr std::size_t kMaxGridY = 65535u;
-        for (std::size_t p0 = 0; p0 < nplanes; p0 += kMaxGridY) {
-            const std::size_t p_cnt = std::min(kMaxGridY, nplanes - p0);
-            const dim3 sym_grid(sym_blocks_x, static_cast<unsigned int>(p_cnt), 1u);
-            detail::symmetrize_fock_deriv1_batch_kernel<<<
-                sym_grid, kSymThreads, 0, stream>>>(
-                p_cnt, nbf, d_M_batch + p0 * mat_elems);
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
-        }
-    };
 
     for (std::size_t d0 = 0; d0 < ndens; d0 += dens_step) {
         const std::size_t cur_nd = std::min(dens_step, ndens - d0);
@@ -2100,7 +1973,8 @@ void contract_fock_deriv1_batch_coord_range_common(
             }
 
             if (want_J) {
-                launch_sym_batch(cur_nd * sub_nc, ws_impl.d_J.data());
+                detail::launch_symmetrize_folded_fock_batch(
+                    cur_nd * sub_nc, nbf, ws_impl.d_J.data(), nullptr, stream);
                 for (std::size_t dm = 0; dm < cur_nd; ++dm) {
                     LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
                         J_deriv_batch_out +
@@ -2114,7 +1988,8 @@ void contract_fock_deriv1_batch_coord_range_common(
             if (want_K) {
                 for (std::size_t dm = 0; dm < cur_nd; ++dm) {
                     if (h_sym_flags[d0 + dm] != 0u) {
-                        launch_sym_batch(sub_nc, ws_impl.d_K.data() + dm * per_d_win_elems);
+                        detail::launch_symmetrize_folded_fock_batch(
+                            sub_nc, nbf, ws_impl.d_K.data() + dm * per_d_win_elems, nullptr, stream);
                     }
                     LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
                         K_deriv_batch_out +

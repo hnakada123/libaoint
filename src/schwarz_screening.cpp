@@ -196,19 +196,21 @@ void apply_deriv1_bound_screening_2body(
     plan.active_axes = new_active;
 }
 
-void apply_deriv2_bound_screening(
+void apply_deriv2_bound_screening_2body(
     const SchwarzBounds& bounds,
+    BraKet braket,
     int i, int j, int k, int l,
     double threshold,
     double density_factor,
     QuartetAtomHessianPlan& plan) noexcept
 {
-    if (!bounds.has_deriv2() || plan.group_count <= 1 || plan.group_count > 4 ||
+    if (plan.group_count <= 1 || plan.group_count > 4 ||
         !plan.any_active || !(threshold > 0.0)) {
         return;
     }
-    const int nsh = bounds.nshells();
-    if (i < 0 || i >= nsh || j < 0 || j >= nsh || k < 0 || k >= nsh || l < 0 || l >= nsh) {
+    SchwarzImpl::SideView bra, ket;
+    if (!resolve_2body_sides(bounds, braket, i, j, k, l, bra, ket) ||
+        !bra.has_d2 || !ket.has_d2) {
         return;
     }
     if (!(density_factor > 0.0)) {
@@ -217,9 +219,12 @@ void apply_deriv2_bound_screening(
         return;
     }
 
-    const auto& b_impl = detail::impl_of(bounds);
-    const auto bra = b_impl.pair_side_unchecked(i, j);
-    const auto ket = b_impl.pair_side_unchecked(k, l);
+    const std::array<int, 4> slot_coord_base{{
+        0,
+        (bra.nslots == 2) ? 3 : -1,
+        bra.ncoords(),
+        (ket.nslots == 2) ? (bra.ncoords() + 3) : -1,
+    }};
 
     struct CandBlock {
         int p;
@@ -249,10 +254,14 @@ void apply_deriv2_bound_screening(
             double b_sum = 0.0;
             for (int c1 = 0; c1 < 4; ++c1) {
                 if ((cm1 & (1u << c1)) == 0u) continue;
+                const int b1 = slot_coord_base[static_cast<std::size_t>(c1)];
+                if (b1 < 0) continue;
                 for (int c2 = 0; c2 < 4; ++c2) {
                     if ((cm2 & (1u << c2)) == 0u) continue;
+                    const int b2 = slot_coord_base[static_cast<std::size_t>(c2)];
+                    if (b2 < 0) continue;
                     b_sum += SchwarzImpl::bilinear_block_d2(
-                        bra, ket, 3 * c1 + ax1, 3 * c2 + ax2);
+                        bra, ket, b1 + ax1, b2 + ax2);
                 }
             }
             const double wb = b_sum * density_factor;

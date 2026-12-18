@@ -1730,6 +1730,144 @@ int libaoint_gpu_compute_aux_schwarz_norms_device(
     double* d_aux_norms_out,
     libaoint_gpu_workspace_t* ws);
 
+/* -------------------------------------------------------------------------
+ * Unified Descriptor-Based GPU Contraction API (`*_ex`)
+ * Unifies host / zero-copy device pointers, single / batch vectors,
+ * full-domain / canonical bra-pair subranges, and d1 / d2 energy derivatives.
+ * ------------------------------------------------------------------------- */
+
+/* Memory space of input/output tensor pointers (matches libaoint::gpu::MemorySpace). */
+typedef enum libaoint_gpu_memory_space {
+    LIBAOINT_GPU_MEM_HOST = 0,
+    LIBAOINT_GPU_MEM_DEVICE = 1
+} libaoint_gpu_memory_space_t;
+
+/* Optional half-open index subrange `[begin, end)` when `is_subrange != 0`,
+ * or full canonical domain when `is_subrange == 0` (zero-initialized default).
+ */
+typedef struct libaoint_gpu_index_range {
+    size_t begin;
+    size_t end;
+    int is_subrange;
+} libaoint_gpu_index_range_t;
+
+/* Descriptor for `libaoint_gpu_contract_fock_ex`.
+ * Pass `desc == NULL` for defaults (`LIBAOINT_GPU_MEM_HOST`, full range,
+ * `ndens = 1`, `cutoff = -1.0`, `dnorms = NULL`).
+ */
+typedef struct libaoint_gpu_fock_desc {
+    int memory_space;
+    libaoint_gpu_index_range_t bra_pair_range;
+    size_t ndens;
+    double cutoff;
+    const libaoint_shell_block_norms_t* dnorms;
+} libaoint_gpu_fock_desc_t;
+
+/* Descriptor for `libaoint_gpu_contract_2body_deriv_ex` (`deriv_order` 1 or 2)
+ * and `libaoint_gpu_contract_2body_deriv_uhf_ex` (spin-resolved UHF / UKS).
+ * Pass `desc == NULL` for defaults (`LIBAOINT_GPU_MEM_HOST`, full range,
+ * `j_scale = 1.0`, `k_scale = 0.0` for closed-shell or `1.0` for UHF,
+ * `cutoff = -1.0`, `dnorms = NULL`, `dnorms_beta = NULL`).
+ */
+typedef struct libaoint_gpu_deriv_desc {
+    int memory_space;
+    libaoint_gpu_index_range_t bra_pair_range;
+    double j_scale;
+    double k_scale;
+    double cutoff;
+    const libaoint_shell_block_norms_t* dnorms;
+    const libaoint_shell_block_norms_t* dnorms_beta;
+} libaoint_gpu_deriv_desc_t;
+
+/* Descriptor for `libaoint_gpu_contract_3c_to_aux_ex` and
+ * `libaoint_gpu_contract_3c_from_aux_ex`.
+ * Pass `desc == NULL` for defaults (`LIBAOINT_GPU_MEM_HOST`, `nvecs = 1`,
+ * `cutoff = -1.0`, `dnorms = NULL`).
+ */
+typedef struct libaoint_gpu_df_aux_desc {
+    int memory_space;
+    size_t nvecs;
+    double cutoff;
+    const libaoint_shell_block_norms_t* dnorms;
+} libaoint_gpu_df_aux_desc_t;
+
+/* Descriptor for `libaoint_gpu_contract_3c_ri_exchange_ex`.
+ * Pass `desc == NULL` for defaults (`LIBAOINT_GPU_MEM_HOST`, `nvecs = 1`,
+ * `cutoff = -1.0`).
+ */
+typedef struct libaoint_gpu_ri_exchange_desc {
+    int memory_space;
+    size_t nvecs;
+    double cutoff;
+} libaoint_gpu_ri_exchange_desc_t;
+
+/* Unified 4-center Fock contraction (`deriv_order == 0`, `LIBAOINT_BRAKET_XX_XX`,
+ * single or `desc->ndens` batch, full or `desc->bra_pair_range`, host or device).
+ */
+int libaoint_gpu_contract_fock_ex(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_fock_desc_t* desc);
+
+/* Unified 4-center closed-shell / general nuclear derivative contraction
+ * (`deriv_order == 1` -> `3 * natoms` gradient; `deriv_order == 2` ->
+ * `(3 * natoms)^2` Hessian; full or `desc->bra_pair_range`, host or device).
+ */
+int libaoint_gpu_contract_2body_deriv_ex(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_deriv_desc_t* desc);
+
+/* Unified 4-center open-shell UHF / UKS nuclear derivative contraction
+ * (`deriv_order == 1` or `2`, full or `desc->bra_pair_range`, host or device).
+ */
+int libaoint_gpu_contract_2body_deriv_uhf_ex(
+    const libaoint_evaluator_t* ev,
+    const double* D_alpha,
+    const double* D_beta,
+    double* deriv_out,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_deriv_desc_t* desc);
+
+/* Unified 3-center DF auxiliary projection (`[nvecs, nbf, nbf]` -> `[nvecs, naux]`,
+ * host or device).
+ */
+int libaoint_gpu_contract_3c_to_aux_ex(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    double* v_aux_out,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_df_aux_desc_t* desc);
+
+/* Unified 3-center DF Coulomb matrix assembly (`[nvecs, naux]` -> `[nvecs, nbf, nbf]`,
+ * host or device).
+ */
+int libaoint_gpu_contract_3c_from_aux_ex(
+    const libaoint_evaluator_t* ev,
+    const double* c_aux,
+    double* J_out,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_df_aux_desc_t* desc);
+
+/* Unified 3-center RI-K orbital exchange assembly (`C_right_batch == NULL` with
+ * `nvecs == 1` runs symmetric single-set RI-K; non-NULL runs general asymmetric
+ * or batched `[nvecs, nbf, nmo]` response RI-K, host or device).
+ */
+int libaoint_gpu_contract_3c_ri_exchange_ex(
+    const libaoint_evaluator_t* ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    const double* C_right_batch,
+    size_t nmo,
+    double* K_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    const libaoint_gpu_ri_exchange_desc_t* desc);
+
 #ifdef __cplusplus
 }
 #endif

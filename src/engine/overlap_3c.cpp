@@ -6,6 +6,7 @@
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
 #include "simd512.hpp"
+#include "translational_invariance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,8 +27,7 @@ constexpr int kMaxFlat1D = (kTableMaxL + 1) * (kTableMaxL + 1) * (kTableMaxL + 1
 constexpr int kInlineBase1D = 64;  // covers all (la+1)*(lb+1)*(lc+1) <= 64 on stack
 
 struct Overlap3cScratch {
-    std::vector<Vec8d> triplet_soa_vec;
-    std::vector<Vec8d> large_1d_vec;
+    AlignedBuffer64<double> triplet_soa_buf;
     std::vector<double> cart_buf;
     std::vector<double> c_prim_vec;
     std::vector<double> amp_vec;
@@ -68,24 +68,6 @@ inline double prim_amp_bound(double coef, double alpha, int l, int deriv_order) 
         {32.0, 145.0, 760.0, 4500.0, 29500.0, 210000.0, 1600000.0, 13500000.0},
     };
     return ac * a_pow * d_factor * kTightConst[deriv_order][l];
-}
-
-inline void neg_sum_blocks(
-    const double* __restrict__ b0,
-    const double* __restrict__ b1,
-    double* __restrict__ dst,
-    std::size_t n) noexcept
-{
-    std::size_t u = 0;
-    for (; u + 8 <= n; u += 8) {
-        (-(Vec8d::loadu(b0 + u) + Vec8d::loadu(b1 + u))).storeu(dst + u);
-    }
-    for (; u + 4 <= n; u += 4) {
-        (-(Vec4d::loadu(b0 + u) + Vec4d::loadu(b1 + u))).storeu(dst + u);
-    }
-    for (; u < n; ++u) {
-        dst[u] = -(b0[u] + b1[u]);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -142,8 +124,8 @@ struct TripletSoA {
         const std::size_t grown = (old_cap <= kMaxSoaCap / 2u) ? (old_cap * 2u) : kMaxSoaCap;
         const std::size_t new_cap = (std::max(grown, needed) + 7u) & ~std::size_t(7u);
         auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
-        scr.triplet_soa_vec.resize((new_cap / 8u) * kCols);
-        auto* new_base = reinterpret_cast<double*>(scr.triplet_soa_vec.data());
+        scr.triplet_soa_buf.ensure(new_cap * kCols);
+        double* new_base = scr.triplet_soa_buf.data();
         if (n > 0) {
             if (was_inline) {
                 for (std::size_t col = 0; col < kCols; ++col) {
@@ -724,16 +706,10 @@ PHMD_NOINLINE void eval_overlap_3c_batch(
 
     // For d0, `sb[ax]` holds `s_raw` directly (size n_base_1d <= 512).
     // For d1/d2, `s_raw` is computed per axis and sliced into compact `n_base_1d` tables.
-    Val inline_tables[3 * kTablesPerAxis * kInlineBase1D];
-    Val* tables_base = inline_tables;
-    if (n_base_1d > kInlineBase1D) [[unlikely]] {
-        auto& scr = engine_scratch_slot<ScratchSlot::Overlap3c, Overlap3cScratch>();
-        const std::size_t need_bytes =
-            static_cast<std::size_t>(3 * kTablesPerAxis * n_base_1d) * sizeof(Val);
-        const std::size_t need_vec8 = (need_bytes + sizeof(Vec8d) - 1u) / sizeof(Vec8d);
-        if (scr.large_1d_vec.size() < need_vec8) scr.large_1d_vec.resize(need_vec8);
-        tables_base = reinterpret_cast<Val*>(scr.large_1d_vec.data());
-    }
+    ScratchArenaScope arena_scope;
+    SmallScratchBuffer<Val, 3u * kTablesPerAxis * kInlineBase1D> tables_buf(
+        static_cast<std::size_t>(3 * kTablesPerAxis * n_base_1d), arena_scope.arena());
+    Val* const tables_base = tables_buf.data();
 
     auto table_ptr = [&](int tbl, int ax) noexcept -> Val* {
         return tables_base + (tbl * 3 + ax) * n_base_1d;
@@ -1000,12 +976,11 @@ void compute_overlap_3c_validated(
         is_identity_xl_axis(lb, params.axis_modes[1]) &&
         is_identity_xl_axis(lc, params.axis_modes[2]);
 
-    const std::array<int, 4> l_arr{la, lb, lc, 0};
-    const std::array<ShellAxisMode, 4> modes{
+    const std::array<int, 3> l_arr{la, lb, lc};
+    const std::array<ShellAxisMode, 3> modes{
         params.axis_modes[0],
         params.axis_modes[1],
         params.axis_modes[2],
-        ShellAxisMode::xl_cartesian,
     };
 
     if (deriv_order == 0) {
@@ -1032,7 +1007,7 @@ void compute_overlap_3c_validated(
             std::fill_n(out, out_block, 0.0);
             return;
         }
-        apply_global_xl_transform_to_modes(l_arr, modes, params.prescale, cart_ptr, out);
+        apply_global_xl_3axis_batch_to_modes(l_arr, modes, 1, params.prescale, cart_ptr, out);
         return;
     }
 
@@ -1063,7 +1038,7 @@ void compute_overlap_3c_validated(
                 std::fill_n(out, nsets * out_block, 0.0);
                 return;
             }
-            neg_sum_blocks(dX, dY, dZ, 3 * out_block);
+            ti::neg_add_block(dZ, dX, dY, 3 * out_block);
             return;
         }
 
@@ -1086,10 +1061,10 @@ void compute_overlap_3c_validated(
         double* out_X = out + static_cast<std::size_t>(3 * X) * out_block;
         double* out_Y = out + static_cast<std::size_t>(3 * Y) * out_block;
         double* out_Z = out + static_cast<std::size_t>(3 * Z) * out_block;
-        apply_global_xl_transform_batch_to_modes(l_arr, modes, 3, params.prescale, cart_ptr, out_X);
-        apply_global_xl_transform_batch_to_modes(
+        apply_global_xl_3axis_batch_to_modes(l_arr, modes, 3, params.prescale, cart_ptr, out_X);
+        apply_global_xl_3axis_batch_to_modes(
             l_arr, modes, 3, params.prescale, cart_ptr + 3 * cart_block, out_Y);
-        neg_sum_blocks(out_X, out_Y, out_Z, 3 * out_block);
+        ti::neg_add_block(out_Z, out_X, out_Y, 3 * out_block);
         return;
     }
 
@@ -1138,7 +1113,7 @@ void compute_overlap_3c_validated(
             std::fill_n(out, nsets * out_block, 0.0);
             return;
         }
-        apply_global_xl_transform_batch_to_modes(l_arr, modes, 21, params.prescale, cart_ptr, act_out);
+        apply_global_xl_3axis_batch_to_modes(l_arr, modes, 21, params.prescale, cart_ptr, act_out);
 
         const std::size_t bytes = out_block * sizeof(double);
         int kxx = 0, kyy = 6, kxy = 12;
@@ -1157,27 +1132,7 @@ void compute_overlap_3c_validated(
     }
 
     // Reconstruct the 24 Z-center Hessian blocks in the smaller output space.
-    for (int ia = 0; ia < 2; ++ia) {
-        const int ctr = act[ia];
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                neg_sum_blocks(
-                    hess_out_slot(3 * ctr + i, 3 * X + j),
-                    hess_out_slot(3 * ctr + i, 3 * Y + j),
-                    hess_out_slot(3 * ctr + i, 3 * Z + j),
-                    out_block);
-            }
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j) {
-            neg_sum_blocks(
-                hess_out_slot(3 * X + i, 3 * Z + j),
-                hess_out_slot(3 * Y + i, 3 * Z + j),
-                hess_out_slot(3 * Z + i, 3 * Z + j),
-                out_block);
-        }
-    }
+    ti::recover_ncenter_d2<3>(0b111u, Z, out_block, hess_out_slot);
 }
 
 }  // namespace libaoint::engine

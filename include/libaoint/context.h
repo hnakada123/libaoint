@@ -12,6 +12,7 @@
 #pragma once
 
 #include "libaoint/shell.h"
+#include "libaoint/span.h"
 
 #include <array>
 #include <cstddef>
@@ -48,6 +49,11 @@ public:
 
     BasisContext(const std::vector<Shell>& shells, const std::vector<int>& shell2atom);
     BasisContext(const std::vector<Shell>& shells, const std::vector<long>& shell2atom);
+
+    /// Builds a context from contiguous shell and optional atom-index views
+    /// (`Span<const Shell>`, `std::array`, C arrays, `svector<Shell>`, etc.).
+    explicit BasisContext(Span<const Shell> shells, Span<const int> shell2atom = {});
+    static BasisContext from_shells(Span<const Shell> shells, Span<const int> shell2atom = {});
 
     /// Builds a context from flat C-compatible arrays (reading the global
     /// `Shell::do_enforce_unit_normalization()` flag when `embed_norm != 0`).

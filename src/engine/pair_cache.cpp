@@ -4,6 +4,7 @@
 #include "engine_scratch.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -11,6 +12,8 @@
 namespace libaoint::engine {
 
 namespace {
+
+std::atomic<std::uint64_t> g_pair_cache_epoch{1ULL};
 
 void build_phmd_pool(
     const md_eri::Shell& s1, const md_eri::Shell& s2,
@@ -235,8 +238,14 @@ std::span<const RysPairWork> rys_pool_cached(
                                 });
 }
 
+std::uint64_t current_pair_cache_epoch() noexcept
+{
+    return g_pair_cache_epoch.load(std::memory_order_acquire);
+}
+
 void clear_thread_pair_caches() noexcept
 {
+    g_pair_cache_epoch.fetch_add(1ULL, std::memory_order_release);
     auto& scr = default_thread_engine_scratch();
     if (auto* p = scr.try_get<ScratchSlot::PhmdPairCache, PrimitivePairCache<PrimPairD>>()) {
         p->clear();

@@ -272,6 +272,91 @@ int libaoint_basis_shell_atom(const libaoint_basis_t* basis, int sh)
     return out;
 }
 
+int libaoint_basis_get_nshells(const libaoint_basis_t* basis, int* out_nshells)
+{
+    return c_get_value(basis, out_nshells, "libaoint_basis_get_nshells",
+                       [](const libaoint::BasisContext& b) { return b.nshells(); });
+}
+
+int libaoint_basis_get_nbf(const libaoint_basis_t* basis, size_t* out_nbf)
+{
+    return c_get_value(basis, out_nbf, "libaoint_basis_get_nbf",
+                       [](const libaoint::BasisContext& b) { return b.nbf(); });
+}
+
+int libaoint_basis_get_natoms(const libaoint_basis_t* basis, int* out_natoms)
+{
+    return c_get_value(basis, out_natoms, "libaoint_basis_get_natoms",
+                       [](const libaoint::BasisContext& b) { return b.natoms(); });
+}
+
+int libaoint_basis_get_max_l(const libaoint_basis_t* basis, int* out_max_l)
+{
+    return c_get_value(basis, out_max_l, "libaoint_basis_get_max_l",
+                       [](const libaoint::BasisContext& b) { return b.max_l(); });
+}
+
+int libaoint_basis_get_max_nprim(const libaoint_basis_t* basis, size_t* out_max_nprim)
+{
+    return c_get_value(basis, out_max_nprim, "libaoint_basis_get_max_nprim",
+                       [](const libaoint::BasisContext& b) { return b.max_nprim(); });
+}
+
+int libaoint_basis_get_max_shell_size(const libaoint_basis_t* basis, size_t* out_max_shell_size)
+{
+    return c_get_value(basis, out_max_shell_size, "libaoint_basis_get_max_shell_size",
+                       [](const libaoint::BasisContext& b) { return b.max_shell_size(); });
+}
+
+int libaoint_basis_get_shell_l(const libaoint_basis_t* basis, int sh, int* out_l)
+{
+    return c_get_value(basis, out_l, "libaoint_basis_get_shell_l",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_l(sh); });
+}
+
+int libaoint_basis_get_shell_pure(const libaoint_basis_t* basis, int sh, int* out_pure)
+{
+    return c_get_value(basis, out_pure, "libaoint_basis_get_shell_pure",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_pure(sh) ? 1 : 0; });
+}
+
+int libaoint_basis_get_shell_size(const libaoint_basis_t* basis, int sh, size_t* out_size)
+{
+    return c_get_value(basis, out_size, "libaoint_basis_get_shell_size",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_size(sh); });
+}
+
+int libaoint_basis_get_shell_nprim(const libaoint_basis_t* basis, int sh, size_t* out_nprim)
+{
+    return c_get_value(basis, out_nprim, "libaoint_basis_get_shell_nprim",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_nprim(sh); });
+}
+
+int libaoint_basis_get_shell_bf_offset(const libaoint_basis_t* basis, int sh, size_t* out_bf_offset)
+{
+    return c_get_value(basis, out_bf_offset, "libaoint_basis_get_shell_bf_offset",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_bf_offset(sh); });
+}
+
+int libaoint_basis_get_shell_atom(const libaoint_basis_t* basis, int sh, int* out_atom)
+{
+    return c_get_value(basis, out_atom, "libaoint_basis_get_shell_atom",
+                       [sh](const libaoint::BasisContext& b) { return b.shell_atom(sh); });
+}
+
+int libaoint_basis_get_shell_origin(const libaoint_basis_t* basis, int sh, double out_origin[3])
+{
+    return guard([&] {
+        if (!basis || !out_origin) {
+            throw std::invalid_argument("libaoint_basis_get_shell_origin: null argument");
+        }
+        const auto o = basis->impl.shell_origin(sh);
+        out_origin[0] = o[0];
+        out_origin[1] = o[1];
+        out_origin[2] = o[2];
+    });
+}
+
 libaoint_workspace_t* libaoint_workspace_create(size_t reserve_doubles)
 {
     libaoint_workspace_t* result = nullptr;
@@ -297,6 +382,56 @@ int libaoint_schwarz_supports_operator(int oper)
     return ok ? 1 : 0;
 }
 
+int libaoint_schwarz_supports_operator_desc(
+    int oper,
+    const libaoint_params_desc_t* params,
+    int* out_supported)
+{
+    return guard([&] {
+        if (!out_supported) {
+            throw std::invalid_argument(
+                "libaoint_schwarz_supports_operator_desc: null out_supported");
+        }
+        const auto op = static_cast<libaoint::Operator>(oper);
+        const bool ok = dispatch_params_desc(
+            params, "libaoint_schwarz_supports_operator_desc",
+            [&](const auto& p) {
+                using P = std::decay_t<decltype(p)>;
+                if constexpr (std::is_same_v<P, libaoint::default_parameters>) {
+                    return libaoint::SchwarzBounds::supports_operator(op);
+                } else {
+                    return libaoint::SchwarzBounds::supports_operator(op, libaoint::any(p));
+                }
+            });
+        *out_supported = ok ? 1 : 0;
+    });
+}
+
+libaoint_schwarz_t* libaoint_schwarz_create_desc(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    const libaoint_params_desc_t* params,
+    int cart_norm,
+    int shg_ordering)
+{
+    libaoint_schwarz_t* result = nullptr;
+    const int status = guard([&] {
+        if (!basis) throw std::invalid_argument("libaoint_schwarz_create_desc: null basis");
+        const libaoint::BasisContext empty_aux;
+        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
+        const auto op = static_cast<libaoint::Operator>(oper);
+        const auto cn = parse_cart_norm(cart_norm);
+        const auto sho = parse_optional_shg_ordering(shg_ordering);
+        dispatch_params_desc(params, "libaoint_schwarz_create_desc", [&](const auto& p) {
+            libaoint::SchwarzBounds b(basis->impl, aux, op, max_deriv_order, p, cn, sho);
+            result = new libaoint_schwarz{std::move(b)};
+        });
+    });
+    return status == LIBAOINT_OK ? result : nullptr;
+}
+
 libaoint_schwarz_t* libaoint_schwarz_create(
     const libaoint_basis_t* basis,
     const libaoint_basis_t* aux_basis,
@@ -304,20 +439,8 @@ libaoint_schwarz_t* libaoint_schwarz_create(
     int max_deriv_order,
     int cart_norm)
 {
-    libaoint_schwarz_t* result = nullptr;
-    const int status = guard([&] {
-        if (!basis) throw std::invalid_argument("libaoint_schwarz_create: null basis");
-        const libaoint::BasisContext empty_aux;
-        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
-        libaoint::SchwarzBounds b(
-            basis->impl, aux,
-            static_cast<libaoint::Operator>(oper),
-            max_deriv_order,
-            libaoint::default_parameters{},
-            parse_cart_norm(cart_norm));
-        result = new libaoint_schwarz{std::move(b)};
-    });
-    return status == LIBAOINT_OK ? result : nullptr;
+    return libaoint_schwarz_create_desc(
+        basis, aux_basis, oper, max_deriv_order, nullptr, cart_norm, 0);
 }
 
 libaoint_schwarz_t* libaoint_schwarz_create_omega(
@@ -328,20 +451,11 @@ libaoint_schwarz_t* libaoint_schwarz_create_omega(
     double omega,
     int cart_norm)
 {
-    libaoint_schwarz_t* result = nullptr;
-    const int status = guard([&] {
-        if (!basis) throw std::invalid_argument("libaoint_schwarz_create_omega: null basis");
-        const libaoint::BasisContext empty_aux;
-        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
-        libaoint::SchwarzBounds b(
-            basis->impl, aux,
-            static_cast<libaoint::Operator>(oper),
-            max_deriv_order,
-            omega,
-            parse_cart_norm(cart_norm));
-        result = new libaoint_schwarz{std::move(b)};
-    });
-    return status == LIBAOINT_OK ? result : nullptr;
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_SCALAR;
+    d.scalar = omega;
+    return libaoint_schwarz_create_desc(
+        basis, aux_basis, oper, max_deriv_order, &d, cart_norm, 0);
 }
 
 libaoint_schwarz_t* libaoint_schwarz_create_erfx(
@@ -353,21 +467,13 @@ libaoint_schwarz_t* libaoint_schwarz_create_erfx(
     double sigma,
     int cart_norm)
 {
-    libaoint_schwarz_t* result = nullptr;
-    const int status = guard([&] {
-        if (!basis) throw std::invalid_argument("libaoint_schwarz_create_erfx: null basis");
-        const libaoint::BasisContext empty_aux;
-        const libaoint::BasisContext& aux = aux_basis ? aux_basis->impl : empty_aux;
-        const std::array<double, 3> tr{{omega, lambda, sigma}};
-        libaoint::SchwarzBounds b(
-            basis->impl, aux,
-            libaoint::Operator::erfx_coulomb,
-            max_deriv_order,
-            tr,
-            parse_cart_norm(cart_norm));
-        result = new libaoint_schwarz{std::move(b)};
-    });
-    return status == LIBAOINT_OK ? result : nullptr;
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_ERFX;
+    d.scalar = omega;
+    d.lambda = lambda;
+    d.sigma = sigma;
+    return libaoint_schwarz_create_desc(
+        basis, aux_basis, LIBAOINT_OP_ERFX_COULOMB, max_deriv_order, &d, cart_norm, 0);
 }
 
 void libaoint_schwarz_destroy(libaoint_schwarz_t* bounds)
@@ -383,6 +489,13 @@ size_t libaoint_schwarz_memory_bytes(const libaoint_schwarz_t* bounds)
     }
     clear_last_error();
     return bounds->impl.memory_bytes();
+}
+
+int libaoint_schwarz_get_memory_bytes(
+    const libaoint_schwarz_t* bounds, size_t* out_bytes)
+{
+    return c_get_value(bounds, out_bytes, "libaoint_schwarz_get_memory_bytes",
+                       [](const libaoint::SchwarzBounds& b) { return b.memory_bytes(); });
 }
 
 int libaoint_schwarz_eri_bound(
@@ -632,6 +745,13 @@ size_t libaoint_deriv1_screener_num_bra_pairs(const libaoint_deriv1_screener_t* 
     return screener->impl.num_bra_pairs();
 }
 
+int libaoint_deriv1_screener_get_num_bra_pairs(
+    const libaoint_deriv1_screener_t* screener, size_t* out_npairs)
+{
+    return c_get_value(screener, out_npairs, "libaoint_deriv1_screener_get_num_bra_pairs",
+                       [](const libaoint::Deriv1Screener& s) { return s.num_bra_pairs(); });
+}
+
 int libaoint_deriv1_screener_next_batch(
     const libaoint_deriv1_screener_t* screener,
     size_t* inout_bra_pair_cursor,
@@ -696,6 +816,13 @@ size_t libaoint_deriv2_screener_num_bra_pairs(const libaoint_deriv2_screener_t* 
     }
     clear_last_error();
     return screener->impl.num_bra_pairs();
+}
+
+int libaoint_deriv2_screener_get_num_bra_pairs(
+    const libaoint_deriv2_screener_t* screener, size_t* out_npairs)
+{
+    return c_get_value(screener, out_npairs, "libaoint_deriv2_screener_get_num_bra_pairs",
+                       [](const libaoint::Deriv2Screener& s) { return s.num_bra_pairs(); });
 }
 
 int libaoint_deriv2_screener_next_batch(
@@ -880,34 +1007,35 @@ int libaoint_evaluator_set_geminal(
     return c_set_geminal(ev, nterms, exponents, coeffs, "libaoint_evaluator_set_geminal");
 }
 
+int libaoint_evaluator_set_params_desc(
+    libaoint_evaluator_t* ev,
+    const libaoint_params_desc_t* desc)
+{
+    return c_set_params_desc(ev, desc, "libaoint_evaluator_set_params_desc");
+}
+
 int libaoint_evaluator_nshellsets(const libaoint_evaluator_t* ev, size_t* out_nsets)
 {
-    return guard([&] {
-        if (!ev || !out_nsets) {
-            throw std::invalid_argument("libaoint_evaluator_nshellsets: null argument");
-        }
-        *out_nsets = ev->impl.nshellsets();
-    });
+    return c_get_value(ev, out_nsets, "libaoint_evaluator_nshellsets",
+                       [](const libaoint::Evaluator& e) { return e.nshellsets(); });
 }
 
 int libaoint_evaluator_ncompact_shellsets(const libaoint_evaluator_t* ev, size_t* out_nsets)
 {
-    return guard([&] {
-        if (!ev || !out_nsets) {
-            throw std::invalid_argument("libaoint_evaluator_ncompact_shellsets: null argument");
-        }
-        *out_nsets = ev->impl.ncompact_shellsets();
-    });
+    return c_get_value(ev, out_nsets, "libaoint_evaluator_ncompact_shellsets",
+                       [](const libaoint::Evaluator& e) { return e.ncompact_shellsets(); });
 }
 
 int libaoint_evaluator_max_buffer_size(const libaoint_evaluator_t* ev, size_t* out_size)
 {
-    return guard([&] {
-        if (!ev || !out_size) {
-            throw std::invalid_argument("libaoint_evaluator_max_buffer_size: null argument");
-        }
-        *out_size = ev->impl.max_buffer_size();
-    });
+    return c_get_value(ev, out_size, "libaoint_evaluator_max_buffer_size",
+                       [](const libaoint::Evaluator& e) { return e.max_buffer_size(); });
+}
+
+int libaoint_evaluator_get_num_bra_pairs(const libaoint_evaluator_t* ev, size_t* out_npairs)
+{
+    return c_get_value(ev, out_npairs, "libaoint_evaluator_get_num_bra_pairs",
+                       [](const libaoint::Evaluator& e) { return e.num_bra_pairs(); });
 }
 
 int libaoint_evaluator_compute1(
@@ -1171,6 +1299,67 @@ int libaoint_contract_2body_deriv2(
         }
         libaoint::contract_2body_deriv2(
             ev->impl, D, hess_out, ws->impl, j_scale, k_scale, cutoff);
+    });
+}
+
+int libaoint_contract_fock_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_workspace_t* ws,
+    double cutoff)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_contract_fock_range: null argument");
+        }
+        libaoint::contract_fock_range(
+            ev->impl, bra_pair_begin, bra_pair_end, D, J, K, ws->impl, cutoff);
+    });
+}
+
+int libaoint_contract_2body_deriv1_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* grad_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_contract_2body_deriv1_range: null argument");
+        }
+        libaoint::contract_2body_deriv1_range(
+            ev->impl, bra_pair_begin, bra_pair_end, D, grad_out, ws->impl, j_scale, k_scale,
+            cutoff);
+    });
+}
+
+int libaoint_contract_2body_deriv2_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* hess_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff)
+{
+    return guard([&] {
+        if (!ev || !ws) {
+            throw std::invalid_argument("libaoint_contract_2body_deriv2_range: null argument");
+        }
+        libaoint::contract_2body_deriv2_range(
+            ev->impl, bra_pair_begin, bra_pair_end, D, hess_out, ws->impl, j_scale, k_scale,
+            cutoff);
     });
 }
 

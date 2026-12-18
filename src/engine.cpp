@@ -131,7 +131,7 @@ void Engine::apply_param_slot(detail::OperatorParamSlot next)
     if (oper_ != Operator::invalid &&
         (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop)) {
         const std::size_t n = detail::checked_nshellsets(
-            oper_, braket_, deriv_order_, next.point_charges().size());
+            oper_, braket_, deriv_order_, next.ncharges());
         if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
             throw std::overflow_error(
                 "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
@@ -152,7 +152,8 @@ void Engine::apply_param_slot_checked(detail::OperatorParamSlot next)
 {
     if (oper_ == Operator::invalid) throw using_default_initialized();
     const auto status = detail::validate_operator_params(
-        oper_, next, prescale_, /*check_values=*/true, "libaoint::Engine::set_params_checked");
+        oper_, next, prescale_, /*check_values=*/true, "libaoint::Engine::set_params_checked",
+        /*strict_empty_oper=*/true);
     if (!status && status.kind != detail::ParamErrorKind::missing_charges) {
         status.rethrow();
     }
@@ -174,7 +175,7 @@ unsigned int Engine::nopers() const
 unsigned int Engine::num_parameter_sets() const
 {
     if (detail::is_nuclear_family(oper_) || oper_ == Operator::opVop) {
-        const std::size_t n = params_.point_charges().size();
+        const std::size_t n = params_.ncharges();
         if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
             throw std::overflow_error(
                 "libaoint::Engine::num_parameter_sets: point-charge count exceeds unsigned int "
@@ -188,7 +189,7 @@ unsigned int Engine::num_parameter_sets() const
 unsigned int Engine::nshellsets() const
 {
     const std::size_t n = detail::checked_nshellsets(
-        oper_, braket_, deriv_order_, params_.point_charges().size());
+        oper_, braket_, deriv_order_, params_.ncharges());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
             "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
@@ -205,7 +206,7 @@ Engine& Engine::set(Operator new_oper)
     const BraKet braket = detail::is_1body_operator(new_oper) ? BraKet::x_x : BraKet::xx_xx;
     validate(new_oper, braket, deriv_order_, max_l_);
     const std::size_t n = detail::checked_nshellsets(
-        new_oper, braket, deriv_order_, params_.point_charges().size());
+        new_oper, braket, deriv_order_, params_.ncharges());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
             "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
@@ -222,7 +223,7 @@ Engine& Engine::set(BraKet new_braket)
     if (new_braket == braket_) return *this;
     validate(oper_, new_braket, deriv_order_, max_l_);
     const std::size_t n = detail::checked_nshellsets(
-        oper_, new_braket, deriv_order_, params_.point_charges().size());
+        oper_, new_braket, deriv_order_, params_.ncharges());
     if (n > static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())) {
         throw std::overflow_error(
             "libaoint::Engine::nshellsets: shell-set count exceeds unsigned int limit");
@@ -315,9 +316,8 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
     cache.maybe_reset_uid_caches();
-    const detail::ShellConvention convention{
-        cartesian_normalization_ == CartesianShellNormalization::uniform,
-        solid_harmonics_ordering_ != SHGShellOrdering_Standard};
+    const detail::ShellConvention convention =
+        detail::to_shell_convention(cartesian_normalization_, solid_harmonics_ordering_);
     const std::array<const Shell*, 2> in{&s1, &s2};
     std::array<const km::Shell*, 2> kshells{};
     std::array<engine::ShellAxisMode, 2> axis_modes{};
@@ -380,7 +380,7 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     const double* const zero = storage_.data();
     const std::size_t ncomp = static_cast<std::size_t>(detail::operator_components(oper_));
     detail::for_each_nuclear_deriv2_slot(
-        params_.point_charges().size(), ncomp,
+        params_.ncharges(), ncomp,
         [&](std::size_t out_slot, std::size_t compact_slot) {
             targets_[out_slot] =
                 (compact_slot == detail::kVanishingDeriv2Index)
@@ -516,9 +516,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         }
     }
 
-    const detail::ShellConvention convention{
-        cartesian_normalization_ == CartesianShellNormalization::uniform,
-        solid_harmonics_ordering_ != SHGShellOrdering_Standard};
+    const detail::ShellConvention convention =
+        detail::to_shell_convention(cartesian_normalization_, solid_harmonics_ordering_);
     std::array<const km::Shell*, 4> kshells{};
     std::array<engine::ShellAxisMode, 4> axis_modes{
         engine::ShellAxisMode::uniform_cartesian,

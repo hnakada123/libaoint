@@ -20,6 +20,42 @@ namespace libaoint::engine {
 
 namespace {
 
+// Calibrated x86-64 AVX2/FMA cost-envelope parameters (in nanoseconds) comparing
+// Global Direct Rys, PH-CYL + SO(3)/Cartesian Direct Rys, and generated PH+MD.
+struct DispatchCostParams {
+    double ket_simd4_pair_weight = 0.74;
+
+    double glob_base_ns = 240.0;
+    double glob_per_cart_ns = 1.45;
+    double glob_swap_base_ns = 280.0;
+    double glob_swap_per_cart_ns = 1.70;
+    double glob_pair_setup_ns = 135.0;
+    double rys_root_rep_ns = 0.52;
+
+    double ph_coplanar_parity_factor = 0.52;
+    double ph_so3_base_ns = 400.0;
+    double ph_so3_swap_base_ns = 440.0;
+    double ph_so3_per_rep_ns = 0.35;
+    double ph_so3_per_pure_ns = 0.70;
+    double ph_so3_swap_per_pure_ns = 0.82;
+    double ph_cart_low_l_base_ns = 540.0;
+    double ph_cart_low_l_per_cart_ns = 1.65;
+    double ph_cart_high_l_base_ns = 820.0;
+    double ph_cart_high_l_per_cart_ns = 1.85;
+    double ph_cart_swap_base_ns = 40.0;
+    double ph_cart_swap_per_cart_ns = 0.18;
+    double ph_pair_setup_ns = 115.0;
+
+    double phmd_single_bra_blocks = 1.35;
+    double phmd_coplanar_factor = 0.45;
+
+    double phmd_deriv1_pair_kernel_nvar = 1.35;
+    double phmd_deriv1_high_l_penalty = 2.8;
+    double phmd_deriv2_high_l_penalty = 2.2;
+};
+
+inline constexpr DispatchCostParams kDispatchCost{};
+
 inline int cyl_class_count(int la, int lb) noexcept
 {
     return (la + 1) * (lb + 1) * (la + lb + 2) / 2;
@@ -33,7 +69,8 @@ inline bool same_center3(const double P[3], const double Q[3]) noexcept
 inline double rys_ket_simd_pairs(int kb, int kk) noexcept
 {
     return static_cast<double>(kb) *
-           (0.74 * static_cast<double>(kk & ~3) + static_cast<double>(kk & 3));
+           (kDispatchCost.ket_simd4_pair_weight * static_cast<double>(kk & ~3) +
+            static_cast<double>(kk & 3));
 }
 
 bool use_f_phmd_kernels_for_quartet(int la, int lb, int lc, int ld) noexcept
@@ -119,12 +156,18 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     const int t_glob = rep_ab_glob * rep_cd_glob;
 
     const double c_glob_no =
-        240.0 + 1.45 * static_cast<double>(n_cart4) +
-        (135.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_glob)) *
+        kDispatchCost.glob_base_ns +
+        kDispatchCost.glob_per_cart_ns * static_cast<double>(n_cart4) +
+        (kDispatchCost.glob_pair_setup_ns +
+         kDispatchCost.rys_root_rep_ns * static_cast<double>(nroots_tot) *
+             static_cast<double>(t_glob)) *
             rys_ket_simd_pairs(k_bra, k_ket);
     const double c_glob_sw =
-        280.0 + 1.70 * static_cast<double>(n_cart4) +
-        (135.0 + 0.52 * static_cast<double>(nroots_tot) * static_cast<double>(t_glob)) *
+        kDispatchCost.glob_swap_base_ns +
+        kDispatchCost.glob_swap_per_cart_ns * static_cast<double>(n_cart4) +
+        (kDispatchCost.glob_pair_setup_ns +
+         kDispatchCost.rys_root_rep_ns * static_cast<double>(nroots_tot) *
+             static_cast<double>(t_glob)) *
             rys_ket_simd_pairs(k_ket, k_bra);
     const bool glob_swap = (c_glob_sw < c_glob_no);
 
@@ -147,7 +190,7 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
         same_ab || same_cd ||
         centers_are_coplanar({A[0], A[1], A[2]}, {B[0], B[1], B[2]},
                              {C[0], C[1], C[2]}, {D[0], D[1], D[2]});
-    const double parity_fac = coplanar_ph ? 0.52 : 1.0;
+    const double parity_fac = coplanar_ph ? kDispatchCost.ph_coplanar_parity_factor : 1.0;
     const double t_ph_no_eff = parity_fac * static_cast<double>(t_ph_no);
     const double t_ph_sw_eff = parity_fac * static_cast<double>(t_ph_sw);
     const double t_glob_d = static_cast<double>(t_glob);
@@ -159,23 +202,33 @@ RysDirectCostChoice evaluate_rys_direct_cost_envelope(
     if (modes_all_pure_so3(la, lb, lc, ld, modes)) {
         const double n_pure4 = static_cast<double>(2 * la + 1) * (2 * lb + 1) *
                                (2 * lc + 1) * (2 * ld + 1);
-        rot_no = 400.0 + 0.35 * static_cast<double>(t_ph_no) + 0.70 * n_pure4;
-        rot_sw = 440.0 + 0.35 * static_cast<double>(t_ph_sw) + 0.82 * n_pure4;
+        rot_no = kDispatchCost.ph_so3_base_ns +
+                 kDispatchCost.ph_so3_per_rep_ns * static_cast<double>(t_ph_no) +
+                 kDispatchCost.ph_so3_per_pure_ns * n_pure4;
+        rot_sw = kDispatchCost.ph_so3_swap_base_ns +
+                 kDispatchCost.ph_so3_per_rep_ns * static_cast<double>(t_ph_sw) +
+                 kDispatchCost.ph_so3_swap_per_pure_ns * n_pure4;
     } else {
         const double rot_fixed =
-            (lmax <= 3) ? (540.0 + 1.65 * static_cast<double>(n_cart4))
-                        : (820.0 + 1.85 * static_cast<double>(n_cart4));
+            (lmax <= 3)
+                ? (kDispatchCost.ph_cart_low_l_base_ns +
+                   kDispatchCost.ph_cart_low_l_per_cart_ns * static_cast<double>(n_cart4))
+                : (kDispatchCost.ph_cart_high_l_base_ns +
+                   kDispatchCost.ph_cart_high_l_per_cart_ns * static_cast<double>(n_cart4));
         rot_no = rot_fixed;
-        rot_sw = rot_fixed + 40.0 + 0.18 * static_cast<double>(n_cart4);
+        rot_sw = rot_fixed + kDispatchCost.ph_cart_swap_base_ns +
+                 kDispatchCost.ph_cart_swap_per_cart_ns * static_cast<double>(n_cart4);
     }
 
     const double c_ph_no =
         rot_no +
-        (115.0 + 0.52 * static_cast<double>(nroots_tot) * t_ph_no_eff) *
+        (kDispatchCost.ph_pair_setup_ns +
+         kDispatchCost.rys_root_rep_ns * static_cast<double>(nroots_tot) * t_ph_no_eff) *
             rys_ket_simd_pairs(k_bra, k_ket);
     const double c_ph_sw =
         rot_sw +
-        (115.0 + 0.52 * static_cast<double>(nroots_tot) * t_ph_sw_eff) *
+        (kDispatchCost.ph_pair_setup_ns +
+         kDispatchCost.rys_root_rep_ns * static_cast<double>(nroots_tot) * t_ph_sw_eff) *
             rys_ket_simd_pairs(k_ket, k_bra);
 
     if (c_ph_sw < c_ph_no && c_ph_sw < c_glob && t_ph_sw_eff < t_glob_d) {
@@ -295,7 +348,8 @@ bool prefer_phmd_quartet_k(
     }
 
     const double bra_blocks =
-        (kb_eff == 1) ? 1.35 : static_cast<double>((kb_eff + 3) / 4);
+        (kb_eff == 1) ? kDispatchCost.phmd_single_bra_blocks
+                      : static_cast<double>((kb_eff + 3) / 4);
     double c_phmd = 0.0;
     if (L == 7) {
         if (lc + ld == 1) {
@@ -308,7 +362,7 @@ bool prefer_phmd_quartet_k(
     } else {
         c_phmd = 3000.0 + 7800.0 * kk_eff + 1400.0 * bra_blocks * kk_eff;
     }
-    if (coplanar) c_phmd *= 0.45;
+    if (coplanar) c_phmd *= kDispatchCost.phmd_coplanar_factor;
 
     const bool sab = a.l > b.l, scd = c.l > d.l;
     const md_eri::Shell& r1 = sab ? b : a;
@@ -632,8 +686,10 @@ double estimate_slot_deriv1_cost(
     const double nvar =
         (l_pos == 0)
             ? 1.0
-            : (use_phmd_deriv_pair(l_raised, pos) ? 1.35 : 2.0);
-    const double high_l_penalty = (l_pos + 1 >= 4) ? 2.8 : 1.0;
+            : (use_phmd_deriv_pair(l_raised, pos) ? kDispatchCost.phmd_deriv1_pair_kernel_nvar
+                                                  : 2.0);
+    const double high_l_penalty =
+        (l_pos + 1 >= 4) ? kDispatchCost.phmd_deriv1_high_l_penalty : 1.0;
 
     const std::size_t np0 = shells[0]->primitives.size();
     const std::size_t np1 = shells[1]->primitives.size();
@@ -675,7 +731,8 @@ int choose_derivative_dropped_atom_group(
             const double c1 = estimate_slot_deriv1_cost(shells, pos);
             if (deriv_order >= 2) {
                 const int lp = shells[static_cast<std::size_t>(pos)]->l;
-                const double hi2 = (lp + 2 >= 4) ? 2.2 : 1.0;
+                const double hi2 =
+                    (lp + 2 >= 4) ? kDispatchCost.phmd_deriv2_high_l_penalty : 1.0;
                 saved += hi2 * c1 * static_cast<double>(ncart(lp + 2)) /
                          static_cast<double>(ncart(lp + 1));
             } else {

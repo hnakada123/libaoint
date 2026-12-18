@@ -634,6 +634,188 @@ int main(void)
                            fabs(h_c[1] - h_c[12]) < 1e-12,
                            "C99 libaoint_contract_2body_deriv2 symmetric");
 
+                    /* 9. Unified `libaoint_params_desc_t`, status-returning `get_*` getters,
+                     *    `libaoint_schwarz_create_desc` (CGTG + SHG ordering), and `*_range` contractions */
+                    {
+                        double J_r0[100], K_r0[100], J_r1[100], K_r1[100];
+                        double g_r0[12], g_r1[12], h_r0[144], h_r1[144];
+                        size_t npairs = 0, split = 0, k;
+                        double max_j_err = 0.0, max_k_err = 0.0, max_g_err = 0.0, max_h_err = 0.0;
+
+                        expect(libaoint_evaluator_get_num_bra_pairs(ev_fock, &npairs) == LIBAOINT_OK &&
+                               npairs == 10u &&
+                               libaoint_evaluator_get_num_bra_pairs(NULL, &npairs) ==
+                                   LIBAOINT_ERR_INVALID_ARG,
+                               "C99 libaoint_evaluator_get_num_bra_pairs");
+                        split = npairs / 2u;
+
+                        expect(libaoint_contract_fock_range(
+                                   ev_fock, 0u, split, D_c, J_r0, K_r0, ws, 0.0) == LIBAOINT_OK &&
+                               libaoint_contract_fock_range(
+                                   ev_fock, split, npairs, D_c, J_r1, K_r1, ws, 0.0) == LIBAOINT_OK &&
+                               libaoint_contract_2body_deriv1_range(
+                                   ev_g1, 0u, split, D_c, g_r0, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK &&
+                               libaoint_contract_2body_deriv1_range(
+                                   ev_g1, split, npairs, D_c, g_r1, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK &&
+                               libaoint_contract_2body_deriv2_range(
+                                   ev_h2, 0u, split, D_c, h_r0, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK &&
+                               libaoint_contract_2body_deriv2_range(
+                                   ev_h2, split, npairs, D_c, h_r1, ws, 1.0, 0.5, 0.0) == LIBAOINT_OK,
+                               "C99 libaoint_contract_{fock,2body_deriv1,2body_deriv2}_range");
+
+                        for (k = 0; k < 100u; ++k) {
+                            const double ej = fabs((J_r0[k] + J_r1[k]) - J_c[k]);
+                            const double ek = fabs((K_r0[k] + K_r1[k]) - K_c[k]);
+                            if (ej > max_j_err) max_j_err = ej;
+                            if (ek > max_k_err) max_k_err = ek;
+                        }
+                        for (k = 0; k < 12u; ++k) {
+                            const double eg = fabs((g_r0[k] + g_r1[k]) - g_c[k]);
+                            if (eg > max_g_err) max_g_err = eg;
+                        }
+                        for (k = 0; k < 144u; ++k) {
+                            const double eh = fabs((h_r0[k] + h_r1[k]) - h_c[k]);
+                            if (eh > max_h_err) max_h_err = eh;
+                        }
+                        expect(max_j_err < 1e-13 && max_k_err < 1e-13 &&
+                               max_g_err < 1e-12 && max_h_err < 1e-11,
+                               "C99 range contractions sum to full contractions");
+                    }
+
+                    {
+                        /* Status-returning shell, basis, Schwarz, and screener getters */
+                        int out_i = -99, out_pure = -1, out_at = -99;
+                        size_t out_sz = 0, out_np = 0, out_bytes = 0;
+                        double out_orig[3] = {0.0, 0.0, 0.0};
+                        const libaoint_shell_t* float_arr[1];
+                        libaoint_basis_t* float_basis = NULL;
+                        libaoint_deriv1_screener_t* sc1_tmp =
+                            libaoint_deriv1_screener_create(sch2, 1e-10, 1.0);
+                        libaoint_deriv2_screener_t* sc2_tmp =
+                            libaoint_deriv2_screener_create(sch2, 1e-10, 1.0, 1);
+
+                        float_arr[0] = d_sh;
+                        float_basis = libaoint_basis_create_from_shells(1u, float_arr, NULL);
+
+                        expect(libaoint_shell_get_l(d_sh, &out_i) == LIBAOINT_OK && out_i == 2 &&
+                               libaoint_shell_get_pure(d_sh, &out_pure) == LIBAOINT_OK && out_pure == 1 &&
+                               libaoint_shell_get_size(d_sh, &out_sz) == LIBAOINT_OK && out_sz == 5u &&
+                               libaoint_shell_get_nprim(s_sh, &out_np) == LIBAOINT_OK && out_np == 2u &&
+                               libaoint_shell_get_origin(p_sh, out_orig) == LIBAOINT_OK &&
+                               fabs(out_orig[0] - 0.6) < 1e-15 &&
+                               libaoint_shell_get_l(NULL, &out_i) == LIBAOINT_ERR_INVALID_ARG,
+                               "C99 libaoint_shell_get_* collision-free status getters");
+
+                        expect(float_basis != NULL &&
+                               libaoint_basis_get_nshells(basis, &out_i) == LIBAOINT_OK && out_i == 4 &&
+                               libaoint_basis_get_nbf(basis, &out_sz) == LIBAOINT_OK && out_sz == 10u &&
+                               libaoint_basis_get_natoms(basis, &out_i) == LIBAOINT_OK && out_i == 4 &&
+                               libaoint_basis_get_max_l(basis, &out_i) == LIBAOINT_OK && out_i == 2 &&
+                               libaoint_basis_get_max_nprim(basis, &out_np) == LIBAOINT_OK && out_np == 2u &&
+                               libaoint_basis_get_max_shell_size(basis, &out_sz) == LIBAOINT_OK && out_sz == 5u &&
+                               libaoint_basis_get_shell_l(basis, 2, &out_i) == LIBAOINT_OK && out_i == 2 &&
+                               libaoint_basis_get_shell_pure(basis, 2, &out_pure) == LIBAOINT_OK && out_pure == 1 &&
+                               libaoint_basis_get_shell_size(basis, 1, &out_sz) == LIBAOINT_OK && out_sz == 3u &&
+                               libaoint_basis_get_shell_nprim(basis, 0, &out_np) == LIBAOINT_OK && out_np == 2u &&
+                               libaoint_basis_get_shell_bf_offset(basis, 2, &out_sz) == LIBAOINT_OK && out_sz == 4u &&
+                               libaoint_basis_get_shell_atom(float_basis, 0, &out_at) == LIBAOINT_OK && out_at == -1 &&
+                               libaoint_basis_get_shell_origin(basis, 1, out_orig) == LIBAOINT_OK &&
+                               fabs(out_orig[1] + 0.4) < 1e-15 &&
+                               libaoint_basis_get_shell_atom(basis, 99, &out_at) == LIBAOINT_ERR_LOGIC &&
+                               libaoint_basis_get_nshells(NULL, &out_i) == LIBAOINT_ERR_INVALID_ARG,
+                               "C99 libaoint_basis_get_* distinguishes floating atom == -1 from errors");
+
+                        expect(sc1_tmp != NULL && sc2_tmp != NULL &&
+                               libaoint_schwarz_get_memory_bytes(sch2, &out_bytes) == LIBAOINT_OK &&
+                               out_bytes > 0u &&
+                               libaoint_deriv1_screener_get_num_bra_pairs(sc1_tmp, &out_np) == LIBAOINT_OK &&
+                               out_np == 10u &&
+                               libaoint_deriv2_screener_get_num_bra_pairs(sc2_tmp, &out_np) == LIBAOINT_OK &&
+                               out_np == 10u &&
+                               libaoint_schwarz_get_memory_bytes(NULL, &out_bytes) ==
+                                   LIBAOINT_ERR_INVALID_ARG,
+                               "C99 Schwarz & screener status-returning getters");
+
+                        libaoint_deriv2_screener_destroy(sc2_tmp);
+                        libaoint_deriv1_screener_destroy(sc1_tmp);
+                        libaoint_basis_destroy(float_basis);
+                    }
+
+                    {
+                        /* `libaoint_params_desc_t`, `libaoint_engine_set_params_desc`,
+                         * `libaoint_evaluator_set_params_desc`, `libaoint_schwarz_supports_operator_desc`,
+                         * and `libaoint_schwarz_create_desc` */
+                        const double gem_exp[2] = {1.2, 0.45};
+                        const double gem_pos[2] = {0.7, 0.3};
+                        const double gem_mix[2] = {0.7, -0.9};
+                        libaoint_params_desc_t desc;
+                        int sup = 0;
+                        libaoint_schwarz_t* sch_cgtg = NULL;
+                        libaoint_engine_t* eng_cgtg = libaoint_engine_create(
+                            LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 2, 2, 0, 0.0);
+                        libaoint_evaluator_t* ev_cgtg = libaoint_evaluator_create(
+                            basis, NULL, LIBAOINT_OP_CGTG, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+                        const double* const* e_ptrs = NULL;
+                        size_t e_nsets = 0;
+                        double ev_buf[625];
+                        int nz = 0;
+                        double bval = 0.0;
+
+                        libaoint_params_desc_init(&desc);
+                        expect(desc.kind == LIBAOINT_PARAM_NONE, "libaoint_params_desc_init");
+
+                        desc.kind = LIBAOINT_PARAM_SCALAR;
+                        desc.scalar = 0.5;
+                        expect(libaoint_evaluator_set_params_desc(ev_fock, &desc) ==
+                               LIBAOINT_ERR_BAD_PARAMS,
+                               "set_params_desc rejects scalar on parameterless LIBAOINT_OP_COULOMB");
+
+                        libaoint_params_desc_init(&desc);
+                        desc.kind = LIBAOINT_PARAM_GEMINAL;
+                        desc.ngeminal_terms = 2u;
+                        desc.geminal_exponents = gem_exp;
+                        desc.geminal_coeffs = gem_pos;
+
+                        expect(libaoint_schwarz_supports_operator_desc(
+                                   LIBAOINT_OP_CGTG, &desc, &sup) == LIBAOINT_OK && sup == 1,
+                               "libaoint_schwarz_supports_operator_desc positive CGTG");
+
+                        sch_cgtg = libaoint_schwarz_create_desc(
+                            basis, aux_basis, LIBAOINT_OP_CGTG, 1, &desc,
+                            LIBAOINT_CART_NORM_STANDARD, LIBAOINT_SHG_GAUSSIAN);
+                        expect(sch_cgtg != NULL &&
+                               libaoint_schwarz_eri_bound(sch_cgtg, 2, 0, &bval) == LIBAOINT_OK &&
+                               bval > 0.0,
+                               "libaoint_schwarz_create_desc builds CGTG bounds with Gaussian SHG ordering");
+
+                        expect(eng_cgtg != NULL && ev_cgtg != NULL &&
+                               libaoint_engine_set_params_desc(eng_cgtg, &desc) == LIBAOINT_OK &&
+                               libaoint_evaluator_set_params_desc(ev_cgtg, &desc) == LIBAOINT_OK &&
+                               libaoint_evaluator_set_solid_harmonics_ordering(
+                                   ev_cgtg, LIBAOINT_SHG_GAUSSIAN) == LIBAOINT_OK &&
+                               libaoint_evaluator_set_schwarz_bounds(ev_cgtg, sch_cgtg) == LIBAOINT_OK &&
+                               libaoint_engine_set_solid_harmonics_ordering(
+                                   eng_cgtg, LIBAOINT_SHG_GAUSSIAN) == LIBAOINT_OK &&
+                               libaoint_engine_compute2(
+                                   eng_cgtg, d_sh, s_sh, d_sh, s_sh, &e_ptrs, &e_nsets) == LIBAOINT_OK &&
+                               libaoint_evaluator_compute2(
+                                   ev_cgtg, 2, 0, 2, 0, ev_buf, ws, 0.0, &nz) == LIBAOINT_OK &&
+                               nz == 1 && fabs(e_ptrs[0][0] - ev_buf[0]) < 1e-14,
+                               "engine_set_params_desc & evaluator_set_params_desc match on CGTG");
+
+                        desc.geminal_coeffs = gem_mix;
+                        expect(libaoint_schwarz_supports_operator_desc(
+                                   LIBAOINT_OP_CGTG, &desc, &sup) == LIBAOINT_OK && sup == 0 &&
+                               libaoint_schwarz_create_desc(
+                                   basis, NULL, LIBAOINT_OP_CGTG, 0, &desc,
+                                   LIBAOINT_CART_NORM_STANDARD, LIBAOINT_SHG_STANDARD) == NULL,
+                               "indefinite mixed-sign CGTG rejected by Schwarz descriptor APIs");
+
+                        libaoint_evaluator_destroy(ev_cgtg);
+                        libaoint_engine_destroy(eng_cgtg);
+                        libaoint_schwarz_destroy(sch_cgtg);
+                    }
+
                     libaoint_evaluator_destroy(ev_h2);
                     libaoint_evaluator_destroy(ev_g1);
                     libaoint_evaluator_destroy(ev_fock);

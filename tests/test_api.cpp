@@ -943,6 +943,149 @@ int main()
         expect(true, "DerivMapGenerator const refs");
     }
 
+    // --- Audit refactoring checks: Span<T>, is_operator_param_v, set_params_checked,
+    //     zero-copy shared_ptr<const ShellBlockNorms> screeners, and pair-cache epoch rollover ---
+    {
+        using namespace libaoint;
+
+        // 1. `libaoint::Span<T>` & `make_span`, `BasisContext` Span constructors, `GridPotentialEngine` Span overloads
+        std::array<int, 4> nums{{10, 20, 30, 40}};
+        Span<int> sp = make_span(nums);
+        Span<const int> csp = sp;
+        expect(!sp.empty() && sp.size() == 4 && sp.size_bytes() == 4 * sizeof(int) &&
+                   sp.front() == 10 && sp.back() == 40 &&
+                   sp.first(2).size() == 2 && sp.first(2)[1] == 20 &&
+                   sp.last(2).size() == 2 && sp.last(2)[0] == 30 &&
+                   csp.subspan(1, 2).size() == 2 && csp.subspan(1, 2)[0] == 20 &&
+                   throws<std::out_of_range>([&] { (void)csp.subspan(5); }) &&
+                   throws<std::out_of_range>([&] { (void)csp.first(5); }) &&
+                   throws<std::out_of_range>([&] { (void)csp.last(5); }),
+               "Span<T> views, subspan/first/last bounds checks, and const conversion");
+
+        const std::array<Shell, 2> sh_arr{{
+            Shell({1.5, 0.4}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
+            Shell({0.9}, {{1, false, {1.0}}}, {{0.6, -0.2, 0.3}}),
+        }};
+        const std::array<int, 2> at_arr{{0, 1}};
+        const BasisContext ctx_span(make_span(sh_arr), make_span(at_arr));
+        const BasisContext ctx_fact = BasisContext::from_shells(make_span(sh_arr), make_span(at_arr));
+        expect(ctx_span.nshells() == 2 && ctx_span.nbf() == 4 && ctx_span.natoms() == 2 &&
+                   ctx_fact.nshells() == 2 && ctx_fact.shell_atom(1) == 1,
+               "BasisContext Span<const Shell> constructor and BasisContext::from_shells");
+
+        const std::array<std::array<double, 3>, 2> grids_arr{{
+            {{0.25, -0.3, 0.5}},
+            {{-0.4, 0.7, 0.1}},
+        }};
+        GridPotentialEngine ge(1, 0);
+        Workspace ws;
+        std::array<double, 6> g_from_span{}, g_from_ptr{};
+        ge.compute(ctx_span, 0, 1, make_span(grids_arr), g_from_span.data(), ws);
+        ge.compute(sh_arr[0], sh_arr[1], grids_arr.data(), grids_arr.size(), g_from_ptr.data(), ws);
+        expect(g_from_span == g_from_ptr,
+               "GridPotentialEngine::compute Span<const std::array<double, 3>> matches raw pointer overload");
+
+        // 2. `is_operator_param_v<T>` & `set_params_checked`
+        static_assert(is_operator_param_v<default_parameters>, "default_parameters is valid param");
+        static_assert(is_operator_param_v<double>, "double is valid param");
+        static_assert(is_operator_param_v<std::array<double, 3>>, "origin is valid param");
+        static_assert(is_operator_param_v<PointCharges>, "PointCharges is valid param");
+        static_assert(is_operator_param_v<GaussianCharges>, "GaussianCharges is valid param");
+        static_assert(is_operator_param_v<ContractedGaussianGeminal>, "geminal is valid param");
+        static_assert(is_operator_param_v<std::tuple<double, PointCharges>>, "attenuated tuple is valid");
+        static_assert(is_operator_param_v<std::tuple<std::array<double, 3>, GaussianCharges>>,
+                      "erfx_nuclear tuple is valid");
+        static_assert(is_operator_param_v<int>, "arithmetic int scalar is valid param");
+        static_assert(!is_operator_param_v<bool>, "bool is NOT an operator param");
+        static_assert(!is_operator_param_v<const char*>, "const char* is NOT an operator param");
+        static_assert(!is_operator_param_v<Shell>, "Shell is NOT an operator param");
+
+        Engine eng_coul(Operator::coulomb, 2, 1, 0);
+        Engine eng_yuk(Operator::yukawa, 2, 1, 0);
+        Evaluator ev_coul(ctx_span, Operator::coulomb, 0, 0.0);
+        Evaluator ev_yuk(ctx_span, Operator::yukawa, 0, 0.0, 0.5);
+        expect(throws<libaoint::bad_params>([&] { eng_coul.set_params_checked(0.5); }) &&
+                   throws<libaoint::bad_params>([&] { ev_coul.set_params_checked(0.5); }) &&
+                   throws<std::invalid_argument>(
+                       [&] { eng_yuk.set_params_checked(std::numeric_limits<double>::quiet_NaN()); }) &&
+                   throws<std::invalid_argument>(
+                       [&] { ev_yuk.set_params_checked(std::numeric_limits<double>::quiet_NaN()); }),
+               "set_params_checked strictly rejects unexpected params and NaN values");
+        eng_coul.set_params_checked(default_parameters{});
+        ev_coul.set_params_checked(default_parameters{});
+        eng_yuk.set_params_checked(0.75);
+        ev_yuk.set_params_checked(0.75);
+        double v_eng = eng_yuk.compute(sh_arr[0], sh_arr[0], sh_arr[0], sh_arr[0])[0][0];
+        double v_ev = 0.0;
+        ev_yuk.compute2(0, 0, 0, 0, &v_ev, ws);
+        expect(std::abs(v_eng - v_ev) < 1e-15,
+               "Engine::set_params_checked and Evaluator::set_params_checked update omega consistently");
+
+        // 3. Zero-copy `std::shared_ptr<const ShellBlockNorms>` `Deriv1Screener` & `Deriv2Screener`
+        std::array<double, 16> D_small{};
+        for (std::size_t i = 0; i < 4; ++i) D_small[i * 4 + i] = 0.35;
+        auto shared_norms = std::make_shared<const ShellBlockNorms>(
+            compute_shell_block_norms(ctx_span, D_small.data()));
+        SchwarzBounds sb2(ctx_span, Operator::coulomb, 2);
+        Deriv1Screener d1_val(sb2, 1e-10, *shared_norms);
+        Deriv1Screener d1_ptr(sb2, 1e-10, shared_norms);
+        Deriv2Screener d2_val(sb2, 1e-10, *shared_norms);
+        Deriv2Screener d2_ptr(sb2, 1e-10, shared_norms);
+        std::size_t n1_val = 0, n1_ptr = 0, n2_val = 0, n2_ptr = 0;
+        d1_val.for_each_candidate([&](const Deriv1QuartetCandidate&) { ++n1_val; });
+        d1_ptr.for_each_candidate([&](const Deriv1QuartetCandidate&) { ++n1_ptr; });
+        d2_val.for_each_candidate([&](const Deriv2QuartetCandidate&) { ++n2_val; });
+        d2_ptr.for_each_candidate([&](const Deriv2QuartetCandidate&) { ++n2_ptr; });
+        expect(n1_val > 0 && n1_val == n1_ptr && n2_val > 0 && n2_val == n2_ptr &&
+                   throws<std::invalid_argument>([&] {
+                       Deriv1Screener bad(sb2, 1e-10, std::shared_ptr<const ShellBlockNorms>{});
+                       (void)bad;
+                   }) &&
+                   throws<std::invalid_argument>([&] {
+                       Deriv2Screener bad(sb2, 1e-10, std::shared_ptr<const ShellBlockNorms>{});
+                       (void)bad;
+                   }),
+               "zero-copy shared_ptr<const ShellBlockNorms> screeners match by-value screeners and reject null");
+
+        // 4. `Workspace` pair-cache epoch invalidation across UID registry reset (`finalize/initialize` & rollover)
+        {
+            Workspace persistent_ws;
+            ThreeCenterOverlapEngine o3(0, 0);
+            const Shell s_first({1.2}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+            double v_first = 0.0;
+            o3.compute(s_first, s_first, s_first, &v_first, persistent_ws);
+
+            // Reset thread-local UID registry via finalize()+initialize() while keeping persistent_ws alive:
+            // the next fresh Shell receives UID 1 in `thread_local_reg`, which MUST NOT collide with s_first!
+            libaoint::finalize();
+            libaoint::initialize();
+            const Shell s_second({4.8}, {{0, false, {1.0}}}, {{0.4, -0.3, 0.2}});
+            double v_second_persistent = 0.0, v_second_fresh = 0.0;
+            Workspace fresh_ws;
+            o3.compute(s_second, s_second, s_second, &v_second_persistent, persistent_ws);
+            o3.compute(s_second, s_second, s_second, &v_second_fresh, fresh_ws);
+            expect(std::abs(v_first - v_second_fresh) > 0.1 &&
+                       std::abs(v_second_persistent - v_second_fresh) < 1e-15,
+                   "persistent Workspace invalidates thread_local_reg pair cache across finalize/initialize");
+
+            // Also force UID rollover past kMaxShells (4096) while keeping persistent_ws alive
+            for (int k = 0; k < 4110; ++k) {
+                const Shell s_k({0.5 + 0.001 * static_cast<double>(k)},
+                                {{0, false, {1.0}}},
+                                {{0.001 * static_cast<double>(k), 0.0, 0.0}});
+                double tmp = 0.0;
+                o3.compute(s_k, s_k, s_k, &tmp, persistent_ws);
+            }
+            const Shell s_after({3.7}, {{0, false, {1.0}}}, {{-0.2, 0.5, -0.1}});
+            double v_after_persistent = 0.0, v_after_fresh = 0.0;
+            Workspace fresh_ws2;
+            o3.compute(s_after, s_after, s_after, &v_after_persistent, persistent_ws);
+            o3.compute(s_after, s_after, s_after, &v_after_fresh, fresh_ws2);
+            expect(std::abs(v_after_persistent - v_after_fresh) < 1e-15,
+                   "persistent Workspace invalidates thread_local_reg pair cache across 4096-shell UID rollover");
+        }
+    }
+
     libaoint::finalize();
     std::printf("%s\n", g_failed == 0 ? "ALL PASSED" : "FAILURES");
     return g_failed == 0 ? 0 : 1;

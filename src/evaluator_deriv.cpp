@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // `libaoint::Evaluator` atom-grouped translational-invariance planning and
-// masked 1st / 2nd derivative evaluation drivers.
+// masked 1st / 2nd derivative evaluation drivers across 4c (`xx_xx`),
+// 3c (`xs_xx`, `xx_xs`), and 2c (`xs_xs`) two-body brakets.
 
 #include "evaluator_internal.hpp"
 
@@ -21,135 +22,6 @@
 namespace libaoint {
 
 namespace {
-
-inline void check_quartet_shell_indices(
-    const detail::BasisContextImpl& bra_impl,
-    const detail::BasisContextImpl& ket_impl,
-    int i, int j, int k, int l,
-    const char* caller)
-{
-    const auto nb = bra_impl.engine_shells.size();
-    const auto nk = ket_impl.engine_shells.size();
-    if (i < 0 || static_cast<std::size_t>(i) >= nb ||
-        j < 0 || static_cast<std::size_t>(j) >= nb ||
-        k < 0 || static_cast<std::size_t>(k) >= nk ||
-        l < 0 || static_cast<std::size_t>(l) >= nk) {
-        throw std::out_of_range(std::string(caller) + ": shell index out of range");
-    }
-}
-
-struct TwoBodySlotView {
-    unsigned real_mask = 0xFu;
-    std::array<int, 4> atoms{{-1, -1, -1, -1}};
-    std::array<const engine::md_eri::Shell*, 4> kshells{};
-    std::array<engine::ShellAxisMode, 4> modes{};
-    std::size_t out_size = 1u;
-};
-
-TwoBodySlotView resolve_two_body_slot_view(
-    const EvaluatorImpl& ev,
-    int i, int j, int k, int l,
-    engine::md_eri::Shell& unit_bra,
-    engine::md_eri::Shell& unit_ket,
-    const char* caller)
-{
-    const auto& b_impl = detail::impl_of(ev.bra_basis);
-    const auto& k_impl = detail::impl_of(ev.ket_basis);
-    const auto nb = b_impl.engine_shells.size();
-    const auto nk = k_impl.engine_shells.size();
-
-    auto check_bra = [&](int s) {
-        if (s < 0 || static_cast<std::size_t>(s) >= nb) {
-            throw std::out_of_range(std::string(caller) + ": shell index out of range");
-        }
-        return static_cast<std::size_t>(s);
-    };
-    auto check_ket = [&](int s) {
-        if (s < 0 || static_cast<std::size_t>(s) >= nk) {
-            throw std::out_of_range(std::string(caller) + ": shell index out of range");
-        }
-        return static_cast<std::size_t>(s);
-    };
-
-    TwoBodySlotView v;
-    switch (ev.braket) {
-    case BraKet::xx_xx: {
-        const auto si = check_bra(i);
-        const auto sj = check_bra(j);
-        const auto sk = check_ket(k);
-        const auto sl = check_ket(l);
-        v.real_mask = 0b1111u;
-        v.atoms = {
-            b_impl.shell2atom[si], b_impl.shell2atom[sj],
-            k_impl.shell2atom[sk], k_impl.shell2atom[sl],
-        };
-        v.kshells = {
-            &b_impl.engine_shells[si], &b_impl.engine_shells[sj],
-            &k_impl.engine_shells[sk], &k_impl.engine_shells[sl],
-        };
-        v.modes = {ev.bra_modes[si], ev.bra_modes[sj], ev.ket_modes[sk], ev.ket_modes[sl]};
-        v.out_size = b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
-                     k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
-        return v;
-    }
-    case BraKet::xs_xx: {
-        const auto si = check_bra(i);
-        const auto sk = check_ket(k);
-        const auto sl = check_ket(l);
-        unit_bra.center = b_impl.engine_shells[si].center;
-        v.real_mask = 0b1101u;
-        v.atoms = {b_impl.shell2atom[si], -1, k_impl.shell2atom[sk], k_impl.shell2atom[sl]};
-        v.kshells = {
-            &b_impl.engine_shells[si], &unit_bra,
-            &k_impl.engine_shells[sk], &k_impl.engine_shells[sl],
-        };
-        v.modes = {
-            ev.bra_modes[si], engine::ShellAxisMode::uniform_cartesian,
-            ev.ket_modes[sk], ev.ket_modes[sl],
-        };
-        v.out_size = b_impl.shell_sizes[si] * k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
-        return v;
-    }
-    case BraKet::xx_xs: {
-        const auto si = check_bra(i);
-        const auto sj = check_bra(j);
-        const auto sk = check_ket(k);
-        unit_ket.center = k_impl.engine_shells[sk].center;
-        v.real_mask = 0b0111u;
-        v.atoms = {b_impl.shell2atom[si], b_impl.shell2atom[sj], k_impl.shell2atom[sk], -1};
-        v.kshells = {
-            &b_impl.engine_shells[si], &b_impl.engine_shells[sj],
-            &k_impl.engine_shells[sk], &unit_ket,
-        };
-        v.modes = {
-            ev.bra_modes[si], ev.bra_modes[sj],
-            ev.ket_modes[sk], engine::ShellAxisMode::uniform_cartesian,
-        };
-        v.out_size = b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] * k_impl.shell_sizes[sk];
-        return v;
-    }
-    case BraKet::xs_xs: {
-        const auto si = check_bra(i);
-        const auto sk = check_ket(k);
-        unit_bra.center = b_impl.engine_shells[si].center;
-        unit_ket.center = k_impl.engine_shells[sk].center;
-        v.real_mask = 0b0101u;
-        v.atoms = {b_impl.shell2atom[si], -1, k_impl.shell2atom[sk], -1};
-        v.kshells = {
-            &b_impl.engine_shells[si], &unit_bra,
-            &k_impl.engine_shells[sk], &unit_ket,
-        };
-        v.modes = {
-            ev.bra_modes[si], engine::ShellAxisMode::uniform_cartesian,
-            ev.ket_modes[sk], engine::ShellAxisMode::uniform_cartesian,
-        };
-        v.out_size = b_impl.shell_sizes[si] * k_impl.shell_sizes[sk];
-        return v;
-    }
-    default:
-        throw std::logic_error(std::string(caller) + ": requires a two-body braket");
-    }
-}
 
 inline void validate_atom_group_plan(
     int group_count,
@@ -204,6 +76,36 @@ void check_no_output_aliasing(
     }
 }
 
+int choose_skipped_atom_group(
+    BraKet braket,
+    int deriv_order,
+    const engine::QuartetConfig& cfg,
+    const TwoBodySlotView& view,
+    int group_count,
+    const std::array<std::uint8_t, 4>& center_mask_of_group) noexcept
+{
+    if (braket == BraKet::xs_xs) {
+        // 2-centre DF (group 0 = bra shell P, group 1 = ket shell Q): omit Q so P
+        // is evaluated directly by the 2-centre DF Hermite block evaluator.
+        return 1;
+    }
+    if (braket != BraKet::xx_xx && group_count == 3) {
+        const int dropped_pos =
+            detail::choose_dropped_center_2body(cfg, view.kshells, deriv_order, view.real_mask);
+        if (dropped_pos >= 0) {
+            for (int g = 0; g < group_count; ++g) {
+                if (center_mask_of_group[static_cast<std::size_t>(g)] &
+                    static_cast<std::uint8_t>(1u << dropped_pos)) {
+                    return g;
+                }
+            }
+        }
+        return group_count - 1;
+    }
+    return detail::choose_dropped_atom_group_2body(
+        cfg, view.kshells, deriv_order, group_count, center_mask_of_group);
+}
+
 }  // namespace
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms(
@@ -222,10 +124,10 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
         throw std::invalid_argument(
             "libaoint::Evaluator::plan_deriv1_atoms: threshold and density_factor must be valid finite numbers");
     }
+    const int req_d = std::max(1, impl_->deriv_order);
     if (bounds != nullptr) {
-        impl_->validate_schwarz_bounds(
-            *bounds, "libaoint::Evaluator::plan_deriv1_atoms",
-            std::max(1, impl_->deriv_order));
+        impl_->ensure_schwarz_bounds_valid(
+            *bounds, "libaoint::Evaluator::plan_deriv1_atoms", req_d);
     }
 
     engine::md_eri::Shell unit_bra, unit_ket;
@@ -233,8 +135,8 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
         detail::make_unit_shell({0.0, 0.0, 0.0}, unit_bra);
         detail::make_unit_shell({0.0, 0.0, 0.0}, unit_ket);
     }
-    const auto view = resolve_two_body_slot_view(
-        *impl_, i, j, k, l, unit_bra, unit_ket, "libaoint::Evaluator::plan_deriv1_atoms");
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, unit_bra, unit_ket, "libaoint::Evaluator::plan_deriv1_atoms");
 
     const auto groups = detail::group_quartet_atoms(view.atoms, view.real_mask);
     QuartetAtomPlan plan;
@@ -250,27 +152,8 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     }
 
     const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
-    if (impl_->braket == BraKet::xs_xs) {
-        // 2-centre DF (group 0 = bra shell P, group 1 = ket shell Q): omit Q so P
-        // is evaluated directly by the 2-centre DF Hermite block evaluator.
-        plan.skipped_group = 1;
-    } else if (impl_->braket != BraKet::xx_xx && plan.group_count == 3) {
-        const int dropped_pos =
-            detail::choose_dropped_center_2body(cfg, view.kshells, 1, view.real_mask);
-        plan.skipped_group = plan.group_count - 1;
-        if (dropped_pos >= 0) {
-            for (int g = 0; g < plan.group_count; ++g) {
-                if (plan.center_mask_of_group[static_cast<std::size_t>(g)] &
-                    static_cast<std::uint8_t>(1u << dropped_pos)) {
-                    plan.skipped_group = g;
-                    break;
-                }
-            }
-        }
-    } else {
-        plan.skipped_group = detail::choose_dropped_atom_group_2body(
-            cfg, view.kshells, 1, plan.group_count, plan.center_mask_of_group);
-    }
+    plan.skipped_group = choose_skipped_atom_group(
+        impl_->braket, 1, cfg, view, plan.group_count, plan.center_mask_of_group);
 
     for (int g = 0; g < plan.group_count; ++g) {
         plan.axis_mask_of_group[static_cast<std::size_t>(g)] =
@@ -281,9 +164,8 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms(
     const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
         if (bounds == nullptr) {
-            impl_->validate_schwarz_bounds(
-                *eff_bounds, "libaoint::Evaluator::plan_deriv1_atoms",
-                std::max(1, impl_->deriv_order));
+            impl_->ensure_schwarz_bounds_valid(
+                *eff_bounds, "libaoint::Evaluator::plan_deriv1_atoms", req_d);
         }
         detail::apply_deriv1_bound_screening_2body(
             *eff_bounds, impl_->braket, i, j, k, l, threshold, density_factor, plan);
@@ -298,15 +180,11 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms_3c(
     double threshold,
     double density_factor) const
 {
-    (void)require_evaluator_impl(impl_);
-    if (impl_->braket == BraKet::xs_xx) {
-        return plan_deriv1_atoms(s1, -1, s2, s3, initial_axis_mask, bounds, threshold, density_factor);
-    }
-    if (impl_->braket == BraKet::xx_xs) {
-        return plan_deriv1_atoms(s1, s2, s3, -1, initial_axis_mask, bounds, threshold, density_factor);
-    }
-    throw std::logic_error(
-        "libaoint::Evaluator::plan_deriv1_atoms_3c: requires BraKet::xs_xx or BraKet::xx_xs");
+    const auto slots = require_evaluator_impl(impl_).map_3c_slots(
+        s1, s2, s3, "libaoint::Evaluator::plan_deriv1_atoms_3c");
+    return plan_deriv1_atoms(
+        slots[0], slots[1], slots[2], slots[3],
+        initial_axis_mask, bounds, threshold, density_factor);
 }
 
 QuartetAtomPlan Evaluator::plan_deriv1_atoms_2c(
@@ -316,12 +194,11 @@ QuartetAtomPlan Evaluator::plan_deriv1_atoms_2c(
     double threshold,
     double density_factor) const
 {
-    (void)require_evaluator_impl(impl_);
-    if (impl_->braket != BraKet::xs_xs) {
-        throw std::logic_error(
-            "libaoint::Evaluator::plan_deriv1_atoms_2c: requires BraKet::xs_xs");
-    }
-    return plan_deriv1_atoms(p, -1, q, -1, initial_axis_mask, bounds, threshold, density_factor);
+    const auto slots = require_evaluator_impl(impl_).map_2c_slots(
+        p, q, "libaoint::Evaluator::plan_deriv1_atoms_2c");
+    return plan_deriv1_atoms(
+        slots[0], slots[1], slots[2], slots[3],
+        initial_axis_mask, bounds, threshold, density_factor);
 }
 
 bool Evaluator::compute_deriv1_masked(
@@ -340,10 +217,9 @@ bool Evaluator::compute_deriv1_masked(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = detail::impl_of(impl_->bra_basis);
-    const auto& k_impl = detail::impl_of(impl_->ket_basis);
-    check_quartet_shell_indices(
-        b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv1_masked");
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
+        "libaoint::Evaluator::compute_deriv1_masked");
 
     unsigned eff_mask = 0;
     for (int c = 0; c < 4; ++c) {
@@ -357,14 +233,6 @@ bool Evaluator::compute_deriv1_masked(
     if (eff_mask == 0) return false;
     if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const std::size_t out_size =
-        b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
-        k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
-
     std::array<double*, 12> active_out{};
     for (int c = 0; c < 4; ++c) {
         if ((eff_mask & (1u << c)) == 0) continue;
@@ -374,30 +242,18 @@ bool Evaluator::compute_deriv1_masked(
         }
     }
     check_no_output_aliasing(
-        active_out.data(), active_out.size(), out_size,
+        active_out.data(), active_out.size(), view.out_size,
         "libaoint::Evaluator::compute_deriv1_masked");
 
     if (impl_->baked.zero_two_body) {
         for (double* p : active_out) {
-            if (p != nullptr) std::fill_n(p, out_size, 0.0);
+            if (p != nullptr) std::fill_n(p, view.out_size, 0.0);
         }
         return true;
     }
 
-    const engine::QuartetConfig cfg = impl_->make_quartet_config({
-        impl_->bra_modes[si],
-        impl_->bra_modes[sj],
-        impl_->ket_modes[sk],
-        impl_->ket_modes[sl],
-    });
-    const std::array<const engine::md_eri::Shell*, 4> kshells{
-        &b_impl.engine_shells[si],
-        &b_impl.engine_shells[sj],
-        &k_impl.engine_shells[sk],
-        &k_impl.engine_shells[sl],
-    };
-
-    detail::evaluate_two_body_deriv1_masked(cfg, kshells, eff_mask, active_out);
+    const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
+    detail::evaluate_two_body_deriv1_masked(cfg, view.kshells, eff_mask, active_out);
     return true;
 }
 
@@ -417,8 +273,8 @@ bool Evaluator::compute_deriv1_atoms(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto view = resolve_two_body_slot_view(
-        *impl_, i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
         "libaoint::Evaluator::compute_deriv1_atoms");
 
     validate_atom_group_plan(
@@ -555,15 +411,9 @@ bool Evaluator::compute_deriv1_atoms_3c(
     Workspace& ws,
     double cutoff) const
 {
-    (void)require_evaluator_impl(impl_);
-    if (impl_->braket == BraKet::xs_xx) {
-        return compute_deriv1_atoms(s1, -1, s2, s3, plan, group_out, ws, cutoff);
-    }
-    if (impl_->braket == BraKet::xx_xs) {
-        return compute_deriv1_atoms(s1, s2, s3, -1, plan, group_out, ws, cutoff);
-    }
-    throw std::logic_error(
-        "libaoint::Evaluator::compute_deriv1_atoms_3c: requires BraKet::xs_xx or BraKet::xx_xs");
+    const auto slots = require_evaluator_impl(impl_).map_3c_slots(
+        s1, s2, s3, "libaoint::Evaluator::compute_deriv1_atoms_3c");
+    return compute_deriv1_atoms(slots[0], slots[1], slots[2], slots[3], plan, group_out, ws, cutoff);
 }
 
 bool Evaluator::compute_deriv1_atoms_2c(
@@ -573,12 +423,9 @@ bool Evaluator::compute_deriv1_atoms_2c(
     Workspace& ws,
     double cutoff) const
 {
-    (void)require_evaluator_impl(impl_);
-    if (impl_->braket != BraKet::xs_xs) {
-        throw std::logic_error(
-            "libaoint::Evaluator::compute_deriv1_atoms_2c: requires BraKet::xs_xs");
-    }
-    return compute_deriv1_atoms(p, -1, q, -1, plan, group_out, ws, cutoff);
+    const auto slots = require_evaluator_impl(impl_).map_2c_slots(
+        p, q, "libaoint::Evaluator::compute_deriv1_atoms_2c");
+    return compute_deriv1_atoms(slots[0], slots[1], slots[2], slots[3], plan, group_out, ws, cutoff);
 }
 
 bool Evaluator::compute_deriv2_masked(
@@ -597,10 +444,9 @@ bool Evaluator::compute_deriv2_masked(
     }
     impl_->ensure_ready_for_compute();
 
-    const auto& b_impl = detail::impl_of(impl_->bra_basis);
-    const auto& k_impl = detail::impl_of(impl_->ket_basis);
-    check_quartet_shell_indices(
-        b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv2_masked");
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
+        "libaoint::Evaluator::compute_deriv2_masked");
 
     const unsigned cmask = eval_center_mask & 0xFu;
     bool any_ptr = false;
@@ -619,37 +465,19 @@ bool Evaluator::compute_deriv2_masked(
     if (!any_ptr) return false;
     if (!impl_->pass_2body_screening(i, j, k, l, cutoff, ws_impl)) return false;
 
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const std::size_t out_size =
-        b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
-        k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
     check_no_output_aliasing(
-        active_out.data(), active_out.size(), out_size,
+        active_out.data(), active_out.size(), view.out_size,
         "libaoint::Evaluator::compute_deriv2_masked");
 
     if (impl_->baked.zero_two_body) {
         for (double* ptr : active_out) {
-            if (ptr != nullptr) std::fill_n(ptr, out_size, 0.0);
+            if (ptr != nullptr) std::fill_n(ptr, view.out_size, 0.0);
         }
         return true;
     }
 
-    const engine::QuartetConfig cfg = impl_->make_quartet_config({
-        impl_->bra_modes[si],
-        impl_->bra_modes[sj],
-        impl_->ket_modes[sk],
-        impl_->ket_modes[sl],
-    });
-    const std::array<const engine::md_eri::Shell*, 4> kshells{
-        &b_impl.engine_shells[si],
-        &b_impl.engine_shells[sj],
-        &k_impl.engine_shells[sk],
-        &k_impl.engine_shells[sl],
-    };
-    detail::evaluate_two_body_deriv2_masked(cfg, kshells, cmask, active_out);
+    const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
+    detail::evaluate_two_body_deriv2_masked(cfg, view.kshells, cmask, active_out);
     return true;
 }
 
@@ -660,30 +488,29 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
     double density_factor) const
 {
     (void)require_evaluator_impl(impl_);
-    if (impl_->braket != BraKet::xx_xx) {
+    if (!detail::is_2body_braket(impl_->braket)) {
         throw std::logic_error(
-            "libaoint::Evaluator::plan_deriv2_atoms: requires BraKet::xx_xx");
+            "libaoint::Evaluator::plan_deriv2_atoms: requires a two-body braket");
     }
     if (!std::isfinite(threshold) || !std::isfinite(density_factor) || density_factor < 0.0) {
         throw std::invalid_argument(
             "libaoint::Evaluator::plan_deriv2_atoms: threshold and density_factor must be valid finite numbers");
     }
+    const int req_d = std::max(2, impl_->deriv_order);
     if (bounds != nullptr) {
-        impl_->validate_schwarz_bounds(
-            *bounds, "libaoint::Evaluator::plan_deriv2_atoms",
-            std::max(2, impl_->deriv_order));
+        impl_->ensure_schwarz_bounds_valid(
+            *bounds, "libaoint::Evaluator::plan_deriv2_atoms", req_d);
     }
-    const auto& b_impl = detail::impl_of(impl_->bra_basis);
-    const auto& k_impl = detail::impl_of(impl_->ket_basis);
-    check_quartet_shell_indices(
-        b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::plan_deriv2_atoms");
 
-    const auto groups = detail::group_quartet_atoms({
-        b_impl.shell2atom[static_cast<std::size_t>(i)],
-        b_impl.shell2atom[static_cast<std::size_t>(j)],
-        k_impl.shell2atom[static_cast<std::size_t>(k)],
-        k_impl.shell2atom[static_cast<std::size_t>(l)],
-    });
+    engine::md_eri::Shell unit_bra, unit_ket;
+    if (impl_->braket != BraKet::xx_xx) {
+        detail::make_unit_shell({0.0, 0.0, 0.0}, unit_bra);
+        detail::make_unit_shell({0.0, 0.0, 0.0}, unit_ket);
+    }
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, unit_bra, unit_ket, "libaoint::Evaluator::plan_deriv2_atoms");
+
+    const auto groups = detail::group_quartet_atoms(view.atoms, view.real_mask);
     QuartetAtomHessianPlan plan;
     plan.group_count = groups.group_count;
     plan.atom_of_group = groups.atom_of_group;
@@ -695,24 +522,9 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
         return plan;
     }
 
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const std::array<const engine::md_eri::Shell*, 4> kshells{
-        &b_impl.engine_shells[si],
-        &b_impl.engine_shells[sj],
-        &k_impl.engine_shells[sk],
-        &k_impl.engine_shells[sl],
-    };
-    const engine::QuartetConfig cfg = impl_->make_quartet_config({
-        impl_->bra_modes[si],
-        impl_->bra_modes[sj],
-        impl_->ket_modes[sk],
-        impl_->ket_modes[sl],
-    });
-    plan.skipped_group = detail::choose_dropped_atom_group_2body(
-        cfg, kshells, 2, plan.group_count, plan.center_mask_of_group);
+    const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
+    plan.skipped_group = choose_skipped_atom_group(
+        impl_->braket, 2, cfg, view, plan.group_count, plan.center_mask_of_group);
 
     const int ncoord = 3 * plan.group_count;
     for (int p = 0; p < ncoord; ++p) {
@@ -729,14 +541,35 @@ QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms(
     const SchwarzBounds* eff_bounds = (bounds != nullptr) ? bounds : impl_->schwarz_bounds();
     if (eff_bounds != nullptr && threshold > 0.0) {
         if (bounds == nullptr) {
-            impl_->validate_schwarz_bounds(
-                *eff_bounds, "libaoint::Evaluator::plan_deriv2_atoms",
-                std::max(2, impl_->deriv_order));
+            impl_->ensure_schwarz_bounds_valid(
+                *eff_bounds, "libaoint::Evaluator::plan_deriv2_atoms", req_d);
         }
-        detail::apply_deriv2_bound_screening(
-            *eff_bounds, i, j, k, l, threshold, density_factor, plan);
+        detail::apply_deriv2_bound_screening_2body(
+            *eff_bounds, impl_->braket, i, j, k, l, threshold, density_factor, plan);
     }
     return plan;
+}
+
+QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms_3c(
+    int s1, int s2, int s3,
+    const SchwarzBounds* bounds,
+    double threshold,
+    double density_factor) const
+{
+    const auto slots = require_evaluator_impl(impl_).map_3c_slots(
+        s1, s2, s3, "libaoint::Evaluator::plan_deriv2_atoms_3c");
+    return plan_deriv2_atoms(slots[0], slots[1], slots[2], slots[3], bounds, threshold, density_factor);
+}
+
+QuartetAtomHessianPlan Evaluator::plan_deriv2_atoms_2c(
+    int p, int q,
+    const SchwarzBounds* bounds,
+    double threshold,
+    double density_factor) const
+{
+    const auto slots = require_evaluator_impl(impl_).map_2c_slots(
+        p, q, "libaoint::Evaluator::plan_deriv2_atoms_2c");
+    return plan_deriv2_atoms(slots[0], slots[1], slots[2], slots[3], bounds, threshold, density_factor);
 }
 
 bool Evaluator::compute_deriv2_atoms(
@@ -749,28 +582,22 @@ bool Evaluator::compute_deriv2_atoms(
     (void)require_evaluator_impl(impl_);
     auto& ws_impl = detail::impl_of(ws);
     const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
-    if (impl_->braket != BraKet::xx_xx || impl_->deriv_order != 2) [[unlikely]] {
+    if (!detail::is_2body_braket(impl_->braket) || impl_->deriv_order != 2) [[unlikely]] {
         throw std::logic_error(
-            "libaoint::Evaluator::compute_deriv2_atoms: requires BraKet::xx_xx and deriv_order == 2");
+            "libaoint::Evaluator::compute_deriv2_atoms: requires a two-body braket and deriv_order == 2");
     }
     impl_->ensure_ready_for_compute();
+
+    const auto view = impl_->resolve_two_body_slots(
+        i, j, k, l, ws_impl.unit_shells[0], ws_impl.unit_shells[1],
+        "libaoint::Evaluator::compute_deriv2_atoms");
+
     validate_atom_group_plan(
-        plan.group_count, plan.skipped_group, plan.center_mask_of_group, 0xFu,
+        plan.group_count, plan.skipped_group, plan.center_mask_of_group, view.real_mask,
         "libaoint::Evaluator::compute_deriv2_atoms");
     if (plan.group_count <= 1 || !plan.any_active) return false;
 
-    const auto& b_impl = detail::impl_of(impl_->bra_basis);
-    const auto& k_impl = detail::impl_of(impl_->ket_basis);
-    check_quartet_shell_indices(
-        b_impl, k_impl, i, j, k, l, "libaoint::Evaluator::compute_deriv2_atoms");
-
-    const auto si = static_cast<std::size_t>(i);
-    const auto sj = static_cast<std::size_t>(j);
-    const auto sk = static_cast<std::size_t>(k);
-    const auto sl = static_cast<std::size_t>(l);
-    const std::size_t out_size =
-        b_impl.shell_sizes[si] * b_impl.shell_sizes[sj] *
-        k_impl.shell_sizes[sk] * k_impl.shell_sizes[sl];
+    const std::size_t out_size = view.out_size;
 
     struct ExtraHessianAdd {
         double* dst;
@@ -796,13 +623,14 @@ bool Evaluator::compute_deriv2_atoms(
 
     const int ngroup = std::min(plan.group_count, 4);
     const int ncoord = 3 * ngroup;
+    const auto rmask8 = static_cast<std::uint8_t>(view.real_mask);
 
     for (int p = 0; p < ncoord; ++p) {
         const int g1 = p / 3;
         if (g1 == plan.skipped_group) continue;
         const int ax1 = p % 3;
         const std::uint8_t cm1 =
-            static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g1)] & 0x0Fu);
+            static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g1)] & rmask8);
         if (cm1 == 0u) continue;
 
         for (int q = p; q < ncoord; ++q) {
@@ -814,7 +642,7 @@ bool Evaluator::compute_deriv2_atoms(
 
             const int ax2 = q % 3;
             const std::uint8_t cm2 =
-                static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g2)] & 0x0Fu);
+                static_cast<std::uint8_t>(plan.center_mask_of_group[static_cast<std::size_t>(g2)] & rmask8);
             if (cm2 == 0u) continue;
             active_grp_ptrs[n_active_grp++] = dst;
 
@@ -890,20 +718,9 @@ bool Evaluator::compute_deriv2_atoms(
             if (ptr != nullptr) std::fill_n(ptr, out_size, 0.0);
         }
     } else {
-        const engine::QuartetConfig cfg = impl_->make_quartet_config({
-            impl_->bra_modes[si],
-            impl_->bra_modes[sj],
-            impl_->ket_modes[sk],
-            impl_->ket_modes[sl],
-        });
-        const std::array<const engine::md_eri::Shell*, 4> kshells{
-            &b_impl.engine_shells[si],
-            &b_impl.engine_shells[sj],
-            &k_impl.engine_shells[sk],
-            &k_impl.engine_shells[sl],
-        };
+        const engine::QuartetConfig cfg = impl_->make_quartet_config(view.modes);
         detail::evaluate_two_body_deriv2_masked(
-            cfg, kshells, eval_center_mask & 0xFu, slot_ptrs);
+            cfg, view.kshells, eval_center_mask & view.real_mask, slot_ptrs);
     }
 
     for (std::size_t e = 0; e < nextra; ++e) {
@@ -917,6 +734,30 @@ bool Evaluator::compute_deriv2_atoms(
         }
     }
     return true;
+}
+
+bool Evaluator::compute_deriv2_atoms_3c(
+    int s1, int s2, int s3,
+    const QuartetAtomHessianPlan& plan,
+    const std::array<double*, 144>& group_out,
+    Workspace& ws,
+    double cutoff) const
+{
+    const auto slots = require_evaluator_impl(impl_).map_3c_slots(
+        s1, s2, s3, "libaoint::Evaluator::compute_deriv2_atoms_3c");
+    return compute_deriv2_atoms(slots[0], slots[1], slots[2], slots[3], plan, group_out, ws, cutoff);
+}
+
+bool Evaluator::compute_deriv2_atoms_2c(
+    int p, int q,
+    const QuartetAtomHessianPlan& plan,
+    const std::array<double*, 144>& group_out,
+    Workspace& ws,
+    double cutoff) const
+{
+    const auto slots = require_evaluator_impl(impl_).map_2c_slots(
+        p, q, "libaoint::Evaluator::compute_deriv2_atoms_2c");
+    return compute_deriv2_atoms(slots[0], slots[1], slots[2], slots[3], plan, group_out, ws, cutoff);
 }
 
 }  // namespace libaoint

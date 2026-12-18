@@ -15,8 +15,11 @@
 #include "libaoint/config.h"
 #include "libaoint/schwarz.h"
 
+#include "ao_transform.cuh"
 #include "df_mo_deriv_kernels.cuh"
+#include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
+#include "linalg.cuh"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -42,198 +45,6 @@ inline constexpr std::size_t kMaxDfMoHalfBackDoubles = 16u << 20;       // 16M d
 inline constexpr std::size_t kMaxDfMoGammaSubDoubles = 8u << 20;        // 8M doubles (64 MB)
 inline constexpr std::size_t kMaxDfMoDerivOutDoubles = 32u << 20;       // 32M doubles (256 MB)
 inline constexpr std::size_t kMaxDfMoDerivScratchBytes = 128u << 20;    // 128 MB cap
-
-std::size_t checked_mul_dfmoderiv(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-bool dfmoderiv_buffers_overlap(
-    const double* a, std::size_t na,
-    const double* b, std::size_t nb) noexcept
-{
-    if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
-    std::less<const double*> lt{};
-    return lt(b, a + na) && lt(a, b + nb);
-}
-
-void validate_dfmoderiv_host_finite(
-    const double* ptr,
-    std::size_t len,
-    const char* name,
-    const char* caller)
-{
-    if (len == 0) return;
-    if (ptr == nullptr) {
-        throw std::invalid_argument(std::string(caller) + ": null " + name + " buffer");
-    }
-    for (std::size_t i = 0; i < len; ++i) {
-        if (!std::isfinite(ptr[i])) {
-            throw std::invalid_argument(
-                std::string(caller) + ": " + name + " contains non-finite values");
-        }
-    }
-}
-
-bool rsh_is_definite_sign_dfmoderiv(const GpuRshParams& rsh) noexcept
-{
-    if (rsh.is_zero()) return true;
-    const double s0 = rsh.full_scale;
-    const double s_inf = rsh.full_scale + (rsh.has_lr ? rsh.erf_scale : 0.0);
-    return (s0 >= 0.0 && s_inf >= 0.0) || (s0 <= 0.0 && s_inf <= 0.0);
-}
-
-std::unique_ptr<SchwarzBounds> build_auto_dfmoderiv_schwarz_bounds(
-    const BasisContext& obs_basis,
-    const BasisContext& aux_basis,
-    int deriv_order,
-    const GpuRshParams& rsh,
-    CartesianShellNormalization cart_norm,
-    SHGShellOrdering shg_order,
-    double& bound_scale_out)
-{
-    bound_scale_out = 1.0;
-    if (!rsh.has_lr && rsh.has_full) {
-        bound_scale_out = std::abs(rsh.full_scale);
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::coulomb, deriv_order,
-            default_parameters{}, cart_norm, shg_order);
-    }
-    if (rsh.has_lr && !rsh.has_full) {
-        bound_scale_out = std::abs(rsh.erf_scale);
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::erf_coulomb, deriv_order,
-            std::sqrt(rsh.omega2), cart_norm, shg_order);
-    }
-    if (rsh.has_lr && rsh.has_full) {
-        const double w = std::sqrt(rsh.omega2);
-        const std::array<double, 3> triple{{w, rsh.full_scale + rsh.erf_scale, rsh.full_scale}};
-        return std::make_unique<SchwarzBounds>(
-            obs_basis, aux_basis, Operator::erfx_coulomb, deriv_order,
-            triple, cart_norm, shg_order);
-    }
-    return std::make_unique<SchwarzBounds>(
-        obs_basis, aux_basis, Operator::coulomb, deriv_order,
-        default_parameters{}, cart_norm, shg_order);
-}
-
-// Computes `max_{col in [col0, col1)} sum_{mu in sh} |C[mu * ld + col]|` for each shell `sh`.
-std::vector<double> compute_obs_shell_mo_col_l1_max(
-    const BasisContext& obs_basis,
-    const double* C_mo,
-    std::size_t ld,
-    std::size_t col0,
-    std::size_t col1)
-{
-    const int nsh = obs_basis.nshells();
-    const auto& sh2bf = obs_basis.shell2bf();
-    std::vector<double> out(static_cast<std::size_t>(nsh), 0.0);
-    if (col0 >= col1 || C_mo == nullptr) return out;
-    const std::size_t ncols = col1 - col0;
-    std::vector<double> col_sums(ncols, 0.0);
-    for (int s = 0; s < nsh; ++s) {
-        std::fill(col_sums.begin(), col_sums.end(), 0.0);
-        const std::size_t bf0 = sh2bf[static_cast<std::size_t>(s)];
-        const std::size_t sz = obs_basis.shell_size(s);
-        for (std::size_t a = 0; a < sz; ++a) {
-            const double* row = C_mo + (bf0 + a) * ld + col0;
-            for (std::size_t c = 0; c < ncols; ++c) {
-                col_sums[c] += std::abs(row[c]);
-            }
-        }
-        double mx = 0.0;
-        for (const double v : col_sums) {
-            if (v > mx) mx = v;
-        }
-        out[static_cast<std::size_t>(s)] = mx;
-    }
-    return out;
-}
-
-// ---------------------------------------------------------------------------
-// 1. Batched register-blocked FP64 GPU GEMM for half-backtransform:
-//    `U_sub[(P_rel * nbf + mu) * sub_nket + q] =
-//         sum_{p = 0..nmo_bra-1} C_bra[mu * nmo_bra + p] * Gamma_sub[(P_rel * nmo_bra + p) * sub_nket + q]`
-//    Static shared memory: `(64*17 + 16*65) * 8` = 17,024 B (`16.63 KB < 48 KB`).
-// ---------------------------------------------------------------------------
-__global__ __launch_bounds__(kDfMoDerivGemmThreads) void df_mo_half_backtransform_gemm_kernel(
-    const double* __restrict__ C_bra,
-    const double* __restrict__ Gamma_sub,
-    std::size_t nbf,
-    std::size_t nmo_bra,
-    std::size_t sub_nket,
-    std::size_t tiles_mu,
-    std::size_t tiles_q,
-    std::size_t total_tiles,
-    double* __restrict__ U_sub_out)
-{
-    __shared__ double s_A[64][17];
-    __shared__ double s_B[16][65];
-
-    const int tid = static_cast<int>(threadIdx.x);
-    const int tx = tid & 15;
-    const int ty = tid >> 4;
-    const std::size_t tiles_per_aux = tiles_mu * tiles_q;
-
-    for (std::size_t tile_idx = static_cast<std::size_t>(blockIdx.x);
-         tile_idx < total_tiles;
-         tile_idx += static_cast<std::size_t>(gridDim.x)) {
-        const std::size_t P_rel = tile_idx / tiles_per_aux;
-        const std::size_t rem = tile_idx % tiles_per_aux;
-        const std::size_t row0 = (rem / tiles_q) * 64u;
-        const std::size_t col0 = (rem % tiles_q) * 64u;
-
-        const double* B_mat = Gamma_sub + P_rel * nmo_bra * sub_nket;
-        double* C_mat = U_sub_out + P_rel * nbf * sub_nket;
-
-        double acc[4][4]{};
-
-        for (std::size_t k0 = 0; k0 < nmo_bra; k0 += 16u) {
-            for (int i = tid; i < 64 * 16; i += kDfMoDerivGemmThreads) {
-                const int r = i >> 4;
-                const int c = i & 15;
-                const std::size_t gr = row0 + static_cast<std::size_t>(r);
-                const std::size_t gc = k0 + static_cast<std::size_t>(c);
-                s_A[r][c] = (gr < nbf && gc < nmo_bra) ? C_bra[gr * nmo_bra + gc] : 0.0;
-            }
-            for (int i = tid; i < 16 * 64; i += kDfMoDerivGemmThreads) {
-                const int r = i >> 6;
-                const int c = i & 63;
-                const std::size_t gr = k0 + static_cast<std::size_t>(r);
-                const std::size_t gc = col0 + static_cast<std::size_t>(c);
-                s_B[r][c] = (gr < nmo_bra && gc < sub_nket) ? B_mat[gr * sub_nket + gc] : 0.0;
-            }
-            __syncthreads();
-
-            for (int kk = 0; kk < 16; ++kk) {
-                double a_reg[4];
-                double b_reg[4];
-                for (int ir = 0; ir < 4; ++ir) a_reg[ir] = s_A[ty * 4 + ir][kk];
-                for (int ic = 0; ic < 4; ++ic) b_reg[ic] = s_B[kk][tx * 4 + ic];
-                for (int ir = 0; ir < 4; ++ir) {
-                    for (int ic = 0; ic < 4; ++ic) {
-                        acc[ir][ic] = std::fma(a_reg[ir], b_reg[ic], acc[ir][ic]);
-                    }
-                }
-            }
-            __syncthreads();
-        }
-
-        for (int ir = 0; ir < 4; ++ir) {
-            const std::size_t gr = row0 + static_cast<std::size_t>(ty * 4 + ir);
-            if (gr >= nbf) continue;
-            for (int ic = 0; ic < 4; ++ic) {
-                const std::size_t gc = col0 + static_cast<std::size_t>(tx * 4 + ic);
-                if (gc < sub_nket) {
-                    C_mat[gr * sub_nket + gc] = acc[ir][ic];
-                }
-            }
-        }
-    }
-}
 
 // Shared device helper inside Tier-2 `mo_deriv1` and `mo_deriv2` kernels:
 // builds folded `W^AO[dim_p, dim_hi, dim_lo]` from `d_U_sub` and `d_C_ket_sub`
@@ -331,39 +142,7 @@ __device__ inline const double* build_df3c_mo_folded_weight_block_device(
         static_cast<GpuAxisMode>(s_hi.axis_mode),
         static_cast<GpuAxisMode>(s_lo.axis_mode),
     };
-    int dims[3] = {dim_p, dim_hi, dim_lo};
-    double* cur = buf0;
-    double* nxt = buf1;
-    bool scaled = false;
-
-    for (int ax = 2; ax >= 0; --ax) {
-        const int l = l_arr[ax];
-        const GpuAxisMode mode = m_arr[ax];
-        if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-            (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-            continue;
-        }
-        int outer = 1;
-        int inner = 1;
-        for (int k = 0; k < ax; ++k) outer *= dims[k];
-        for (int k = ax + 1; k < 3; ++k) inner *= dims[k];
-        transform_df3c_axis_transpose_block_device(
-            l, mode, outer, inner, scaled ? 1.0 : prescale, ftab, cur, nxt);
-        __syncthreads();
-        dims[ax] = gpu_ncart(l);
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (!scaled && prescale != 1.0) {
-        const int tot = dims[0] * dims[1] * dims[2];
-        for (int idx = tid; idx < tot; idx += kDfMoDerivThreads) {
-            cur[idx] *= prescale;
-        }
-        __syncthreads();
-    }
-    return cur;
+    return block_transform_naxis_transpose_device<3>(l_arr, m_arr, prescale, ftab, buf0, buf1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,19 +804,12 @@ __global__ __launch_bounds__(kDfMoDerivThreads) void df_3c_mo_transform_deriv1_t
             }
         }
 
-        const auto mode_p = static_cast<GpuAxisMode>(sp.axis_mode);
-        const auto mode_hi = static_cast<GpuAxisMode>(s_hi.axis_mode);
-        const auto mode_lo = static_cast<GpuAxisMode>(s_lo.axis_mode);
-        const bool xf_lo =
-            !(l_lo == 0 || mode_lo == GpuAxisMode::xl_cartesian ||
-              (l_lo == 1 && mode_lo == GpuAxisMode::uniform_cartesian));
-        const bool xf_hi =
-            !(l_hi == 0 || mode_hi == GpuAxisMode::xl_cartesian ||
-              (l_hi == 1 && mode_hi == GpuAxisMode::uniform_cartesian));
-        const bool xf_p =
-            !(lp == 0 || mode_p == GpuAxisMode::xl_cartesian ||
-              (lp == 1 && mode_p == GpuAxisMode::uniform_cartesian));
-
+        const int l_arr[3] = {lp, l_hi, l_lo};
+        const GpuAxisMode m_arr[3] = {
+            static_cast<GpuAxisMode>(sp.axis_mode),
+            static_cast<GpuAxisMode>(s_hi.axis_mode),
+            static_cast<GpuAxisMode>(s_lo.axis_mode),
+        };
         const int dim_p = sp.dim_out;
         const int dim_hi = s_hi.dim_out;
         const int dim_lo = s_lo.dim_out;
@@ -1069,52 +841,8 @@ __global__ __launch_bounds__(kDfMoDerivThreads) void df_3c_mo_transform_deriv1_t
                 }
                 __syncthreads();
 
-                double* cur = work0;
-                double* nxt = work1;
-                int cur_lo = n_lo;
-                int cur_hi = n_hi;
-                bool scaled = false;
-
-                if (xf_lo) {
-                    transform_df3c_half_axis_block_device(
-                        l_lo, mode_lo, np * n_hi, 1, prescale, *tables.fused_xform, cur, nxt);
-                    __syncthreads();
-                    cur_lo = dim_lo;
-                    scaled = true;
-                    double* tmp = cur;
-                    cur = nxt;
-                    nxt = tmp;
-                }
-                if (xf_hi) {
-                    transform_df3c_half_axis_block_device(
-                        l_hi, mode_hi, np, cur_lo, scaled ? 1.0 : prescale,
-                        *tables.fused_xform, cur, nxt);
-                    __syncthreads();
-                    cur_hi = dim_hi;
-                    scaled = true;
-                    double* tmp = cur;
-                    cur = nxt;
-                    nxt = tmp;
-                }
-                if (xf_p) {
-                    transform_df3c_half_axis_block_device(
-                        lp, mode_p, 1, cur_hi * cur_lo, scaled ? 1.0 : prescale,
-                        *tables.fused_xform, cur, nxt);
-                    __syncthreads();
-                    scaled = true;
-                    double* tmp = cur;
-                    cur = nxt;
-                    nxt = tmp;
-                }
-                if (!scaled && prescale != 1.0) {
-                    const int tot = dim_p * cur_hi * cur_lo;
-                    for (int idx = tid; idx < tot; idx += kDfMoDerivThreads) {
-                        cur[idx] *= prescale;
-                    }
-                    __syncthreads();
-                }
-
-                const double* blk = cur;
+                const double* blk = block_transform_naxis_scaled_device<3>(
+                    l_arr, m_arr, prescale, *tables.fused_xform, work0, work1);
                 double* coord_dst = d_B_mo_deriv_out + (x - sub_c0) * coord_plane_elems;
 
                 for (std::size_t q0 = 0;
@@ -1272,28 +1000,28 @@ void contract_3c_mo_deriv_common(
     const std::size_t nbf = obs_basis.nbf();
     const int natoms = std::max(0, std::max(obs_basis.natoms(), aux_basis.natoms()));
     const std::size_t ncoords =
-        checked_mul_dfmoderiv(3u, static_cast<std::size_t>(natoms), caller);
+        checked_mul_size(3u, static_cast<std::size_t>(natoms), caller);
     const std::size_t out_elems =
-        (required_deriv == 1) ? ncoords : checked_mul_dfmoderiv(ncoords, ncoords, caller);
+        (required_deriv == 1) ? ncoords : checked_mul_size(ncoords, ncoords, caller);
 
-    const std::size_t c_bra_elems = checked_mul_dfmoderiv(nbf, nmo_bra, caller);
-    const std::size_t c_ket_elems = checked_mul_dfmoderiv(nbf, nmo_ket, caller);
-    const std::size_t mo_pair_elems = checked_mul_dfmoderiv(nmo_bra, nmo_ket, caller);
-    const std::size_t gamma_elems = checked_mul_dfmoderiv(naux_sub, mo_pair_elems, caller);
+    const std::size_t c_bra_elems = checked_mul_size(nbf, nmo_bra, caller);
+    const std::size_t c_ket_elems = checked_mul_size(nbf, nmo_ket, caller);
+    const std::size_t mo_pair_elems = checked_mul_size(nmo_bra, nmo_ket, caller);
+    const std::size_t gamma_elems = checked_mul_size(naux_sub, mo_pair_elems, caller);
 
-    validate_dfmoderiv_host_finite(C_bra_mo, c_bra_elems, "C_bra_mo", caller);
+    validate_host_finite(C_bra_mo, c_bra_elems, "C_bra_mo", caller);
     if (C_ket_mo != C_bra_mo || c_ket_elems != c_bra_elems) {
-        validate_dfmoderiv_host_finite(C_ket_mo, c_ket_elems, "C_ket_mo", caller);
+        validate_host_finite(C_ket_mo, c_ket_elems, "C_ket_mo", caller);
     }
-    validate_dfmoderiv_host_finite(Gamma_mo, gamma_elems, "Gamma_mo", caller);
+    validate_host_finite(Gamma_mo, gamma_elems, "Gamma_mo", caller);
 
     if (out_elems > 0) {
         if (out_buf == nullptr) {
             throw std::invalid_argument(std::string(caller) + ": null output buffer");
         }
-        if (dfmoderiv_buffers_overlap(C_bra_mo, c_bra_elems, out_buf, out_elems) ||
-            dfmoderiv_buffers_overlap(C_ket_mo, c_ket_elems, out_buf, out_elems) ||
-            dfmoderiv_buffers_overlap(Gamma_mo, gamma_elems, out_buf, out_elems)) {
+        if (buffers_overlap(C_bra_mo, c_bra_elems, out_buf, out_elems) ||
+            buffers_overlap(C_ket_mo, c_ket_elems, out_buf, out_elems) ||
+            buffers_overlap(Gamma_mo, gamma_elems, out_buf, out_elems)) {
             throw std::invalid_argument(
                 std::string(caller) + ": input and output buffers must not overlap");
         }
@@ -1355,9 +1083,9 @@ void contract_3c_mo_deriv_common(
     double sb_scale = 1.0;
     if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
-        rsh_is_definite_sign_dfmoderiv(rsh)) {
-        auto_sb = build_auto_dfmoderiv_schwarz_bounds(
-            obs_basis, aux_basis, required_deriv, rsh,
+        rsh_is_definite_sign(rsh)) {
+        auto_sb = build_auto_3c_rsh_schwarz_bounds(
+            obs_basis, aux_basis, rsh, required_deriv,
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             sb_scale);
@@ -1399,7 +1127,7 @@ void contract_3c_mo_deriv_common(
     }
 
     const std::vector<double> b_bra_sh =
-        compute_obs_shell_mo_col_l1_max(obs_basis, C_bra_mo, nmo_bra, 0u, nmo_bra);
+        compute_shell_mo_col_l1_max(obs_basis, C_bra_mo, nmo_bra, 0u, nmo_bra);
 
     int max_lp = 0;
     for (int p = aux_sh_begin; p < aux_sh_end; ++p) {
@@ -1441,10 +1169,7 @@ void contract_3c_mo_deriv_common(
     const auto& obs_host_shells = obs_basis.shells();
     const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
     const int tier1_lsum_cap = (required_deriv == 1) ? 3 : 2;
-    const unsigned int max_gemm_blocks =
-        static_cast<unsigned int>(std::max(1, 8 * ws_impl.multi_processor_count));
 
-    std::vector<double> c_ket_pack;
     std::vector<double> gamma_pack;
     std::vector<double> gamma_sh_l1;
     std::vector<Df3cContractTask> tier1_tasks;
@@ -1455,21 +1180,11 @@ void contract_3c_mo_deriv_common(
         const std::size_t q1 = std::min(nmo_ket, q0 + ket_step);
         const std::size_t sub_nket = q1 - q0;
 
-        // Upload `C_ket_sub [nbf, sub_nket]` into `ws_impl.d_J`.
-        if (q0 == 0 && sub_nket == nmo_ket) {
-            ws_impl.d_J.upload(C_ket_mo, nbf * sub_nket, stream);
-        } else {
-            c_ket_pack.resize(nbf * sub_nket);
-            for (std::size_t mu = 0; mu < nbf; ++mu) {
-                std::copy_n(C_ket_mo + mu * nmo_ket + q0,
-                            sub_nket,
-                            c_ket_pack.data() + mu * sub_nket);
-            }
-            ws_impl.d_J.upload(c_ket_pack.data(), c_ket_pack.size(), stream);
-        }
+        slice_matrix_cols_to_device(
+            C_ket_mo, /*src_is_device=*/false, nbf, nmo_ket, q0, sub_nket, ws_impl.d_J, stream);
 
         const std::vector<double> b_ket_sh =
-            compute_obs_shell_mo_col_l1_max(obs_basis, C_ket_mo, nmo_ket, q0, q1);
+            compute_shell_mo_col_l1_max(obs_basis, C_ket_mo, nmo_ket, q0, q1);
 
         int sub_sh0 = aux_sh_begin;
         while (sub_sh0 < aux_sh_end) {
@@ -1533,22 +1248,16 @@ void contract_3c_mo_deriv_common(
             }
 
             // Launch batched half-backtransform GEMM: `d_df_out = U_sub [sub_naux, nbf, sub_nket]`.
-            ws_impl.d_df_out.ensure(sub_naux * nbf * sub_nket);
-            {
-                const std::size_t tiles_mu = (nbf + 63u) / 64u;
-                const std::size_t tiles_q = (sub_nket + 63u) / 64u;
-                const std::size_t total_tiles = sub_naux * tiles_mu * tiles_q;
-                const unsigned int gemm_grid = static_cast<unsigned int>(
-                    std::min<std::size_t>(total_tiles, max_gemm_blocks));
-                df_mo_half_backtransform_gemm_kernel<<<
-                    gemm_grid, kDfMoDerivGemmThreads, 0, stream>>>(
-                    ws_impl.d_D.data(),
-                    d_gamma_ptr,
-                    nbf, nmo_bra, sub_nket,
-                    tiles_mu, tiles_q, total_tiles,
-                    ws_impl.d_df_out.data());
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
-            }
+            ws_impl.d_df_out.ensure(sub_naux * nbf * sub_nket, stream);
+            launch_gpu_dgemm_strided_batched(
+                /*trans_a=*/false, /*trans_b=*/false,
+                nbf, sub_nket, nmo_bra,
+                1.0,
+                ws_impl.d_D.data(), nmo_bra, /*stride_a=*/0u,
+                d_gamma_ptr, sub_nket, nmo_bra * sub_nket,
+                0.0,
+                ws_impl.d_df_out.data(), sub_nket, nbf * sub_nket,
+                sub_naux, stream);
 
             auto flush_batch = [&]() {
                 const std::size_t n_t1 = tier1_tasks.size();
@@ -1854,7 +1563,7 @@ void contract_3c_mo_transform_deriv1_coord_range(
     const BasisContext& obs_basis = is_xs_xx ? ev.ket_basis() : ev.bra_basis();
     const int natoms = std::max(0, std::max(obs_basis.natoms(), aux_basis.natoms()));
     const std::size_t ncoords_tot =
-        detail::checked_mul_dfmoderiv(3u, static_cast<std::size_t>(natoms), kCaller);
+        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
     if (coord_begin > coord_end || coord_end > ncoords_tot) {
         throw std::out_of_range(
             std::string(kCaller) + ": coordinate range exceeds [0, 3 * natoms]");
@@ -1863,24 +1572,24 @@ void contract_3c_mo_transform_deriv1_coord_range(
     const std::size_t ncoords_sub = coord_end - coord_begin;
     const std::size_t naux = aux_basis.nbf();
     const std::size_t nbf = obs_basis.nbf();
-    const std::size_t c_bra_elems = detail::checked_mul_dfmoderiv(nbf, nmo_bra, kCaller);
-    const std::size_t c_ket_elems = detail::checked_mul_dfmoderiv(nbf, nmo_ket, kCaller);
-    const std::size_t mo_pair_elems = detail::checked_mul_dfmoderiv(nmo_bra, nmo_ket, kCaller);
-    const std::size_t per_coord_elems = detail::checked_mul_dfmoderiv(naux, mo_pair_elems, kCaller);
+    const std::size_t c_bra_elems = detail::checked_mul_size(nbf, nmo_bra, kCaller);
+    const std::size_t c_ket_elems = detail::checked_mul_size(nbf, nmo_ket, kCaller);
+    const std::size_t mo_pair_elems = detail::checked_mul_size(nmo_bra, nmo_ket, kCaller);
+    const std::size_t per_coord_elems = detail::checked_mul_size(naux, mo_pair_elems, kCaller);
     const std::size_t out_elems =
-        detail::checked_mul_dfmoderiv(ncoords_sub, per_coord_elems, kCaller);
+        detail::checked_mul_size(ncoords_sub, per_coord_elems, kCaller);
 
-    detail::validate_dfmoderiv_host_finite(C_bra_mo, c_bra_elems, "C_bra_mo", kCaller);
+    detail::validate_host_finite(C_bra_mo, c_bra_elems, "C_bra_mo", kCaller);
     if (C_ket_mo != C_bra_mo || c_ket_elems != c_bra_elems) {
-        detail::validate_dfmoderiv_host_finite(C_ket_mo, c_ket_elems, "C_ket_mo", kCaller);
+        detail::validate_host_finite(C_ket_mo, c_ket_elems, "C_ket_mo", kCaller);
     }
 
     if (out_elems > 0) {
         if (B_mo_deriv_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null B_mo_deriv_out buffer");
         }
-        if (detail::dfmoderiv_buffers_overlap(C_bra_mo, c_bra_elems, B_mo_deriv_out, out_elems) ||
-            detail::dfmoderiv_buffers_overlap(C_ket_mo, c_ket_elems, B_mo_deriv_out, out_elems)) {
+        if (detail::buffers_overlap(C_bra_mo, c_bra_elems, B_mo_deriv_out, out_elems) ||
+            detail::buffers_overlap(C_ket_mo, c_ket_elems, B_mo_deriv_out, out_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": MO input and B_mo_deriv_out buffers must not overlap");
         }
@@ -1926,9 +1635,9 @@ void contract_3c_mo_transform_deriv1_coord_range(
     double sb_scale = 1.0;
     if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign_dfmoderiv(rsh)) {
-        auto_sb = detail::build_auto_dfmoderiv_schwarz_bounds(
-            obs_basis, aux_basis, /*deriv_order=*/1, rsh,
+        detail::rsh_is_definite_sign(rsh)) {
+        auto_sb = detail::build_auto_3c_rsh_schwarz_bounds(
+            obs_basis, aux_basis, rsh, /*max_deriv_order=*/1,
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             sb_scale);
@@ -1992,14 +1701,13 @@ void contract_3c_mo_transform_deriv1_coord_range(
 
     ws_impl.d_D.upload(C_bra_mo, c_bra_elems, stream);
     const std::vector<double> b_bra_sh =
-        detail::compute_obs_shell_mo_col_l1_max(obs_basis, C_bra_mo, nmo_bra, 0u, nmo_bra);
+        detail::compute_shell_mo_col_l1_max(obs_basis, C_bra_mo, nmo_bra, 0u, nmo_bra);
 
     const detail::GpuMathTablesView tables_view = *ws_impl.tables;
     const auto& obs_host_shells = obs_basis.shells();
     const int nsh_aux = aux_cache.nshells;
     const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
 
-    std::vector<double> c_ket_pack;
     std::vector<double> host_win_buf;
     std::vector<detail::Df3cContractTask> tier1_tasks;
     std::vector<detail::Df3cContractTask> tier2_tasks;
@@ -2010,19 +1718,10 @@ void contract_3c_mo_transform_deriv1_coord_range(
         const std::size_t sub_nket = q1 - q0;
         const std::size_t sub_mo_pair = nmo_bra * sub_nket;
 
-        if (q0 == 0 && sub_nket == nmo_ket) {
-            ws_impl.d_J.upload(C_ket_mo, nbf * sub_nket, stream);
-        } else {
-            c_ket_pack.resize(nbf * sub_nket);
-            for (std::size_t mu = 0; mu < nbf; ++mu) {
-                std::copy_n(C_ket_mo + mu * nmo_ket + q0,
-                            sub_nket,
-                            c_ket_pack.data() + mu * sub_nket);
-            }
-            ws_impl.d_J.upload(c_ket_pack.data(), c_ket_pack.size(), stream);
-        }
+        detail::slice_matrix_cols_to_device(
+            C_ket_mo, /*src_is_device=*/false, nbf, nmo_ket, q0, sub_nket, ws_impl.d_J, stream);
         const std::vector<double> b_ket_sh =
-            detail::compute_obs_shell_mo_col_l1_max(obs_basis, C_ket_mo, nmo_ket, q0, q1);
+            detail::compute_shell_mo_col_l1_max(obs_basis, C_ket_mo, nmo_ket, q0, q1);
 
         int sub_sh0 = 0;
         while (sub_sh0 < nsh_aux) {

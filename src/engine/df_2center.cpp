@@ -3,6 +3,7 @@
 #include "df_2center.hpp"
 
 #include "axis_transform.hpp"
+#include "csr_contraction.hpp"
 #include "df_hermite_internal.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
@@ -130,53 +131,14 @@ void contract_df2c_single_block(
         }
     }
 
-    double* __restrict__ dst = blk.dst;
-    const double bscale = blk.scale;
     if (overwrite_dst) {
-        for (int rp = 0; rp < dimP; ++rp) {
-            double* __restrict__ drow = dst + static_cast<std::size_t>(rp) * dimQ;
-            const int kb = p_rptr[rp];
-            const int ke = p_rptr[rp + 1];
-            if (kb == ke) {
-                std::fill_n(drow, dimQ, 0.0);
-                continue;
-            }
-            const double c0 = bscale * p_bcoef[kb];
-            const double* __restrict__ m0 = mid_buf + static_cast<std::size_t>(p_slot[kb]) * dimQ;
-            int rq = 0;
-            if (dimQ >= 4) {
-                const Vec4d vc0(c0);
-                for (; rq + 4 <= dimQ; rq += 4) {
-                    Vec4d acc = vc0 * Vec4d::loadu(m0 + rq);
-                    for (int k = kb + 1; k < ke; ++k) {
-                        const Vec4d vck(bscale * p_bcoef[k]);
-                        const double* __restrict__ mk =
-                            mid_buf + static_cast<std::size_t>(p_slot[k]) * dimQ;
-                        acc = vec4_fmadd(vck, Vec4d::loadu(mk + rq), acc);
-                    }
-                    acc.storeu(drow + rq);
-                }
-            }
-            for (; rq < dimQ; ++rq) {
-                double acc = c0 * m0[rq];
-                for (int k = kb + 1; k < ke; ++k) {
-                    acc += (bscale * p_bcoef[k]) *
-                           mid_buf[static_cast<std::size_t>(p_slot[k]) * dimQ + rq];
-                }
-                drow[rq] = acc;
-            }
-        }
+        csr_times_dense_rows<true>(
+            dimP, p_rptr, p_slot, p_bcoef,
+            mid_buf, static_cast<std::size_t>(dimQ), blk.dst, blk.scale);
     } else {
-        for (int rp = 0; rp < dimP; ++rp) {
-            double* __restrict__ drow = dst + static_cast<std::size_t>(rp) * dimQ;
-            const int ke = p_rptr[rp + 1];
-            for (int k = p_rptr[rp]; k < ke; ++k) {
-                const double ck = bscale * p_bcoef[k];
-                const double* __restrict__ mk =
-                    mid_buf + static_cast<std::size_t>(p_slot[k]) * dimQ;
-                for (int rq = 0; rq < dimQ; ++rq) drow[rq] += ck * mk[rq];
-            }
-        }
+        csr_times_dense_rows<false>(
+            dimP, p_rptr, p_slot, p_bcoef,
+            mid_buf, static_cast<std::size_t>(dimQ), blk.dst, blk.scale);
     }
 }
 
@@ -369,7 +331,7 @@ void compute_df_2center_blocks(
             }
             R_contracted = dst_sp;
         }
-    } else if (!has_kernel && L <= kBoysMaxM) {
+    } else if (L <= kBoysMaxM) {
         Vec4d r_va[kMaxDfSimdHermite];
         Vec4d r_vb[kMaxDfSimdHermite];
         Vec4d r_acc_single[kMaxDfSimdHermite];
@@ -408,8 +370,9 @@ void compute_df_2center_blocks(
             }
 
             Vec4d G_v[kBoysMaxM + 1];
-            eval_rsh_boys_scaled<Vec4d>(
-                L, Vec4d::load(rho_arr), Vec4d::load(T_arr), Vec4d::load(pref_arr), rsh, G_v);
+            eval_df_core_scaled_vec4(
+                config.kernel, rsh,
+                Vec4d::load(rho_arr), Vec4d::load(T_arr), Vec4d::load(pref_arr), L, G_v);
             Vec4d* cur_v = eval_tetrahedral_hermite_r(L, H, G_v, pq_v, r_va, r_vb);
 
             if (single_sp) [[likely]] {

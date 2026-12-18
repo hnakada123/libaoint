@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // O(N_shell^2)-memory symmetry-unique quartet screeners (`Deriv1Screener` and
-// `Deriv2Screener`) built on a shared descending-sorted pair-list intersection
-// and epoch-deduplicated cursor engine.
+// `Deriv2Screener`) built on a shared `QuartetScreenerCore<Policy>` template
+// with zero-copy `std::shared_ptr<const ShellBlockNorms>` sharing.
 
 #include "libaoint/schwarz.h"
 
@@ -15,12 +15,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace libaoint {
+
+#if defined(__GNUC__) || defined(__clang__)
+#define LIBAOINT_HIDDEN_IMPL __attribute__((visibility("hidden")))
+#else
+#define LIBAOINT_HIDDEN_IMPL
+#endif
 
 namespace {
 
@@ -129,78 +136,18 @@ struct ScreenerScratchState {
     }
 };
 
-struct ScreenerPairGeometry {
-    SchwarzBounds bounds;
-    double threshold = 0.0;
-    double max_density_factor = 1.0;
-
-    int nshells = 0;
-    std::size_t npair = 0;
-    std::vector<int> first_shell;
-    std::vector<int> second_shell;
-    std::vector<int> shell_atom;
-
-    ScreenerPairGeometry(
-        SchwarzBounds b,
-        double thresh,
-        double max_dens,
-        const char* caller)
-        : bounds(std::move(b)),
-          threshold(thresh),
-          max_density_factor(max_dens)
-    {
-        if (!(threshold > 0.0) || !std::isfinite(threshold)) {
-            throw std::invalid_argument(
-                std::string(caller) + ": threshold must be finite and > 0");
-        }
-        if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
-            throw std::invalid_argument(
-                std::string(caller) + ": max_density_factor must be finite and >= 0");
-        }
-
-        nshells = bounds.nshells();
-        npair = static_cast<std::size_t>(nshells) *
-                (static_cast<std::size_t>(nshells) + 1u) / 2u;
-        first_shell.resize(npair);
-        second_shell.resize(npair);
-        shell_atom = bounds.basis().shell2atom();
-
-        for (int i = 0; i < nshells; ++i) {
-            for (int j = 0; j <= i; ++j) {
-                const std::size_t ij =
-                    static_cast<std::size_t>(i) * (static_cast<std::size_t>(i) + 1u) / 2u +
-                    static_cast<std::size_t>(j);
-                first_shell[ij] = i;
-                second_shell[ij] = j;
-            }
-        }
-    }
-
-    template <class Getter>
-    std::vector<SortedPairNode> build_sorted_pair_list(double min_val, Getter&& getter) const
-    {
-        std::vector<SortedPairNode> list;
-        for (std::size_t ij = 0; ij < npair; ++ij) {
-            const double v = getter(ij);
-            if (v >= min_val) list.push_back({ij, v});
-        }
-        std::sort(list.begin(), list.end(),
-                  [](const SortedPairNode& a, const SortedPairNode& b) {
-                      if (a.key != b.key) return a.key > b.key;
-                      return a.pair_idx < b.pair_idx;
-                  });
-        return list;
-    }
-};
-
 void validate_dnorms_for_screener(
     const SchwarzBounds& bounds,
-    const ShellBlockNorms& dnorms,
+    const std::shared_ptr<const ShellBlockNorms>& dnorms_ptr,
     double j_scale,
     double k_scale,
     double prescale,
     const char* caller)
 {
+    if (!dnorms_ptr) {
+        throw std::invalid_argument(std::string(caller) + ": null ShellBlockNorms");
+    }
+    const ShellBlockNorms& dnorms = *dnorms_ptr;
     const int nsh = bounds.nshells();
     const auto n = static_cast<std::size_t>(nsh);
     if (dnorms.nshells != nsh ||
@@ -239,66 +186,163 @@ void validate_dnorms_for_screener(
     check_vec(dnorms.row_l1_max);
 }
 
-}  // namespace
+template <class Policy>
+struct QuartetScreenerCore {
+    using Candidate = typename Policy::Candidate;
 
-// ---------------------------------------------------------------------------
-// `Deriv1ScreenerScratch` & `Deriv1Screener`
-// ---------------------------------------------------------------------------
+    SchwarzBounds bounds;
+    double threshold = 0.0;
+    double max_density_factor = 1.0;
 
-#if defined(__GNUC__) || defined(__clang__)
-#define LIBAOINT_HIDDEN_IMPL __attribute__((visibility("hidden")))
-#else
-#define LIBAOINT_HIDDEN_IMPL
-#endif
+    int nshells = 0;
+    std::size_t npair = 0;
+    std::vector<int> first_shell;
+    std::vector<int> second_shell;
+    std::vector<int> shell_atom;
 
-struct LIBAOINT_HIDDEN_IMPL Deriv1ScreenerScratch::Impl
-    : ScreenerScratchState<Deriv1QuartetCandidate> {};
-
-Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
-Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
-Deriv1ScreenerScratch::Deriv1ScreenerScratch(const Deriv1ScreenerScratch& other)
-    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
-{
-}
-Deriv1ScreenerScratch::Deriv1ScreenerScratch(Deriv1ScreenerScratch&&) noexcept = default;
-Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(const Deriv1ScreenerScratch& other)
-{
-    if (this != &other) {
-        if (!impl_) impl_ = std::make_unique<Impl>();
-        if (other.impl_) {
-            *impl_ = *other.impl_;
-        } else {
-            impl_->reset();
-        }
-    }
-    return *this;
-}
-Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(Deriv1ScreenerScratch&&) noexcept = default;
-
-void Deriv1ScreenerScratch::reset() noexcept
-{
-    if (impl_) impl_->reset();
-}
-
-Deriv1ScreenerScratch::Impl& Deriv1ScreenerScratch::impl()
-{
-    if (!impl_) impl_ = std::make_unique<Impl>();
-    return *impl_;
-}
-
-struct LIBAOINT_HIDDEN_IMPL Deriv1Screener::Impl : ScreenerPairGeometry {
-    Impl(const SchwarzBounds& b, double thresh, double max_dens)
-        : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv1Screener")
-    {
-    }
-
-    bool has_dnorms = false;
+    std::shared_ptr<const ShellBlockNorms> dnorms_ptr;
     bool use_l1_norms = true;
     double j_scale = 1.0;
     double k_scale = 0.5;
     double prescale = 1.0;
-    ShellBlockNorms dnorms;
     std::vector<double> bra_p_bound;
+
+    Policy policy;
+
+    QuartetScreenerCore(
+        SchwarzBounds b,
+        double thresh,
+        double max_dens,
+        Policy pol = Policy{})
+        : bounds(std::move(b)),
+          threshold(thresh),
+          max_density_factor(max_dens),
+          policy(std::move(pol))
+    {
+        if (!Policy::has_required_deriv(bounds)) {
+            throw std::invalid_argument(Policy::kMissingDerivMsg);
+        }
+        if (!(threshold > 0.0) || !std::isfinite(threshold)) {
+            throw std::invalid_argument(
+                std::string(Policy::kName) + ": threshold must be finite and > 0");
+        }
+        if (!(max_density_factor >= 0.0) || !std::isfinite(max_density_factor)) {
+            throw std::invalid_argument(
+                std::string(Policy::kName) + ": max_density_factor must be finite and >= 0");
+        }
+
+        nshells = bounds.nshells();
+        npair = static_cast<std::size_t>(nshells) *
+                (static_cast<std::size_t>(nshells) + 1u) / 2u;
+        first_shell.resize(npair);
+        second_shell.resize(npair);
+        shell_atom = bounds.basis().shell2atom();
+
+        for (int i = 0; i < nshells; ++i) {
+            for (int j = 0; j <= i; ++j) {
+                const std::size_t ij =
+                    static_cast<std::size_t>(i) * (static_cast<std::size_t>(i) + 1u) / 2u +
+                    static_cast<std::size_t>(j);
+                first_shell[ij] = i;
+                second_shell[ij] = j;
+            }
+        }
+    }
+
+    void attach_density_norms(
+        std::shared_ptr<const ShellBlockNorms> dn,
+        double js,
+        double ks,
+        bool l1,
+        double ps)
+    {
+        validate_dnorms_for_screener(bounds, dn, js, ks, ps, Policy::kName);
+        dnorms_ptr = std::move(dn);
+        use_l1_norms = l1;
+        j_scale = js;
+        k_scale = ks;
+        prescale = ps;
+        bra_p_bound.resize(npair, 0.0);
+
+        const ShellBlockNorms& dnorms = *dnorms_ptr;
+        double max_p = 0.0;
+        for (std::size_t ij = 0; ij < npair; ++ij) {
+            const int i = first_shell[ij];
+            const int j = second_shell[ij];
+            const double pb = prescale * (use_l1_norms
+                                              ? dnorms.energy_bra_bound(i, j, j_scale, k_scale)
+                                              : dnorms.max_bra_bound(i, j, j_scale, k_scale));
+            bra_p_bound[ij] = pb;
+            max_p = std::max(max_p, pb);
+        }
+        if (!std::isfinite(max_p)) {
+            throw std::overflow_error(
+                std::string(Policy::kName) + ": density-weighted bound overflowed");
+        }
+        max_density_factor = max_p;
+    }
+
+    bool has_dnorms() const noexcept { return static_cast<bool>(dnorms_ptr); }
+
+    double bra_density_bound(std::size_t ij) const noexcept
+    {
+        return dnorms_ptr ? bra_p_bound[ij] : max_density_factor;
+    }
+
+    double quartet_density_factor(int i, int j, int k, int l) const noexcept
+    {
+        if (!dnorms_ptr) return max_density_factor;
+        return prescale * (use_l1_norms
+                               ? dnorms_ptr->energy_quartet_factor(i, j, k, l, j_scale, k_scale)
+                               : dnorms_ptr->max_quartet_factor(i, j, k, l, j_scale, k_scale));
+    }
+
+    template <class Getter>
+    std::vector<SortedPairNode> build_sorted_pair_list(double min_val, Getter&& getter) const
+    {
+        std::vector<SortedPairNode> list;
+        for (std::size_t ij = 0; ij < npair; ++ij) {
+            const double v = getter(ij);
+            if (v >= min_val) list.push_back({ij, v});
+        }
+        std::sort(list.begin(), list.end(),
+                  [](const SortedPairNode& a, const SortedPairNode& b) {
+                      if (a.key != b.key) return a.key > b.key;
+                      return a.pair_idx < b.pair_idx;
+                  });
+        return list;
+    }
+
+    void finalize_pair_lists()
+    {
+        policy.init_pair_lists(*this);
+    }
+
+    void scan_bra_pair(
+        std::size_t bra_pair_idx,
+        ScreenerScratchState<Candidate>& scr,
+        std::vector<Candidate>& out_row) const
+    {
+        out_row.clear();
+        if (bra_pair_idx >= npair) {
+            throw std::out_of_range(
+                std::string(Policy::kName) + "::scan_bra_pair: pair index out of range");
+        }
+        const double p_bra = bra_density_bound(bra_pair_idx);
+        if (!(p_bra > 0.0)) return;
+
+        scr.begin_row_scan(npair);
+        policy.mark_candidate_kets(*this, bra_pair_idx, p_bra, scr);
+        std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
+        policy.emit_surviving_kets(*this, bra_pair_idx, scr.touched_kl, out_row);
+    }
+};
+
+struct Deriv1ScreenerPolicy {
+    using Candidate = Deriv1QuartetCandidate;
+    static constexpr const char* kName = "libaoint::Deriv1Screener";
+    static constexpr const char* kMissingDerivMsg =
+        "libaoint::Deriv1Screener: SchwarzBounds must be built with max_deriv_order >= 1";
 
     std::vector<double> pair_e_norm;
     std::vector<double> pair_d_sum_max;
@@ -307,30 +351,79 @@ struct LIBAOINT_HIDDEN_IMPL Deriv1Screener::Impl : ScreenerPairGeometry {
     double max_e_norm = 0.0;
     double max_d_sum = 0.0;
 
-    double quartet_density_factor(int i, int j, int k, int l) const noexcept
+    static bool has_required_deriv(const SchwarzBounds& b) noexcept { return b.has_deriv1(); }
+
+    void init_pair_lists(const QuartetScreenerCore<Deriv1ScreenerPolicy>& core)
     {
-        if (!has_dnorms) return max_density_factor;
-        return prescale * (use_l1_norms
-                               ? dnorms.energy_quartet_factor(i, j, k, l, j_scale, k_scale)
-                               : dnorms.max_quartet_factor(i, j, k, l, j_scale, k_scale));
+        const auto& b_impl = detail::impl_of(core.bounds);
+        pair_e_norm.resize(core.npair, 0.0);
+        pair_d_sum_max.resize(core.npair, 0.0);
+        for (std::size_t ij = 0; ij < core.npair; ++ij) {
+            const double s0 = b_impl.pairs_sqrt_d0[ij];
+            const auto& rec = b_impl.pairs_sqrt_d1[ij];
+            pair_e_norm[ij] = s0;
+            double dsum = 0.0;
+            for (std::size_t u = 0; u < 3; ++u) {
+                dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
+            }
+            pair_d_sum_max[ij] = dsum;
+            max_e_norm = std::max(max_e_norm, s0);
+            max_d_sum = std::max(max_d_sum, dsum);
+        }
+
+        if (!(core.max_density_factor > 0.0) || !(max_e_norm > 0.0) || !(max_d_sum > 0.0)) return;
+        const double half_tau_over_p = 0.5 * core.threshold / core.max_density_factor;
+        const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
+
+        auto pair_alive = [&](std::size_t ij) noexcept -> bool {
+            if (!core.has_dnorms()) return true;
+            const double p_ij = core.bra_p_bound[ij];
+            if (!(p_ij > 0.0)) return false;
+            const double max_best =
+                0.5 * (max_d_sum * pair_e_norm[ij] + max_e_norm * pair_d_sum_max[ij]);
+            return max_best * p_ij >= core.threshold * guard;
+        };
+
+        sorted_by_e = core.build_sorted_pair_list(
+            half_tau_over_p / max_d_sum,
+            [&](std::size_t ij) noexcept { return pair_alive(ij) ? pair_e_norm[ij] : -1.0; });
+        sorted_by_d = core.build_sorted_pair_list(
+            half_tau_over_p / max_e_norm,
+            [&](std::size_t ij) noexcept { return pair_alive(ij) ? pair_d_sum_max[ij] : -1.0; });
     }
 
-    std::uint8_t eval_bilinear_quartet_axes(std::size_t ij, std::size_t kl) const noexcept
+    void mark_candidate_kets(
+        const QuartetScreenerCore<Deriv1ScreenerPolicy>& core,
+        std::size_t bra_pair_idx,
+        double p_bra,
+        ScreenerScratchState<Candidate>& scr) const
     {
-        const int i = first_shell[ij], j = second_shell[ij];
-        const int k = first_shell[kl], l = second_shell[kl];
-        const double p_quartet = quartet_density_factor(i, j, k, l);
+        const double half_tau_over_p = 0.5 * core.threshold / p_bra;
+        const double d_bra = pair_d_sum_max[bra_pair_idx];
+        const double e_bra = pair_e_norm[bra_pair_idx];
+        if (d_bra > 0.0) scr.mark_sorted_above(sorted_by_e, half_tau_over_p / d_bra, bra_pair_idx);
+        if (e_bra > 0.0) scr.mark_sorted_above(sorted_by_d, half_tau_over_p / e_bra, bra_pair_idx);
+    }
+
+    std::uint8_t eval_bilinear_quartet_axes(
+        const QuartetScreenerCore<Deriv1ScreenerPolicy>& core,
+        std::size_t ij,
+        std::size_t kl) const noexcept
+    {
+        const int i = core.first_shell[ij], j = core.second_shell[ij];
+        const int k = core.first_shell[kl], l = core.second_shell[kl];
+        const double p_quartet = core.quartet_density_factor(i, j, k, l);
         if (!(p_quartet > 0.0)) return 0u;
 
         const auto groups = detail::group_quartet_atoms({
-            shell_atom[static_cast<std::size_t>(i)],
-            shell_atom[static_cast<std::size_t>(j)],
-            shell_atom[static_cast<std::size_t>(k)],
-            shell_atom[static_cast<std::size_t>(l)],
+            core.shell_atom[static_cast<std::size_t>(i)],
+            core.shell_atom[static_cast<std::size_t>(j)],
+            core.shell_atom[static_cast<std::size_t>(k)],
+            core.shell_atom[static_cast<std::size_t>(l)],
         });
         if (groups.group_count <= 1) return 0u;
 
-        const auto& b_impl = detail::impl_of(bounds);
+        const auto& b_impl = detail::impl_of(core.bounds);
         const auto& rec_ij = b_impl.pairs_sqrt_d1[ij];
         const auto& rec_kl = b_impl.pairs_sqrt_d1[kl];
         const double s_ij = b_impl.pairs_sqrt_d0[ij];
@@ -361,55 +454,204 @@ struct LIBAOINT_HIDDEN_IMPL Deriv1Screener::Impl : ScreenerPairGeometry {
                 const double v = gb[static_cast<std::size_t>(g)];
                 best = std::max(best, std::min(v, tot - v));
             }
-            if (best * p_quartet >= threshold) {
+            if (best * p_quartet >= core.threshold) {
                 mask |= static_cast<std::uint8_t>(1u << ax);
             }
         }
         return mask;
     }
 
-    void init_pair_lists()
+    void emit_surviving_kets(
+        const QuartetScreenerCore<Deriv1ScreenerPolicy>& core,
+        std::size_t bra_pair_idx,
+        const std::vector<std::size_t>& touched_kl,
+        std::vector<Candidate>& out_row) const
     {
-        const auto& b_impl = detail::impl_of(bounds);
-        pair_e_norm.resize(npair, 0.0);
-        pair_d_sum_max.resize(npair, 0.0);
-        for (std::size_t ij = 0; ij < npair; ++ij) {
-            const double s0 = b_impl.pairs_sqrt_d0[ij];
-            const auto& rec = b_impl.pairs_sqrt_d1[ij];
-            pair_e_norm[ij] = s0;
-            double dsum = 0.0;
-            for (std::size_t u = 0; u < 3; ++u) {
-                dsum = std::max(dsum, rec.sqrt_d_first[u] + rec.sqrt_d_second[u]);
+        const int i = core.first_shell[bra_pair_idx];
+        const int j = core.second_shell[bra_pair_idx];
+        for (const std::size_t kl : touched_kl) {
+            const std::uint8_t amask = eval_bilinear_quartet_axes(core, bra_pair_idx, kl);
+            if (amask != 0u) {
+                out_row.push_back({
+                    i, j,
+                    core.first_shell[kl],
+                    core.second_shell[kl],
+                    amask,
+                });
             }
-            pair_d_sum_max[ij] = dsum;
-            max_e_norm = std::max(max_e_norm, s0);
-            max_d_sum = std::max(max_d_sum, dsum);
+        }
+    }
+};
+
+struct Deriv2ScreenerPolicy {
+    using Candidate = Deriv2QuartetCandidate;
+    static constexpr const char* kName = "libaoint::Deriv2Screener";
+    static constexpr const char* kMissingDerivMsg =
+        "libaoint::Deriv2Screener: SchwarzBounds must be built with max_deriv_order >= 2";
+
+    bool skip_same_atom = false;
+    std::vector<SortedPairNode> sorted_by_s0;
+    std::vector<SortedPairNode> sorted_by_s1;
+    std::vector<SortedPairNode> sorted_by_s2;
+
+    static bool has_required_deriv(const SchwarzBounds& b) noexcept { return b.has_deriv2(); }
+
+    void init_pair_lists(const QuartetScreenerCore<Deriv2ScreenerPolicy>& core)
+    {
+        const auto& b_impl = detail::impl_of(core.bounds);
+        double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
+        for (std::size_t ij = 0; ij < core.npair; ++ij) {
+            max_s0 = std::max(max_s0, b_impl.pairs_sqrt_d0[ij]);
+            max_s1 = std::max(max_s1, b_impl.pair_max_sqrt_d1[ij]);
+            max_s2 = std::max(max_s2, b_impl.pair_max_sqrt_d2[ij]);
         }
 
-        if (!(max_density_factor > 0.0) || !(max_e_norm > 0.0) || !(max_d_sum > 0.0)) return;
-        const double half_tau_over_p = 0.5 * threshold / max_density_factor;
+        if (!(core.max_density_factor > 0.0)) return;
+        const double tau_over_p = core.threshold / core.max_density_factor;
         const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
 
         auto pair_alive = [&](std::size_t ij) noexcept -> bool {
-            if (!has_dnorms) return true;
-            const double p_ij = bra_p_bound[ij];
+            if (!core.has_dnorms()) return true;
+            const double p_ij = core.bra_p_bound[ij];
             if (!(p_ij > 0.0)) return false;
-            const double max_best =
-                0.5 * (max_d_sum * pair_e_norm[ij] + max_e_norm * pair_d_sum_max[ij]);
-            return max_best * p_ij >= threshold * guard;
+            const double max_bnd = std::max({
+                max_s2 * b_impl.pairs_sqrt_d0[ij],
+                max_s1 * b_impl.pair_max_sqrt_d1[ij],
+                max_s0 * b_impl.pair_max_sqrt_d2[ij],
+            });
+            return max_bnd * p_ij >= core.threshold * guard;
         };
 
-        sorted_by_e = build_sorted_pair_list(
-            half_tau_over_p / max_d_sum,
-            [&](std::size_t ij) noexcept {
-                return pair_alive(ij) ? pair_e_norm[ij] : -1.0;
-            });
-        sorted_by_d = build_sorted_pair_list(
-            half_tau_over_p / max_e_norm,
-            [&](std::size_t ij) noexcept {
-                return pair_alive(ij) ? pair_d_sum_max[ij] : -1.0;
-            });
+        if (max_s2 > 0.0) {
+            sorted_by_s0 = core.build_sorted_pair_list(
+                (tau_over_p / max_s2) * guard,
+                [&](std::size_t ij) noexcept {
+                    return pair_alive(ij) ? b_impl.pairs_sqrt_d0[ij] : -1.0;
+                });
+        }
+        if (max_s1 > 0.0) {
+            sorted_by_s1 = core.build_sorted_pair_list(
+                (tau_over_p / max_s1) * guard,
+                [&](std::size_t ij) noexcept {
+                    return pair_alive(ij) ? b_impl.pair_max_sqrt_d1[ij] : -1.0;
+                });
+        }
+        if (max_s0 > 0.0) {
+            sorted_by_s2 = core.build_sorted_pair_list(
+                (tau_over_p / max_s0) * guard,
+                [&](std::size_t ij) noexcept {
+                    return pair_alive(ij) ? b_impl.pair_max_sqrt_d2[ij] : -1.0;
+                });
+        }
     }
+
+    void mark_candidate_kets(
+        const QuartetScreenerCore<Deriv2ScreenerPolicy>& core,
+        std::size_t bra_pair_idx,
+        double p_bra,
+        ScreenerScratchState<Candidate>& scr) const
+    {
+        const auto& b_impl = detail::impl_of(core.bounds);
+        const double s0_bra = b_impl.pairs_sqrt_d0[bra_pair_idx];
+        const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
+        const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
+        const double tau_over_p = core.threshold / p_bra;
+        const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
+
+        if (s2_bra > 0.0) scr.mark_sorted_above(sorted_by_s0, (tau_over_p / s2_bra) * guard, bra_pair_idx);
+        if (s1_bra > 0.0) scr.mark_sorted_above(sorted_by_s1, (tau_over_p / s1_bra) * guard, bra_pair_idx);
+        if (s0_bra > 0.0) scr.mark_sorted_above(sorted_by_s2, (tau_over_p / s0_bra) * guard, bra_pair_idx);
+    }
+
+    void emit_surviving_kets(
+        const QuartetScreenerCore<Deriv2ScreenerPolicy>& core,
+        std::size_t bra_pair_idx,
+        const std::vector<std::size_t>& touched_kl,
+        std::vector<Candidate>& out_row) const
+    {
+        const auto& b_impl = detail::impl_of(core.bounds);
+        const int i = core.first_shell[bra_pair_idx];
+        const int j = core.second_shell[bra_pair_idx];
+        const int ai = core.shell_atom[static_cast<std::size_t>(i)];
+        const int aj = core.shell_atom[static_cast<std::size_t>(j)];
+        const bool bra_same_atom = (ai >= 0 && ai == aj);
+
+        const double s0_bra = b_impl.pairs_sqrt_d0[bra_pair_idx];
+        const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
+        const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
+
+        out_row.reserve(touched_kl.size());
+        for (const std::size_t kl : touched_kl) {
+            const int k = core.first_shell[kl];
+            const int l = core.second_shell[kl];
+            if (skip_same_atom && bra_same_atom) {
+                const int ak = core.shell_atom[static_cast<std::size_t>(k)];
+                const int al = core.shell_atom[static_cast<std::size_t>(l)];
+                if (ak == ai && al == ai) continue;
+            }
+            const double p_quartet = core.quartet_density_factor(i, j, k, l);
+            if (!(p_quartet > 0.0)) continue;
+            const double bnd = std::max({
+                s2_bra * b_impl.pairs_sqrt_d0[kl],
+                s1_bra * b_impl.pair_max_sqrt_d1[kl],
+                s0_bra * b_impl.pair_max_sqrt_d2[kl],
+            });
+            if (bnd * p_quartet >= core.threshold) {
+                out_row.push_back({i, j, k, l, bnd});
+            }
+        }
+    }
+};
+
+template <class ImplT>
+std::unique_ptr<ImplT> clone_scratch_impl(const std::unique_ptr<ImplT>& src)
+{
+    return src ? std::make_unique<ImplT>(*src) : std::make_unique<ImplT>();
+}
+
+template <class ImplT>
+void assign_scratch_impl(std::unique_ptr<ImplT>& dst, const std::unique_ptr<ImplT>& src)
+{
+    if (!dst) dst = std::make_unique<ImplT>();
+    if (src) {
+        *dst = *src;
+    } else {
+        dst->reset();
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// `Deriv1ScreenerScratch` & `Deriv1Screener`
+// ---------------------------------------------------------------------------
+
+struct LIBAOINT_HIDDEN_IMPL Deriv1ScreenerScratch::Impl
+    : ScreenerScratchState<Deriv1QuartetCandidate> {};
+
+Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
+Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
+Deriv1ScreenerScratch::Deriv1ScreenerScratch(const Deriv1ScreenerScratch& other)
+    : impl_(clone_scratch_impl(other.impl_))
+{
+}
+Deriv1ScreenerScratch::Deriv1ScreenerScratch(Deriv1ScreenerScratch&&) noexcept = default;
+Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(const Deriv1ScreenerScratch& other)
+{
+    if (this != &other) assign_scratch_impl(impl_, other.impl_);
+    return *this;
+}
+Deriv1ScreenerScratch& Deriv1ScreenerScratch::operator=(Deriv1ScreenerScratch&&) noexcept = default;
+void Deriv1ScreenerScratch::reset() noexcept { if (impl_) impl_->reset(); }
+Deriv1ScreenerScratch::Impl& Deriv1ScreenerScratch::impl()
+{
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    return *impl_;
+}
+
+struct LIBAOINT_HIDDEN_IMPL Deriv1Screener::Impl
+    : QuartetScreenerCore<Deriv1ScreenerPolicy> {
+    using QuartetScreenerCore<Deriv1ScreenerPolicy>::QuartetScreenerCore;
 };
 
 Deriv1Screener::Deriv1Screener(
@@ -417,13 +659,8 @@ Deriv1Screener::Deriv1Screener(
     double threshold,
     double max_density_factor)
 {
-    if (!bounds.has_deriv1()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv1Screener: SchwarzBounds must be built with max_deriv_order >= 1");
-    }
-
     auto impl = std::make_shared<Impl>(bounds, threshold, max_density_factor);
-    impl->init_pair_lists();
+    impl->finalize_pair_lists();
     impl_ = std::move(impl);
 }
 
@@ -435,38 +672,29 @@ Deriv1Screener::Deriv1Screener(
     double k_scale,
     bool use_l1_norms,
     double prescale)
+    : Deriv1Screener(
+          bounds,
+          threshold,
+          std::make_shared<const ShellBlockNorms>(dnorms),
+          j_scale,
+          k_scale,
+          use_l1_norms,
+          prescale)
 {
-    if (!bounds.has_deriv1()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv1Screener: SchwarzBounds must be built with max_deriv_order >= 1");
-    }
-    validate_dnorms_for_screener(
-        bounds, dnorms, j_scale, k_scale, prescale, "libaoint::Deriv1Screener");
+}
 
+Deriv1Screener::Deriv1Screener(
+    const SchwarzBounds& bounds,
+    double threshold,
+    std::shared_ptr<const ShellBlockNorms> dnorms,
+    double j_scale,
+    double k_scale,
+    bool use_l1_norms,
+    double prescale)
+{
     auto impl = std::make_shared<Impl>(bounds, threshold, 0.0);
-    impl->has_dnorms = true;
-    impl->use_l1_norms = use_l1_norms;
-    impl->j_scale = j_scale;
-    impl->k_scale = k_scale;
-    impl->prescale = prescale;
-    impl->dnorms = dnorms;
-    impl->bra_p_bound.resize(impl->npair, 0.0);
-    double max_p = 0.0;
-    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        const int i = impl->first_shell[ij];
-        const int j = impl->second_shell[ij];
-        const double pb = prescale * (use_l1_norms
-                                          ? dnorms.energy_bra_bound(i, j, j_scale, k_scale)
-                                          : dnorms.max_bra_bound(i, j, j_scale, k_scale));
-        impl->bra_p_bound[ij] = pb;
-        max_p = std::max(max_p, pb);
-    }
-    if (!std::isfinite(max_p)) {
-        throw std::overflow_error(
-            "libaoint::Deriv1Screener: density-weighted bound overflowed");
-    }
-    impl->max_density_factor = max_p;
-    impl->init_pair_lists();
+    impl->attach_density_norms(std::move(dnorms), j_scale, k_scale, use_l1_norms, prescale);
+    impl->finalize_pair_lists();
     impl_ = std::move(impl);
 }
 
@@ -486,36 +714,10 @@ void Deriv1Screener::scan_bra_pair(
     std::vector<Deriv1QuartetCandidate>& out_row) const
 {
     out_row.clear();
-    if (!impl_ || bra_pair_idx >= impl_->npair) {
+    if (!impl_) {
         throw std::out_of_range("libaoint::Deriv1Screener::scan_bra_pair: pair index out of range");
     }
-    const double p_bra =
-        impl_->has_dnorms ? impl_->bra_p_bound[bra_pair_idx] : impl_->max_density_factor;
-    if (!(p_bra > 0.0)) return;
-
-    auto& scr = detail::impl_of(scratch);
-    const int i = impl_->first_shell[bra_pair_idx];
-    const int j = impl_->second_shell[bra_pair_idx];
-    const double half_tau_over_p = 0.5 * impl_->threshold / p_bra;
-    const double d_bra = impl_->pair_d_sum_max[bra_pair_idx];
-    const double e_bra = impl_->pair_e_norm[bra_pair_idx];
-
-    scr.begin_row_scan(impl_->npair);
-    if (d_bra > 0.0) scr.mark_sorted_above(impl_->sorted_by_e, half_tau_over_p / d_bra, bra_pair_idx);
-    if (e_bra > 0.0) scr.mark_sorted_above(impl_->sorted_by_d, half_tau_over_p / e_bra, bra_pair_idx);
-
-    std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-    for (const std::size_t kl : scr.touched_kl) {
-        const std::uint8_t amask = impl_->eval_bilinear_quartet_axes(bra_pair_idx, kl);
-        if (amask != 0u) {
-            out_row.push_back({
-                i, j,
-                impl_->first_shell[kl],
-                impl_->second_shell[kl],
-                amask,
-            });
-        }
-    }
+    impl_->scan_bra_pair(bra_pair_idx, detail::impl_of(scratch), out_row);
 }
 
 std::size_t Deriv1Screener::next_batch(
@@ -542,111 +744,26 @@ struct LIBAOINT_HIDDEN_IMPL Deriv2ScreenerScratch::Impl
 Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
 Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
 Deriv2ScreenerScratch::Deriv2ScreenerScratch(const Deriv2ScreenerScratch& other)
-    : impl_(other.impl_ ? std::make_unique<Impl>(*other.impl_) : std::make_unique<Impl>())
+    : impl_(clone_scratch_impl(other.impl_))
 {
 }
 Deriv2ScreenerScratch::Deriv2ScreenerScratch(Deriv2ScreenerScratch&&) noexcept = default;
 Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(const Deriv2ScreenerScratch& other)
 {
-    if (this != &other) {
-        if (!impl_) impl_ = std::make_unique<Impl>();
-        if (other.impl_) {
-            *impl_ = *other.impl_;
-        } else {
-            impl_->reset();
-        }
-    }
+    if (this != &other) assign_scratch_impl(impl_, other.impl_);
     return *this;
 }
 Deriv2ScreenerScratch& Deriv2ScreenerScratch::operator=(Deriv2ScreenerScratch&&) noexcept = default;
-
-void Deriv2ScreenerScratch::reset() noexcept
-{
-    if (impl_) impl_->reset();
-}
-
+void Deriv2ScreenerScratch::reset() noexcept { if (impl_) impl_->reset(); }
 Deriv2ScreenerScratch::Impl& Deriv2ScreenerScratch::impl()
 {
     if (!impl_) impl_ = std::make_unique<Impl>();
     return *impl_;
 }
 
-struct LIBAOINT_HIDDEN_IMPL Deriv2Screener::Impl : ScreenerPairGeometry {
-    Impl(const SchwarzBounds& b, double thresh, double max_dens, bool skip_same)
-        : ScreenerPairGeometry(b, thresh, max_dens, "libaoint::Deriv2Screener"),
-          skip_same_atom(skip_same)
-    {
-    }
-
-    bool skip_same_atom = false;
-    bool has_dnorms = false;
-    bool use_l1_norms = true;
-    double j_scale = 1.0;
-    double k_scale = 0.5;
-    double prescale = 1.0;
-    ShellBlockNorms dnorms;
-    std::vector<double> bra_p_bound;
-
-    std::vector<SortedPairNode> sorted_by_s0;
-    std::vector<SortedPairNode> sorted_by_s1;
-    std::vector<SortedPairNode> sorted_by_s2;
-
-    double quartet_density_factor(int i, int j, int k, int l) const noexcept
-    {
-        if (!has_dnorms) return max_density_factor;
-        return prescale * (use_l1_norms
-                               ? dnorms.energy_quartet_factor(i, j, k, l, j_scale, k_scale)
-                               : dnorms.max_quartet_factor(i, j, k, l, j_scale, k_scale));
-    }
-
-    void init_pair_lists()
-    {
-        const auto& b_impl = detail::impl_of(bounds);
-        double max_s0 = 0.0, max_s1 = 0.0, max_s2 = 0.0;
-        for (std::size_t ij = 0; ij < npair; ++ij) {
-            max_s0 = std::max(max_s0, b_impl.pairs_sqrt_d0[ij]);
-            max_s1 = std::max(max_s1, b_impl.pair_max_sqrt_d1[ij]);
-            max_s2 = std::max(max_s2, b_impl.pair_max_sqrt_d2[ij]);
-        }
-
-        if (!(max_density_factor > 0.0)) return;
-        const double tau_over_p = threshold / max_density_factor;
-        const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
-
-        auto pair_alive = [&](std::size_t ij) noexcept -> bool {
-            if (!has_dnorms) return true;
-            const double p_ij = bra_p_bound[ij];
-            if (!(p_ij > 0.0)) return false;
-            const double max_bnd = std::max({
-                max_s2 * b_impl.pairs_sqrt_d0[ij],
-                max_s1 * b_impl.pair_max_sqrt_d1[ij],
-                max_s0 * b_impl.pair_max_sqrt_d2[ij],
-            });
-            return max_bnd * p_ij >= threshold * guard;
-        };
-
-        if (max_s2 > 0.0) {
-            sorted_by_s0 = build_sorted_pair_list(
-                (tau_over_p / max_s2) * guard,
-                [&](std::size_t ij) noexcept {
-                    return pair_alive(ij) ? b_impl.pairs_sqrt_d0[ij] : -1.0;
-                });
-        }
-        if (max_s1 > 0.0) {
-            sorted_by_s1 = build_sorted_pair_list(
-                (tau_over_p / max_s1) * guard,
-                [&](std::size_t ij) noexcept {
-                    return pair_alive(ij) ? b_impl.pair_max_sqrt_d1[ij] : -1.0;
-                });
-        }
-        if (max_s0 > 0.0) {
-            sorted_by_s2 = build_sorted_pair_list(
-                (tau_over_p / max_s0) * guard,
-                [&](std::size_t ij) noexcept {
-                    return pair_alive(ij) ? b_impl.pair_max_sqrt_d2[ij] : -1.0;
-                });
-        }
-    }
+struct LIBAOINT_HIDDEN_IMPL Deriv2Screener::Impl
+    : QuartetScreenerCore<Deriv2ScreenerPolicy> {
+    using QuartetScreenerCore<Deriv2ScreenerPolicy>::QuartetScreenerCore;
 };
 
 Deriv2Screener::Deriv2Screener(
@@ -655,14 +772,10 @@ Deriv2Screener::Deriv2Screener(
     double max_density_factor,
     bool skip_same_atom_quartets)
 {
-    if (!bounds.has_deriv2()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv2Screener: SchwarzBounds must be built with max_deriv_order >= 2");
-    }
-
-    auto impl = std::make_shared<Impl>(
-        bounds, threshold, max_density_factor, skip_same_atom_quartets);
-    impl->init_pair_lists();
+    Deriv2ScreenerPolicy pol;
+    pol.skip_same_atom = skip_same_atom_quartets;
+    auto impl = std::make_shared<Impl>(bounds, threshold, max_density_factor, std::move(pol));
+    impl->finalize_pair_lists();
     impl_ = std::move(impl);
 }
 
@@ -675,38 +788,33 @@ Deriv2Screener::Deriv2Screener(
     bool skip_same_atom_quartets,
     bool use_l1_norms,
     double prescale)
+    : Deriv2Screener(
+          bounds,
+          threshold,
+          std::make_shared<const ShellBlockNorms>(dnorms),
+          j_scale,
+          k_scale,
+          skip_same_atom_quartets,
+          use_l1_norms,
+          prescale)
 {
-    if (!bounds.has_deriv2()) {
-        throw std::invalid_argument(
-            "libaoint::Deriv2Screener: SchwarzBounds must be built with max_deriv_order >= 2");
-    }
-    validate_dnorms_for_screener(
-        bounds, dnorms, j_scale, k_scale, prescale, "libaoint::Deriv2Screener");
+}
 
-    auto impl = std::make_shared<Impl>(bounds, threshold, 0.0, skip_same_atom_quartets);
-    impl->has_dnorms = true;
-    impl->use_l1_norms = use_l1_norms;
-    impl->j_scale = j_scale;
-    impl->k_scale = k_scale;
-    impl->prescale = prescale;
-    impl->dnorms = dnorms;
-    impl->bra_p_bound.resize(impl->npair, 0.0);
-    double max_p = 0.0;
-    for (std::size_t ij = 0; ij < impl->npair; ++ij) {
-        const int i = impl->first_shell[ij];
-        const int j = impl->second_shell[ij];
-        const double pb = prescale * (use_l1_norms
-                                          ? dnorms.energy_bra_bound(i, j, j_scale, k_scale)
-                                          : dnorms.max_bra_bound(i, j, j_scale, k_scale));
-        impl->bra_p_bound[ij] = pb;
-        max_p = std::max(max_p, pb);
-    }
-    if (!std::isfinite(max_p)) {
-        throw std::overflow_error(
-            "libaoint::Deriv2Screener: density-weighted bound overflowed");
-    }
-    impl->max_density_factor = max_p;
-    impl->init_pair_lists();
+Deriv2Screener::Deriv2Screener(
+    const SchwarzBounds& bounds,
+    double threshold,
+    std::shared_ptr<const ShellBlockNorms> dnorms,
+    double j_scale,
+    double k_scale,
+    bool skip_same_atom_quartets,
+    bool use_l1_norms,
+    double prescale)
+{
+    Deriv2ScreenerPolicy pol;
+    pol.skip_same_atom = skip_same_atom_quartets;
+    auto impl = std::make_shared<Impl>(bounds, threshold, 0.0, std::move(pol));
+    impl->attach_density_norms(std::move(dnorms), j_scale, k_scale, use_l1_norms, prescale);
+    impl->finalize_pair_lists();
     impl_ = std::move(impl);
 }
 
@@ -720,7 +828,7 @@ double Deriv2Screener::max_density_factor() const noexcept
 }
 bool Deriv2Screener::skip_same_atom_quartets() const noexcept
 {
-    return impl_ ? impl_->skip_same_atom : false;
+    return impl_ ? impl_->policy.skip_same_atom : false;
 }
 std::size_t Deriv2Screener::num_bra_pairs() const noexcept { return impl_ ? impl_->npair : 0; }
 
@@ -730,53 +838,10 @@ void Deriv2Screener::scan_bra_pair(
     std::vector<Deriv2QuartetCandidate>& out_row) const
 {
     out_row.clear();
-    if (!impl_ || bra_pair_idx >= impl_->npair) {
+    if (!impl_) {
         throw std::out_of_range("libaoint::Deriv2Screener::scan_bra_pair: pair index out of range");
     }
-    const double p_bra =
-        impl_->has_dnorms ? impl_->bra_p_bound[bra_pair_idx] : impl_->max_density_factor;
-    if (!(p_bra > 0.0)) return;
-
-    auto& scr = detail::impl_of(scratch);
-    const auto& b_impl = detail::impl_of(impl_->bounds);
-    const int i = impl_->first_shell[bra_pair_idx];
-    const int j = impl_->second_shell[bra_pair_idx];
-    const int ai = impl_->shell_atom[static_cast<std::size_t>(i)];
-    const int aj = impl_->shell_atom[static_cast<std::size_t>(j)];
-    const bool bra_same_atom = (ai >= 0 && ai == aj);
-
-    const double s0_bra = b_impl.pairs_sqrt_d0[bra_pair_idx];
-    const double s1_bra = b_impl.pair_max_sqrt_d1[bra_pair_idx];
-    const double s2_bra = b_impl.pair_max_sqrt_d2[bra_pair_idx];
-    const double tau_over_p = impl_->threshold / p_bra;
-    const double guard = 1.0 - 8.0 * std::numeric_limits<double>::epsilon();
-
-    scr.begin_row_scan(impl_->npair);
-    if (s2_bra > 0.0) scr.mark_sorted_above(impl_->sorted_by_s0, (tau_over_p / s2_bra) * guard, bra_pair_idx);
-    if (s1_bra > 0.0) scr.mark_sorted_above(impl_->sorted_by_s1, (tau_over_p / s1_bra) * guard, bra_pair_idx);
-    if (s0_bra > 0.0) scr.mark_sorted_above(impl_->sorted_by_s2, (tau_over_p / s0_bra) * guard, bra_pair_idx);
-
-    std::sort(scr.touched_kl.begin(), scr.touched_kl.end());
-    out_row.reserve(scr.touched_kl.size());
-    for (const std::size_t kl : scr.touched_kl) {
-        const int k = impl_->first_shell[kl];
-        const int l = impl_->second_shell[kl];
-        if (impl_->skip_same_atom && bra_same_atom) {
-            const int ak = impl_->shell_atom[static_cast<std::size_t>(k)];
-            const int al = impl_->shell_atom[static_cast<std::size_t>(l)];
-            if (ak == ai && al == ai) continue;
-        }
-        const double p_quartet = impl_->quartet_density_factor(i, j, k, l);
-        if (!(p_quartet > 0.0)) continue;
-        const double bnd = std::max({
-            s2_bra * b_impl.pairs_sqrt_d0[kl],
-            s1_bra * b_impl.pair_max_sqrt_d1[kl],
-            s0_bra * b_impl.pair_max_sqrt_d2[kl],
-        });
-        if (bnd * p_quartet >= impl_->threshold) {
-            out_row.push_back({i, j, k, l, bnd});
-        }
-    }
+    impl_->scan_bra_pair(bra_pair_idx, detail::impl_of(scratch), out_row);
 }
 
 std::size_t Deriv2Screener::next_batch(

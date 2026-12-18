@@ -10,6 +10,7 @@
 #include "math_tables.hpp"
 #include "md_1e_coulomb_internal.hpp"
 #include "simd512.hpp"
+#include "translational_invariance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -114,45 +115,7 @@ void fill_grid_translational_invariance(
     std::size_t out_size,
     double* out) noexcept
 {
-    if (deriv_order == 0) return;
-    const int Y = 1 - X;
-    const std::size_t len = chunk_n * out_size;
-    auto slot = [&](std::size_t d) -> double* {
-        return out + (d * ngrids + g0) * out_size;
-    };
-
-    if (deriv_order == 1) {
-        for (int ax = 0; ax < 3; ++ax) {
-            const double* __restrict__ dx = slot(static_cast<std::size_t>(3 * X + ax));
-            const double* __restrict__ dg = slot(static_cast<std::size_t>(6 + ax));
-            double* __restrict__ dy = slot(static_cast<std::size_t>(3 * Y + ax));
-            for (std::size_t k = 0; k < len; ++k) dy[k] = -(dx[k] + dg[k]);
-        }
-        return;
-    }
-
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            const double* __restrict__ xg = slot(grid_hess_idx(3 * X + i, 6 + j));
-            const double* __restrict__ gg = slot(grid_hess_idx(6 + i, 6 + j));
-            const double* __restrict__ xx = slot(grid_hess_idx(3 * X + i, 3 * X + j));
-            double* __restrict__ yg = slot(grid_hess_idx(3 * Y + i, 6 + j));
-            double* __restrict__ xy = slot(grid_hess_idx(3 * X + i, 3 * Y + j));
-            for (std::size_t k = 0; k < len; ++k) {
-                const double xgv = xg[k];
-                yg[k] = -(xgv + gg[k]);
-                xy[k] = -(xx[k] + xgv);
-            }
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j) {
-            const double* __restrict__ xy_ji = slot(grid_hess_idx(3 * X + j, 3 * Y + i));
-            const double* __restrict__ yg = slot(grid_hess_idx(3 * Y + i, 6 + j));
-            double* __restrict__ yy = slot(grid_hess_idx(3 * Y + i, 3 * Y + j));
-            for (std::size_t k = 0; k < len; ++k) yy[k] = -(xy_ji[k] + yg[k]);
-        }
-    }
+    ti::recover_grid_1e_ti(deriv_order, X, g0, chunk_n, ngrids, out_size, out);
 }
 
 void compute_grid_potential_active_cartesian(

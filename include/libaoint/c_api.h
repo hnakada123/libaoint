@@ -96,6 +96,47 @@ typedef enum libaoint_screening_method {
     LIBAOINT_SCREEN_CONSERVATIVE = 0x0010
 } libaoint_screening_method_t;
 
+/* Unified operator-parameter kinds for `libaoint_params_desc_t` */
+typedef enum libaoint_param_kind {
+    LIBAOINT_PARAM_NONE = 0,
+    LIBAOINT_PARAM_SCALAR = 1,
+    LIBAOINT_PARAM_ERFX = 2,
+    LIBAOINT_PARAM_ORIGIN = 3,
+    LIBAOINT_PARAM_CHARGES = 4,
+    LIBAOINT_PARAM_SCALAR_CHARGES = 5,
+    LIBAOINT_PARAM_ERFX_CHARGES = 6,
+    LIBAOINT_PARAM_GEMINAL = 7
+} libaoint_param_kind_t;
+
+/* Unified pure-C99 operator-parameter descriptor accepted by Engine,
+ * Evaluator, and SchwarzBounds:
+ *   - LIBAOINT_PARAM_NONE           : default operator parameters
+ *   - LIBAOINT_PARAM_SCALAR         : `scalar` (omega or Slater/Yukawa zeta)
+ *   - LIBAOINT_PARAM_ERFX           : (`scalar` = omega, `lambda`, `sigma`)
+ *   - LIBAOINT_PARAM_ORIGIN         : `origin[0..2]` (multipole origin)
+ *   - LIBAOINT_PARAM_CHARGES        : `ncharges`, `charges`, `coords_xyz`, optional `zetas`
+ *   - LIBAOINT_PARAM_SCALAR_CHARGES : `scalar` + charges (`zetas` optional)
+ *   - LIBAOINT_PARAM_ERFX_CHARGES   : (`scalar`, `lambda`, `sigma`) + charges (`zetas` optional)
+ *   - LIBAOINT_PARAM_GEMINAL        : `ngeminal_terms`, `geminal_exponents`, `geminal_coeffs`
+ */
+typedef struct libaoint_params_desc {
+    int kind;
+    double scalar;
+    double lambda;
+    double sigma;
+    double origin[3];
+    size_t ncharges;
+    const double* charges;
+    const double* coords_xyz;
+    const double* zetas;
+    size_t ngeminal_terms;
+    const double* geminal_exponents;
+    const double* geminal_coeffs;
+} libaoint_params_desc_t;
+
+/* Zero-initialize `desc` with `kind = LIBAOINT_PARAM_NONE`. */
+void libaoint_params_desc_init(libaoint_params_desc_t* desc);
+
 /* Descending Schwarz-sorted shell-pair entry (i >= j) */
 typedef struct libaoint_shell_pair_bound {
     int i;
@@ -191,6 +232,13 @@ int libaoint_shell_pure(const libaoint_shell_t* shell);
 size_t libaoint_shell_size(const libaoint_shell_t* shell);
 size_t libaoint_shell_nprim(const libaoint_shell_t* shell);
 
+/* Status-returning shell metadata queries (collision-free error reporting) */
+int libaoint_shell_get_l(const libaoint_shell_t* shell, int* out_l);
+int libaoint_shell_get_pure(const libaoint_shell_t* shell, int* out_pure);
+int libaoint_shell_get_size(const libaoint_shell_t* shell, size_t* out_size);
+int libaoint_shell_get_nprim(const libaoint_shell_t* shell, size_t* out_nprim);
+int libaoint_shell_get_origin(const libaoint_shell_t* shell, double out_origin[3]);
+
 /* -------------------------------------------------------------------------
  * General 1-body and 2-body integral Engine
  * ------------------------------------------------------------------------- */
@@ -264,6 +312,11 @@ int libaoint_engine_set_geminal(
     size_t nterms,
     const double* exponents,
     const double* coeffs);
+
+/* Unified descriptor-based parameter setter for any operator. */
+int libaoint_engine_set_params_desc(
+    libaoint_engine_t* eng,
+    const libaoint_params_desc_t* desc);
 
 int libaoint_engine_nshellsets(const libaoint_engine_t* eng, size_t* out_nsets);
 
@@ -396,6 +449,21 @@ int libaoint_basis_shell_range_nbf(
     const libaoint_basis_t* basis, int sh_begin, int sh_end, size_t* out_nbf);
 int libaoint_basis_shell_atom(const libaoint_basis_t* basis, int sh);
 
+/* Status-returning BasisContext metadata queries (collision-free error reporting) */
+int libaoint_basis_get_nshells(const libaoint_basis_t* basis, int* out_nshells);
+int libaoint_basis_get_nbf(const libaoint_basis_t* basis, size_t* out_nbf);
+int libaoint_basis_get_natoms(const libaoint_basis_t* basis, int* out_natoms);
+int libaoint_basis_get_max_l(const libaoint_basis_t* basis, int* out_max_l);
+int libaoint_basis_get_max_nprim(const libaoint_basis_t* basis, size_t* out_max_nprim);
+int libaoint_basis_get_max_shell_size(const libaoint_basis_t* basis, size_t* out_max_shell_size);
+int libaoint_basis_get_shell_l(const libaoint_basis_t* basis, int sh, int* out_l);
+int libaoint_basis_get_shell_pure(const libaoint_basis_t* basis, int sh, int* out_pure);
+int libaoint_basis_get_shell_size(const libaoint_basis_t* basis, int sh, size_t* out_size);
+int libaoint_basis_get_shell_nprim(const libaoint_basis_t* basis, int sh, size_t* out_nprim);
+int libaoint_basis_get_shell_bf_offset(const libaoint_basis_t* basis, int sh, size_t* out_bf_offset);
+int libaoint_basis_get_shell_atom(const libaoint_basis_t* basis, int sh, int* out_atom);
+int libaoint_basis_get_shell_origin(const libaoint_basis_t* basis, int sh, double out_origin[3]);
+
 /* Per-thread scratch workspace for concurrent `libaoint_evaluator_*` calls */
 libaoint_workspace_t* libaoint_workspace_create(size_t reserve_doubles);
 void libaoint_workspace_destroy(libaoint_workspace_t* ws);
@@ -406,6 +474,12 @@ void libaoint_workspace_destroy(libaoint_workspace_t* ws);
 
 /* Non-zero if `oper` (with default parameters) is supported by SchwarzBounds */
 int libaoint_schwarz_supports_operator(int oper);
+
+/* Status-returning operator+parameter Schwarz support query (`params` may be NULL) */
+int libaoint_schwarz_supports_operator_desc(
+    int oper,
+    const libaoint_params_desc_t* params,
+    int* out_supported);
 
 /* Build SchwarzBounds (`aux_basis` may be NULL; `max_deriv_order` in {0, 1, 2}) */
 libaoint_schwarz_t* libaoint_schwarz_create(
@@ -432,8 +506,24 @@ libaoint_schwarz_t* libaoint_schwarz_create_erfx(
     double sigma,
     int cart_norm);
 
+/* Unified descriptor-based SchwarzBounds constructor supporting all definite
+ * two-body kernels (including `cgtg` / `cgtg_x_coulomb`) and explicit
+ * solid-harmonic ordering (`shg_ordering == 0` uses the global ordering;
+ * `params == NULL` uses operator defaults).
+ */
+libaoint_schwarz_t* libaoint_schwarz_create_desc(
+    const libaoint_basis_t* basis,
+    const libaoint_basis_t* aux_basis,
+    int oper,
+    int max_deriv_order,
+    const libaoint_params_desc_t* params,
+    int cart_norm,
+    int shg_ordering);
+
 void libaoint_schwarz_destroy(libaoint_schwarz_t* bounds);
 size_t libaoint_schwarz_memory_bytes(const libaoint_schwarz_t* bounds);
+int libaoint_schwarz_get_memory_bytes(
+    const libaoint_schwarz_t* bounds, size_t* out_bytes);
 
 int libaoint_schwarz_eri_bound(
     const libaoint_schwarz_t* bounds, int i, int j, double* out_val);
@@ -507,6 +597,8 @@ libaoint_deriv1_screener_t* libaoint_deriv1_screener_create(
 
 void libaoint_deriv1_screener_destroy(libaoint_deriv1_screener_t* screener);
 size_t libaoint_deriv1_screener_num_bra_pairs(const libaoint_deriv1_screener_t* screener);
+int libaoint_deriv1_screener_get_num_bra_pairs(
+    const libaoint_deriv1_screener_t* screener, size_t* out_npairs);
 
 /* Chunked O(N_shell^2)-memory iteration over surviving 1st-derivative quartets.
  * Initialize `*inout_bra_pair_cursor = 0` before the first call; `*out_written == 0`
@@ -531,6 +623,8 @@ libaoint_deriv2_screener_t* libaoint_deriv2_screener_create(
 
 void libaoint_deriv2_screener_destroy(libaoint_deriv2_screener_t* screener);
 size_t libaoint_deriv2_screener_num_bra_pairs(const libaoint_deriv2_screener_t* screener);
+int libaoint_deriv2_screener_get_num_bra_pairs(
+    const libaoint_deriv2_screener_t* screener, size_t* out_npairs);
 
 /* Chunked O(N_shell^2)-memory iteration over surviving 2nd-derivative quartets. */
 int libaoint_deriv2_screener_next_batch(
@@ -604,9 +698,15 @@ int libaoint_evaluator_set_geminal(
     const double* exponents,
     const double* coeffs);
 
+/* Unified descriptor-based parameter setter for any operator. */
+int libaoint_evaluator_set_params_desc(
+    libaoint_evaluator_t* ev,
+    const libaoint_params_desc_t* desc);
+
 int libaoint_evaluator_nshellsets(const libaoint_evaluator_t* ev, size_t* out_nsets);
 int libaoint_evaluator_ncompact_shellsets(const libaoint_evaluator_t* ev, size_t* out_nsets);
 int libaoint_evaluator_max_buffer_size(const libaoint_evaluator_t* ev, size_t* out_size);
+int libaoint_evaluator_get_num_bra_pairs(const libaoint_evaluator_t* ev, size_t* out_npairs);
 
 int libaoint_evaluator_compute1(
     const libaoint_evaluator_t* ev,
@@ -725,6 +825,38 @@ int libaoint_contract_2body_deriv1(
 
 int libaoint_contract_2body_deriv2(
     const libaoint_evaluator_t* ev,
+    const double* D,
+    double* hess_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff);
+
+int libaoint_contract_fock_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* J,
+    double* K,
+    libaoint_workspace_t* ws,
+    double cutoff);
+
+int libaoint_contract_2body_deriv1_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
+    const double* D,
+    double* grad_out,
+    libaoint_workspace_t* ws,
+    double j_scale,
+    double k_scale,
+    double cutoff);
+
+int libaoint_contract_2body_deriv2_range(
+    const libaoint_evaluator_t* ev,
+    size_t bra_pair_begin,
+    size_t bra_pair_end,
     const double* D,
     double* hess_out,
     libaoint_workspace_t* ws,

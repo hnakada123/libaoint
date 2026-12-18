@@ -22,6 +22,7 @@
 #include "two_body_core.hpp"
 #include "boys_exact_simd.hpp"
 #include "engine_scratch.hpp"
+#include "scalar_math_core.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,9 +38,13 @@ namespace libaoint::engine {
 
 namespace {
 
-constexpr double kSqrtPi = 1.772453850905516027298167483341145182798;
-
+namespace {
+namespace gen_yukawa {
 #include "generated/fast_yukawa_tables.inc"
+}
+}
+using gen_yukawa::kErfcxAsymp;
+using gen_yukawa::kErfcxGrid;
 static_assert(kErfcxGridOrder == 7, "Unrolled erfcx grid evaluator requires kErfcxGridOrder == 7");
 static_assert(kErfcxAsympOrder == 8, "Unrolled erfcx asymptotic evaluator requires kErfcxAsympOrder == 8");
 
@@ -54,9 +59,6 @@ TwoBodyCoreScratch& two_body_core_scratch()
     return engine_scratch_slot<ScratchSlot::TwoBodyCore, TwoBodyCoreScratch>();
 }
 
-// ---------------------------------------------------------------------------
-// Generic small helpers shared by scalar and Vec4d paths
-// ---------------------------------------------------------------------------
 template <class T>
 inline T pow_uint(T base, int exp) noexcept
 {
@@ -69,41 +71,6 @@ inline T pow_uint(T base, int exp) noexcept
         e >>= 1;
     }
     return res;
-}
-
-template <int N>
-struct GaussLegendreRule {
-    alignas(32) double x[N];
-    alignas(32) double w[N];
-};
-
-template <int N>
-inline const GaussLegendreRule<N>& gauss_legendre_rule()
-{
-    static const GaussLegendreRule<N> rule = [] {
-        GaussLegendreRule<N> g{};
-        const long double pi = 3.141592653589793238462643383279502884L;
-        for (int i = 0; i < N; ++i) {
-            long double z = std::cos(pi * (i + 0.75L) / (N + 0.5L));
-            long double dp = 0;
-            for (int it = 0; it < 100; ++it) {
-                long double p0 = 1, p1 = z;
-                for (int k = 2; k <= N; ++k) {
-                    const long double p2 = ((2 * k - 1) * z * p1 - (k - 1) * p0) / k;
-                    p0 = p1;
-                    p1 = p2;
-                }
-                dp = N * (z * p1 - p0) / (z * z - 1);
-                const long double dz = p1 / dp;
-                z -= dz;
-                if (std::abs(dz) < 1e-19L) break;
-            }
-            g.x[i] = static_cast<double>(0.5L * (1 + z));
-            g.w[i] = static_cast<double>(1 / ((1 - z * z) * dp * dp));
-        }
-        return g;
-    }();
-    return rule;
 }
 
 inline double exact_pow2_inv_scale(double bound) noexcept
@@ -119,44 +86,9 @@ inline double exact_pow2_inv_scale(double bound) noexcept
     return s;
 }
 
-// ---------------------------------------------------------------------------
-// Fast Chebyshev erfcx (scalar + Vec4d; compensated exp lives in simd.hpp)
-// ---------------------------------------------------------------------------
 inline double fast_erfcx_scalar(double x) noexcept
 {
-    if (x >= 0.0 && x < kErfcxMaxX) {
-        const double scaled = x * kErfcxInvStep;
-        const int ig = std::min(static_cast<int>(scaled), kErfcxNGrid - 1);
-        const double u = scaled - static_cast<double>(ig);
-        const double* c = kErfcxGrid[ig];
-        double s = c[7];
-        s = std::fma(s, u, c[6]);
-        s = std::fma(s, u, c[5]);
-        s = std::fma(s, u, c[4]);
-        s = std::fma(s, u, c[3]);
-        s = std::fma(s, u, c[2]);
-        s = std::fma(s, u, c[1]);
-        s = std::fma(s, u, c[0]);
-        return s;
-    }
-    if (!(x >= 0.0)) {
-        return std::isnan(x) ? x : (std::exp(x * x) * std::erfc(x));
-    }
-    if (x > 1.0e150) return 0.0;
-    const double inv_x = 1.0 / x;
-    const double t = kErfcxMaxX * inv_x;
-    const double z = t * t;
-    const double* c = kErfcxAsymp;
-    double s = c[8];
-    s = std::fma(s, z, c[7]);
-    s = std::fma(s, z, c[6]);
-    s = std::fma(s, z, c[5]);
-    s = std::fma(s, z, c[4]);
-    s = std::fma(s, z, c[3]);
-    s = std::fma(s, z, c[2]);
-    s = std::fma(s, z, c[1]);
-    s = std::fma(s, z, c[0]);
-    return s * inv_x;
+    return scalar_math::fast_erfcx_table(x, &kErfcxGrid[0][0], kErfcxAsymp);
 }
 
 #if defined(__AVX2__) && defined(LIBAOINT_SIMD_AVX) && defined(LIBAOINT_HAVE_FMA)
@@ -696,26 +628,6 @@ inline void add_slater_term(
     }
 }
 
-inline void normalize_kernel_term(KernelKind& kind, double& coef, double& param) noexcept
-{
-    if (kind == KernelKind::erf_coulomb) {
-        if (param < 0.0) {
-            param = -param;
-            coef = -coef;
-        }
-        if (!std::isnan(param) && !std::isfinite(param * param)) {
-            kind = KernelKind::coulomb;
-            param = 0.0;
-        }
-    } else if (kind == KernelKind::yukawa && 0.25 * param * param == 0.0) {
-        kind = KernelKind::coulomb;
-        param = 0.0;
-    } else if (kind == KernelKind::slater && 0.25 * param * param == 0.0) {
-        kind = KernelKind::gaussian;
-        param = 0.0;
-    }
-}
-
 // Unified scalar (`double`) and 4-lane SIMD (`Vec4d`) evaluator for all 9
 // isotropic two-body kernel term types.
 template <class Val>
@@ -872,34 +784,7 @@ void boys_core_integrals(double T, int mmax, double* F)
     if (!(T >= 0.0) || mmax < 0) {
         throw std::invalid_argument("libaoint: the Boys function needs T >= 0 and m >= 0");
     }
-    if (mmax <= kBoysMaxM) {
-        boys_func_exact_scalar(T, mmax, F);
-        return;
-    }
-    if (T == 0.0) {
-        for (int m = 0; m <= mmax; ++m) F[m] = 1.0 / (2 * m + 1);
-        return;
-    }
-    const double expT = std::exp(-T);
-    if (T > mmax + 12.0) {
-        const double st = std::sqrt(T);
-        F[0] = 0.5 * kSqrtPi * std::erf(st) / st;
-        const double inv2T = 0.5 / T;
-        for (int m = 0; m < mmax; ++m) F[m + 1] = ((2 * m + 1) * F[m] - expT) * inv2T;
-        return;
-    }
-    double denominator = 2 * mmax + 1;
-    double term = 1.0 / denominator;
-    double sum = term;
-    const double twoT = 2.0 * T;
-    for (int k = 0; k < 100000; ++k) {
-        denominator += 2.0;
-        term *= twoT / denominator;
-        sum += term;
-        if (term < 1e-17 * sum) break;
-    }
-    F[mmax] = expT * sum;
-    for (int m = mmax; m > 0; --m) F[m - 1] = (twoT * F[m] + expT) / (2 * m - 1);
+    scalar_math::boys_core_integrals_table(T, mmax, F, &boys_grid_cheb[0][0][0]);
 }
 
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,

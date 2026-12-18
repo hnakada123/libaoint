@@ -46,4 +46,5 @@
 #include "libaoint/shell.h"
 #include "libaoint/shellpair.h"
 #include "libaoint/solidharmonics.h"
+#include "libaoint/span.h"
 #include "libaoint/workspace.h"

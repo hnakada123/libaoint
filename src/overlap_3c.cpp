@@ -5,7 +5,6 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
-#include "initialize_internal.hpp"
 #include "shell_screening_cache.hpp"
 #include "workspace_internal.hpp"
 
@@ -15,12 +14,14 @@
 
 namespace libaoint {
 
+#if defined(__GNUC__) || defined(__clang__)
+struct __attribute__((visibility("hidden"))) ThreeCenterOverlapEngine::Impl {
+#else
 struct ThreeCenterOverlapEngine::Impl {
+#endif
     int max_l = 0;
     int deriv_order = 0;
-    double prescale = 1.0;
-    CartesianShellNormalization cartesian_normalization = CartesianShellNormalization::standard;
-    SHGShellOrdering solid_harmonics_ordering = SHGShellOrdering_Standard;
+    detail::IntegralConventions conv;
     std::vector<double> storage;
     std::vector<const double*> targets;
 
@@ -29,9 +30,7 @@ struct ThreeCenterOverlapEngine::Impl {
     Impl(const Impl& other)
         : max_l(other.max_l),
           deriv_order(other.deriv_order),
-          prescale(other.prescale),
-          cartesian_normalization(other.cartesian_normalization),
-          solid_harmonics_ordering(other.solid_harmonics_ordering),
+          conv(other.conv),
           targets(other.targets.size(), nullptr)
     {
     }
@@ -41,9 +40,7 @@ struct ThreeCenterOverlapEngine::Impl {
         if (this != &other) {
             max_l = other.max_l;
             deriv_order = other.deriv_order;
-            prescale = other.prescale;
-            cartesian_normalization = other.cartesian_normalization;
-            solid_harmonics_ordering = other.solid_harmonics_ordering;
+            conv = other.conv;
             storage.clear();
             targets.assign(other.targets.size(), nullptr);
         }
@@ -52,14 +49,6 @@ struct ThreeCenterOverlapEngine::Impl {
 
     Impl(Impl&&) noexcept = default;
     Impl& operator=(Impl&&) noexcept = default;
-
-    detail::ShellConvention convention() const noexcept
-    {
-        return {
-            cartesian_normalization == CartesianShellNormalization::uniform,
-            solid_harmonics_ordering != SHGShellOrdering_Standard,
-        };
-    }
 };
 
 ThreeCenterOverlapEngine::Impl& ThreeCenterOverlapEngine::impl()
@@ -98,7 +87,7 @@ ThreeCenterOverlapEngine::ThreeCenterOverlapEngine(int max_l, int deriv_order)
     }
     impl_->max_l = max_l;
     impl_->deriv_order = deriv_order;
-    impl_->solid_harmonics_ordering = ::libaoint::solid_harmonics_ordering();
+    impl_->conv.init_from_global();
     impl_->targets.assign(detail::overlap_3c_set_count(deriv_order), nullptr);
 }
 
@@ -125,42 +114,36 @@ ThreeCenterOverlapEngine::~ThreeCenterOverlapEngine() = default;
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::set(CartesianShellNormalization norm)
 {
-    detail::validate_cartesian_normalization(norm, "libaoint::ThreeCenterOverlapEngine::set");
-    impl().cartesian_normalization = norm;
+    impl().conv.set_cartesian_normalization(norm, "libaoint::ThreeCenterOverlapEngine::set");
     return *this;
 }
 
 CartesianShellNormalization
 ThreeCenterOverlapEngine::cartesian_shell_normalization() const noexcept
 {
-    return impl_ ? impl_->cartesian_normalization : CartesianShellNormalization::standard;
+    return impl_ ? impl_->conv.cartesian_normalization : CartesianShellNormalization::standard;
 }
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::set(SHGShellOrdering sho)
 {
-    detail::validate_shg_ordering(sho, "libaoint::ThreeCenterOverlapEngine::set");
-    impl().solid_harmonics_ordering = sho;
+    impl().conv.set_solid_harmonics_ordering(sho, "libaoint::ThreeCenterOverlapEngine::set");
     return *this;
 }
 
 SHGShellOrdering ThreeCenterOverlapEngine::solid_harmonics_ordering() const noexcept
 {
-    return impl_ ? impl_->solid_harmonics_ordering : SHGShellOrdering_Standard;
+    return impl_ ? impl_->conv.solid_harmonics_ordering : SHGShellOrdering_Standard;
 }
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::prescale_by(double sc)
 {
-    if (!std::isfinite(sc)) {
-        throw std::invalid_argument(
-            "libaoint::ThreeCenterOverlapEngine::prescale_by: scale factor must be finite");
-    }
-    impl().prescale = sc;
+    impl().conv.set_prescale_checked(sc, "libaoint::ThreeCenterOverlapEngine::prescale_by");
     return *this;
 }
 
 double ThreeCenterOverlapEngine::prescaled_by() const noexcept
 {
-    return impl_ ? impl_->prescale : 1.0;
+    return impl_ ? impl_->conv.prescale : 1.0;
 }
 
 ThreeCenterOverlapEngine& ThreeCenterOverlapEngine::set_max_l(std::size_t L)
@@ -200,7 +183,7 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
                                        double* out) const
 {
     const auto& st = impl();
-    if (!std::isfinite(st.prescale)) {
+    if (!std::isfinite(st.conv.prescale)) {
         throw std::invalid_argument(
             "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
     }
@@ -210,13 +193,13 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
     }
 
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
-    const auto axis_modes = detail::convert_extension_shells<3>(
-        {&s1, &s2, &s3}, cache.shells.data(), st.max_l, st.convention(),
+    const auto resolved = detail::resolve_extension_shells<3>(
+        {&s1, &s2, &s3}, cache, cache.shells.data(), st.max_l, st.conv.shell_convention(),
         "overlap_3c", "libaoint::ThreeCenterOverlapEngine");
 
     detail::evaluate_overlap_3c_triplet(
-        st.deriv_order, cache.shells[0], cache.shells[1], cache.shells[2],
-        axis_modes, st.prescale, out);
+        st.deriv_order, *resolved.kshells[0], *resolved.kshells[1], *resolved.kshells[2],
+        resolved.axis_modes, st.conv.prescale, out);
 }
 
 void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const Shell& s3,
@@ -225,7 +208,7 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
     const auto& st = impl();
     auto& ws_impl = detail::impl_of(ws);
     const engine::ScratchScope scratch_scope(ws_impl.engine_scratch);
-    if (!std::isfinite(st.prescale)) {
+    if (!std::isfinite(st.conv.prescale)) {
         throw std::invalid_argument(
             "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
     }
@@ -234,16 +217,17 @@ void ThreeCenterOverlapEngine::compute(const Shell& s1, const Shell& s2, const S
             "libaoint::ThreeCenterOverlapEngine: output pointer must not be null");
     }
 
-    const auto axis_modes = detail::convert_extension_shells<3>(
-        {&s1, &s2, &s3}, ws_impl.converted_shells.data(), st.max_l, st.convention(),
-        "overlap_3c", "libaoint::ThreeCenterOverlapEngine");
+    detail::EngineThreadCache& cache = detail::engine_thread_cache();
+    const auto resolved = detail::resolve_extension_shells<3>(
+        {&s1, &s2, &s3}, cache, ws_impl.converted_shells.data(), st.max_l,
+        st.conv.shell_convention(), "overlap_3c", "libaoint::ThreeCenterOverlapEngine");
 
     detail::evaluate_overlap_3c_triplet(
         st.deriv_order,
-        ws_impl.converted_shells[0],
-        ws_impl.converted_shells[1],
-        ws_impl.converted_shells[2],
-        axis_modes, st.prescale, out);
+        *resolved.kshells[0],
+        *resolved.kshells[1],
+        *resolved.kshells[2],
+        resolved.axis_modes, st.conv.prescale, out);
 }
 
 void ThreeCenterOverlapEngine::compute(
@@ -265,7 +249,7 @@ void ThreeCenterOverlapEngine::compute(
     double* out) const
 {
     const auto& st = impl();
-    if (!std::isfinite(st.prescale)) {
+    if (!std::isfinite(st.conv.prescale)) {
         throw std::invalid_argument(
             "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
     }
@@ -303,14 +287,14 @@ void ThreeCenterOverlapEngine::compute(
                             static_cast<std::size_t>(sh3.l));
     }
 
-    const detail::ShellConvention conv = st.convention();
+    const detail::ShellConvention conv = st.conv.shell_convention();
     const std::array<engine::ShellAxisMode, 3> axis_modes{
         detail::to_shell_axis_mode(sh1.l, c1.shells[i1].contr[0].pure, conv),
         detail::to_shell_axis_mode(sh2.l, c2.shells[i2].contr[0].pure, conv),
         detail::to_shell_axis_mode(sh3.l, c3.shells[i3].contr[0].pure, conv),
     };
     detail::evaluate_overlap_3c_triplet(
-        st.deriv_order, sh1, sh2, sh3, axis_modes, st.prescale, out);
+        st.deriv_order, sh1, sh2, sh3, axis_modes, st.conv.prescale, out);
 }
 
 void ThreeCenterOverlapEngine::compute(
@@ -328,13 +312,13 @@ const std::vector<const double*>& ThreeCenterOverlapEngine::compute(
     const Shell& s1, const Shell& s2, const Shell& s3)
 {
     auto& st = impl();
-    if (!std::isfinite(st.prescale)) {
+    if (!std::isfinite(st.conv.prescale)) {
         throw std::invalid_argument(
             "libaoint::ThreeCenterOverlapEngine: prescale must be finite");
     }
     detail::EngineThreadCache& cache = detail::engine_thread_cache();
-    const auto axis_modes = detail::convert_extension_shells<3>(
-        {&s1, &s2, &s3}, cache.shells.data(), st.max_l, st.convention(),
+    const auto resolved = detail::resolve_extension_shells<3>(
+        {&s1, &s2, &s3}, cache, cache.shells.data(), st.max_l, st.conv.shell_convention(),
         "overlap_3c", "libaoint::ThreeCenterOverlapEngine");
 
     const std::size_t n12 =
@@ -346,8 +330,8 @@ const std::vector<const double*>& ThreeCenterOverlapEngine::compute(
         detail::checked_mul(nsets, block, "libaoint::ThreeCenterOverlapEngine::compute");
     if (st.storage.size() < needed) st.storage.resize(needed);
     detail::evaluate_overlap_3c_triplet(
-        st.deriv_order, cache.shells[0], cache.shells[1], cache.shells[2],
-        axis_modes, st.prescale, st.storage.data());
+        st.deriv_order, *resolved.kshells[0], *resolved.kshells[1], *resolved.kshells[2],
+        resolved.axis_modes, st.conv.prescale, st.storage.data());
     st.targets.resize(nsets);
     for (std::size_t d = 0; d < nsets; ++d) {
         st.targets[d] = st.storage.data() + d * block;

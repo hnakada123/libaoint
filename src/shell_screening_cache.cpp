@@ -327,8 +327,10 @@ double largest_pair_estimate(const ShellPair& pair) noexcept
     return best;
 }
 
-EngineThreadCache::EngineThreadCache() : impl_(new Impl()) {}
-EngineThreadCache::~EngineThreadCache() { delete impl_; }
+EngineThreadCache::EngineThreadCache() : impl_(std::make_unique<Impl>()) {}
+EngineThreadCache::EngineThreadCache(EngineThreadCache&&) noexcept = default;
+EngineThreadCache& EngineThreadCache::operator=(EngineThreadCache&&) noexcept = default;
+EngineThreadCache::~EngineThreadCache() = default;
 
 void EngineThreadCache::maybe_reset_uid_caches() noexcept
 {
@@ -417,6 +419,7 @@ EngineThreadCache& engine_thread_cache()
 void release_engine_thread_cache() noexcept
 {
     thread_cache_holder().reset();
+    engine::clear_thread_pair_caches();
 }
 
 }  // namespace libaoint::detail

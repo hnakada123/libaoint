@@ -40,11 +40,27 @@ struct BasisContextImpl {
     std::size_t nbf = 0;
     std::size_t max_nprim = 0;
     std::size_t max_shell_size = 0;
+    std::uint64_t shell2atom_hash = 0;
     int max_l = -1;
     int natoms = 0;
+    bool has_negative_atom = false;
 
     void ensure_shifted_shells(int max_deriv_order) const;
 };
+
+inline bool same_atom_map(const BasisContext& a, const BasisContext& b) noexcept
+{
+    const auto& ia = impl_of(a);
+    const auto& ib = impl_of(b);
+    if (&ia == &ib) return true;
+    if (ia.shell2atom_hash != ib.shell2atom_hash ||
+        ia.shell2atom.size() != ib.shell2atom.size() ||
+        ia.natoms != ib.natoms ||
+        ia.has_negative_atom != ib.has_negative_atom) {
+        return false;
+    }
+    return ia.shell2atom == ib.shell2atom;
+}
 
 }  // namespace libaoint::detail
 

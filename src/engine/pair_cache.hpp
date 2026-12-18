@@ -42,6 +42,13 @@ inline bool shell_has_uid(const md_eri::Shell& s) noexcept
     return s.id.valid();
 }
 
+inline bool shell_has_thread_local_uid(const md_eri::Shell& s) noexcept
+{
+    return s.id.valid() && s.id.domain() == ShellId::Domain::thread_local_reg;
+}
+
+std::uint64_t current_pair_cache_epoch() noexcept;
+
 inline std::uint64_t shell_full_uid(const md_eri::Shell& s) noexcept
 {
     return s.id.raw();
@@ -75,6 +82,7 @@ public:
                                const md_eri::Shell* alt_s1, const md_eri::Shell* alt_s2,
                                double precision, Build&& build)
     {
+        sync_epoch();
         const bool has_alt = (alt_s1 != nullptr && alt_s2 != nullptr);
         const std::size_t n1 = s1.primitives.size();
         const std::size_t n2 = s2.primitives.size();
@@ -235,6 +243,11 @@ public:
         if (fast_uid) {
             e.pair_uid = pair_uid;
             e.alt_uid = alt_uid;
+            e.is_thread_local_uid =
+                shell_has_thread_local_uid(s1) || shell_has_thread_local_uid(s2) ||
+                (has_alt && (shell_has_thread_local_uid(*alt_s1) ||
+                             shell_has_thread_local_uid(*alt_s2)));
+            if (e.is_thread_local_uid) has_thread_local_uid_ = true;
         } else {
             const std::size_t needed_prims =
                 n1 + n2 + (has_alt ? (alt_s1->primitives.size() + alt_s2->primitives.size()) : 0);
@@ -262,6 +275,7 @@ public:
     // reclaims the non-UID primitive arena if it previously filled).
     void begin() noexcept
     {
+        sync_epoch();
         next_scratch_ = 0;
         next_tiny_ = 0;
         if (needs_non_uid_reset_) [[unlikely]] {
@@ -289,6 +303,8 @@ public:
         next_tiny_ = 0;
         access_seq_ = 0;
         needs_non_uid_reset_ = false;
+        has_thread_local_uid_ = false;
+        seen_epoch_ = current_pair_cache_epoch();
     }
 
 private:
@@ -324,6 +340,7 @@ private:
         std::uint32_t freq = 0;
         float cost_over_size = 1.0f;
         bool is_uid = false;
+        bool is_thread_local_uid = false;
         std::int8_t slab_cls = 0;
         std::uint32_t alt_idx = kEmpty;
         ShellRef s1{};
@@ -337,6 +354,25 @@ private:
             if (n <= kClassSizes[c]) return c;
         }
         return -1;
+    }
+
+    void sync_epoch() noexcept
+    {
+        const std::uint64_t cur = current_pair_cache_epoch();
+        if (seen_epoch_ == cur) [[likely]] return;
+        seen_epoch_ = cur;
+        if (!has_thread_local_uid_) return;
+        for (std::size_t s = 0; s < kNumSets; ++s) {
+            Set& st = sets_[s];
+            for (int w = 0; w < static_cast<int>(kWays); ++w) {
+                if (st.tags[w] == 0) continue;
+                const Entry& e = entries_[s * kWays + static_cast<std::size_t>(w)];
+                if (e.is_thread_local_uid) {
+                    evict_entry(s, w);
+                }
+            }
+        }
+        has_thread_local_uid_ = false;
     }
 
     void reset_non_uid_entries() noexcept
@@ -452,7 +488,9 @@ private:
     std::size_t next_scratch_ = 0;
     std::size_t next_tiny_ = 0;
     std::uint64_t access_seq_ = 0;
+    std::uint64_t seen_epoch_ = current_pair_cache_epoch();
     bool needs_non_uid_reset_ = false;
+    bool has_thread_local_uid_ = false;
 };
 
 PrimitivePairCache<PrimPairD>& phmd_pool_cache();

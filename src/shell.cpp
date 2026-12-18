@@ -24,6 +24,100 @@ double primitive_norm(double alpha, int l)
            std::sqrt(engine::odd_double_factorial_d(l));
 }
 
+void validate_shell_fields(const Shell& sh, bool require_positive_exponents)
+{
+    if (!std::isfinite(sh.O[0]) || !std::isfinite(sh.O[1]) || !std::isfinite(sh.O[2])) {
+        throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
+    }
+    const std::size_t np = sh.alpha.size();
+    if (np > max_shell_nprim) {
+        throw std::invalid_argument(
+            "libaoint::Shell: primitive count exceeds max_shell_nprim");
+    }
+    for (std::size_t p = 0; p < np; ++p) {
+        const double a = sh.alpha[p];
+        if (!std::isfinite(a) || (require_positive_exponents ? !(a > 0.0) : !(a >= 0.0))) {
+            throw std::invalid_argument(
+                require_positive_exponents
+                    ? "libaoint::Shell: primitive exponents must be positive"
+                    : "libaoint::Shell: primitive exponents must be finite and non-negative");
+        }
+    }
+    for (const auto& c : sh.contr) {
+        if (c.coeff.size() != np) {
+            throw std::invalid_argument(
+                "libaoint::Shell: number of coefficients != number of exponents");
+        }
+        if (c.l < 0 || c.l > max_shell_am) {
+            throw std::invalid_argument("libaoint::Shell: angular momentum out of valid range");
+        }
+        for (const Shell::real_t coef : c.coeff) {
+            if (!std::isfinite(coef)) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: contraction coefficients must be finite");
+            }
+        }
+    }
+}
+
+void recompute_max_ln_coeff(Shell& sh)
+{
+    const std::size_t np = sh.alpha.size();
+    sh.max_ln_coeff.resize(np);
+    for (std::size_t p = 0; p < np; ++p) {
+        Shell::real_t m = 0;
+        for (const auto& c : sh.contr) m = std::max(m, std::abs(c.coeff[p]));
+        sh.max_ln_coeff[p] =
+            m > 0 ? std::log(m) : -std::numeric_limits<Shell::real_t>::infinity();
+    }
+}
+
+void renorm_validated(Shell& sh, bool enforce_unit)
+{
+    const std::size_t np = sh.alpha.size();
+    for (auto& c : sh.contr) {
+        const int l = c.l;
+        double scale = 1.0;
+        if (enforce_unit) {
+            // <phi|phi> for phi = sum_p c_p x^l exp(-a_p r^2); with the
+            // normalized-primitive overlap S_pq = (2 sqrt(a_p a_q)/(a_p+a_q))^(l+3/2)
+            double norm2 = 0.0;
+            for (std::size_t p = 0; p < np; ++p) {
+                const double cp = c.coeff[p];
+                norm2 += cp * cp;
+                for (std::size_t q = p + 1; q < np; ++q) {
+                    const double sum_pq = sh.alpha[p] + sh.alpha[q];
+                    const double s = std::isfinite(sum_pq)
+                                         ? std::pow(2.0 * std::sqrt(sh.alpha[p] / sum_pq) *
+                                                        std::sqrt(sh.alpha[q] / sum_pq),
+                                                    l + 1.5)
+                                         : 0.0;
+                    norm2 += 2.0 * cp * c.coeff[q] * s;
+                }
+            }
+            if (!std::isfinite(norm2)) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: contraction norm overflowed to non-finite value");
+            }
+            if (norm2 > 0.0) scale = 1.0 / std::sqrt(norm2);
+        }
+        // coefficients of normalized primitives -> unnormalized primitives
+        for (std::size_t p = 0; p < np; ++p) {
+            const double pnorm = primitive_norm(sh.alpha[p], l);
+            if (!(pnorm > 0.0) || !std::isfinite(pnorm) || !std::isfinite(scale)) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: primitive normalization overflowed or underflowed");
+            }
+            c.coeff[p] *= scale * pnorm;
+            if (!std::isfinite(c.coeff[p])) {
+                throw std::invalid_argument(
+                    "libaoint::Shell: normalized contraction coefficient overflowed");
+            }
+        }
+    }
+    recompute_max_ln_coeff(sh);
+}
+
 }  // namespace
 
 Shell::Shell(svector<real_t> _alpha,
@@ -45,124 +139,18 @@ Shell::Shell(svector<real_t> _alpha,
              bool enforce_unit_normalization)
     : alpha(std::move(_alpha)), contr(std::move(_contr)), O(_O)
 {
-    if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
-        throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
-    }
-    if (alpha.size() > max_shell_nprim) {
-        throw std::invalid_argument(
-            "libaoint::Shell: primitive count exceeds max_shell_nprim");
-    }
-    for (const auto& c : contr) {
-        if (c.coeff.size() != alpha.size()) {
-            throw std::invalid_argument(
-                "libaoint::Shell: number of coefficients != number of exponents");
-        }
-        if (c.l < 0 || c.l > max_shell_am) {
-            throw std::invalid_argument("libaoint::Shell: angular momentum out of valid range");
-        }
-        for (const real_t coef : c.coeff) {
-            if (!std::isfinite(coef)) {
-                throw std::invalid_argument("libaoint::Shell: contraction coefficients must be finite");
-            }
-        }
-    }
+    validate_shell_fields(*this, embed_normalization_into_coefficients);
     if (embed_normalization_into_coefficients) {
-        renorm(enforce_unit_normalization);
+        renorm_validated(*this, enforce_unit_normalization);
     } else {
-        for (const real_t a : alpha) {
-            if (!(a >= 0.0) || !std::isfinite(a)) {
-                throw std::invalid_argument(
-                    "libaoint::Shell: primitive exponents must be finite and non-negative");
-            }
-        }
-        max_ln_coeff.resize(alpha.size());
-        for (std::size_t p = 0; p < alpha.size(); ++p) {
-            real_t m = 0;
-            for (const auto& c : contr) m = std::max(m, std::abs(c.coeff[p]));
-            max_ln_coeff[p] = m > 0 ? std::log(m) : -std::numeric_limits<real_t>::infinity();
-        }
+        recompute_max_ln_coeff(*this);
     }
 }
 
 void Shell::renorm(bool enforce_unit)
 {
-    if (!std::isfinite(O[0]) || !std::isfinite(O[1]) || !std::isfinite(O[2])) {
-        throw std::invalid_argument("libaoint::Shell: center coordinates must be finite");
-    }
-    if (alpha.size() > max_shell_nprim) {
-        throw std::invalid_argument(
-            "libaoint::Shell: primitive count exceeds max_shell_nprim");
-    }
-    const std::size_t np = alpha.size();
-    if (np > max_shell_nprim) {
-        throw std::invalid_argument(
-            "libaoint::Shell: primitive count exceeds max_shell_nprim");
-    }
-    for (std::size_t p = 0; p < np; ++p) {
-        if (!(alpha[p] > 0.0) || !std::isfinite(alpha[p])) {
-            throw std::invalid_argument("libaoint::Shell: primitive exponents must be positive");
-        }
-    }
-    for (const auto& c : contr) {
-        if (c.coeff.size() != np) {
-            throw std::invalid_argument(
-                "libaoint::Shell: number of coefficients != number of exponents");
-        }
-        if (c.l < 0 || c.l > max_shell_am) {
-            throw std::invalid_argument("libaoint::Shell: angular momentum out of valid range");
-        }
-        for (const real_t coef : c.coeff) {
-            if (!std::isfinite(coef)) {
-                throw std::invalid_argument("libaoint::Shell: contraction coefficients must be finite");
-            }
-        }
-    }
-    for (auto& c : contr) {
-        const int l = c.l;
-        double scale = 1.0;
-        if (enforce_unit) {
-            // <phi|phi> for phi = sum_p c_p x^l exp(-a_p r^2); with the
-            // normalized-primitive overlap S_pq = (2 sqrt(a_p a_q)/(a_p+a_q))^(l+3/2)
-            double norm2 = 0.0;
-            for (std::size_t p = 0; p < np; ++p) {
-                const double cp = c.coeff[p];
-                norm2 += cp * cp;
-                for (std::size_t q = p + 1; q < np; ++q) {
-                    const double sum_pq = alpha[p] + alpha[q];
-                    const double s = std::isfinite(sum_pq)
-                                         ? std::pow(2.0 * std::sqrt(alpha[p] / sum_pq) *
-                                                        std::sqrt(alpha[q] / sum_pq),
-                                                    l + 1.5)
-                                         : 0.0;
-                    norm2 += 2.0 * cp * c.coeff[q] * s;
-                }
-            }
-            if (!std::isfinite(norm2)) {
-                throw std::invalid_argument(
-                    "libaoint::Shell: contraction norm overflowed to non-finite value");
-            }
-            if (norm2 > 0.0) scale = 1.0 / std::sqrt(norm2);
-        }
-        // coefficients of normalized primitives -> unnormalized primitives
-        for (std::size_t p = 0; p < np; ++p) {
-            const double pnorm = primitive_norm(alpha[p], l);
-            if (!(pnorm > 0.0) || !std::isfinite(pnorm) || !std::isfinite(scale)) {
-                throw std::invalid_argument(
-                    "libaoint::Shell: primitive normalization overflowed or underflowed");
-            }
-            c.coeff[p] *= scale * pnorm;
-            if (!std::isfinite(c.coeff[p])) {
-                throw std::invalid_argument(
-                    "libaoint::Shell: normalized contraction coefficient overflowed");
-            }
-        }
-    }
-    max_ln_coeff.resize(np);
-    for (std::size_t p = 0; p < np; ++p) {
-        real_t m = 0;
-        for (const auto& c : contr) m = std::max(m, std::abs(c.coeff[p]));
-        max_ln_coeff[p] = m > 0 ? std::log(m) : -std::numeric_limits<real_t>::infinity();
-    }
+    validate_shell_fields(*this, /*require_positive_exponents=*/true);
+    renorm_validated(*this, enforce_unit);
 }
 
 std::size_t Shell::cartesian_size() const

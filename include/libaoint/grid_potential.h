@@ -13,6 +13,7 @@
 #include "libaoint/config.h"
 #include "libaoint/initialize.h"
 #include "libaoint/shell.h"
+#include "libaoint/span.h"
 #include "libaoint/workspace.h"
 
 #include <array>
@@ -87,6 +88,13 @@ public:
         compute(s1, s2, grids.data(), grids.size(), out);
     }
 
+    void compute(const Shell& s1, const Shell& s2,
+                 Span<const std::array<double, 3>> grids,
+                 double* out) const
+    {
+        compute(s1, s2, grids.data(), grids.size(), out);
+    }
+
     /// Evaluates integrals using explicit per-thread `Workspace` scratch
     /// (reclaimed deterministically when `ws` is destroyed).
     void compute(const Shell& s1, const Shell& s2,
@@ -100,6 +108,13 @@ public:
         compute(s1, s2, grids.data(), grids.size(), out, ws);
     }
 
+    void compute(const Shell& s1, const Shell& s2,
+                 Span<const std::array<double, 3>> grids,
+                 double* out, Workspace& ws) const
+    {
+        compute(s1, s2, grids.data(), grids.size(), out, ws);
+    }
+
     /// Fast index-based overloads operating directly on pre-validated
     /// `BasisContext` shells (with optional explicit `Workspace` scratch).
     void compute(const BasisContext& ctx, int i, int j,
@@ -107,8 +122,22 @@ public:
                  double* out) const;
 
     void compute(const BasisContext& ctx, int i, int j,
+                 Span<const std::array<double, 3>> grids,
+                 double* out) const
+    {
+        compute(ctx, i, j, grids.data(), grids.size(), out);
+    }
+
+    void compute(const BasisContext& ctx, int i, int j,
                  const std::array<double, 3>* grids, std::size_t ngrids,
                  double* out, Workspace& ws) const;
+
+    void compute(const BasisContext& ctx, int i, int j,
+                 Span<const std::array<double, 3>> grids,
+                 double* out, Workspace& ws) const
+    {
+        compute(ctx, i, j, grids.data(), grids.size(), out, ws);
+    }
 
     void compute(const BasisContext& bra_ctx, int i,
                  const BasisContext& ket_ctx, int j,
@@ -117,8 +146,24 @@ public:
 
     void compute(const BasisContext& bra_ctx, int i,
                  const BasisContext& ket_ctx, int j,
+                 Span<const std::array<double, 3>> grids,
+                 double* out) const
+    {
+        compute(bra_ctx, i, ket_ctx, j, grids.data(), grids.size(), out);
+    }
+
+    void compute(const BasisContext& bra_ctx, int i,
+                 const BasisContext& ket_ctx, int j,
                  const std::array<double, 3>* grids, std::size_t ngrids,
                  double* out, Workspace& ws) const;
+
+    void compute(const BasisContext& bra_ctx, int i,
+                 const BasisContext& ket_ctx, int j,
+                 Span<const std::array<double, 3>> grids,
+                 double* out, Workspace& ws) const
+    {
+        compute(bra_ctx, i, ket_ctx, j, grids.data(), grids.size(), out, ws);
+    }
 
     /// Convenience overload returning an engine-owned buffer (valid until the
     /// next call to this overload or destruction of the engine).
@@ -128,6 +173,12 @@ public:
 
     const std::vector<double>& compute(const Shell& s1, const Shell& s2,
                                        const std::vector<std::array<double, 3>>& grids)
+    {
+        return compute(s1, s2, grids.data(), grids.size());
+    }
+
+    const std::vector<double>& compute(const Shell& s1, const Shell& s2,
+                                       Span<const std::array<double, 3>> grids)
     {
         return compute(s1, s2, grids.data(), grids.size());
     }

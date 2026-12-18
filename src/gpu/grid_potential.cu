@@ -5,6 +5,7 @@
 #include "libaoint/config.h"
 #include "libaoint/operator_params.h"
 
+#include "driver_common.hpp"
 #include "grid_potential_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -276,14 +277,6 @@ __global__ void grid_potential_trans_inv_kernel(
     }
 }
 
-std::size_t checked_mul_gpu(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
 void validate_public_shell_for_grid_gpu(
     const Shell& s,
     int max_l_eng,
@@ -371,11 +364,11 @@ void execute_grid_potential_gpu(
     const std::size_t s1_sz = s1.size();
     const std::size_t s2_sz = s2.size();
     const std::size_t nsets = eng.nderiv_sets();
-    const std::size_t out_sz = checked_mul_gpu(s1_sz, s2_sz, "libaoint::gpu::compute_grid_potential");
+    const std::size_t out_sz = checked_mul_size(s1_sz, s2_sz, "libaoint::gpu::compute_grid_potential");
     const std::size_t sets_x_grids =
-        checked_mul_gpu(nsets, ngrids, "libaoint::gpu::compute_grid_potential");
+        checked_mul_size(nsets, ngrids, "libaoint::gpu::compute_grid_potential");
     const std::size_t total_elems =
-        checked_mul_gpu(sets_x_grids, out_sz, "libaoint::gpu::compute_grid_potential");
+        checked_mul_size(sets_x_grids, out_sz, "libaoint::gpu::compute_grid_potential");
 
     if (ngrids == 0) return;
 
@@ -416,9 +409,9 @@ void execute_grid_potential_gpu(
 
     constexpr std::size_t kChunkGrids = 65536u;
     const std::size_t max_chunk = std::min(kChunkGrids, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk);
-    ws_impl.d_grid_cart.ensure(n_active * max_chunk * static_cast<std::size_t>(cart_sz));
-    ws_impl.d_grid_out.ensure(nsets * max_chunk * out_sz);
+    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
+    ws_impl.d_grid_cart.ensure(n_active * max_chunk * static_cast<std::size_t>(cart_sz), stream);
+    ws_impl.d_grid_out.ensure(nsets * max_chunk * out_sz, stream);
 
     const GpuMathTablesView tables_view = *ws_impl.tables;
     const bool use_tier1 = (deriv_order == 0 && (la + lb) <= 4);

@@ -2,9 +2,10 @@
 
 #pragma once
 
-// Shared opaque handle definitions, exception-to-status guard, and common
-// configuration helpers for the C99-compatible C ABI (`c_api.cpp` and
-// `c_api_evaluator.cpp`).  Depends strictly on public `libaoint` headers.
+// Shared opaque handle definitions, exception-to-status guard, and unified
+// descriptor-driven configuration helpers for the C99-compatible C ABI
+// (`c_api.cpp` and `c_api_evaluator.cpp`).  Depends strictly on public
+// `libaoint` headers.
 
 #include "libaoint/c_api.h"
 #include "libaoint.hpp"
@@ -108,6 +109,15 @@ int guard(Fn&& fn) noexcept
     }
 }
 
+template <class Handle, class Out, class Getter>
+int c_get_value(const Handle* h, Out* out, const char* fn, Getter&& getter) noexcept
+{
+    return guard([&] {
+        if (!h || !out) throw std::invalid_argument(std::string(fn) + ": null argument");
+        *out = static_cast<Out>(getter(h->impl));
+    });
+}
+
 inline libaoint::CartesianShellNormalization parse_cart_norm(int norm)
 {
     if (norm == LIBAOINT_CART_NORM_STANDARD) return libaoint::CartesianShellNormalization::standard;
@@ -121,6 +131,12 @@ inline libaoint::SHGShellOrdering parse_shg_ordering(int ordering)
     if (ordering == LIBAOINT_SHG_GAUSSIAN) return libaoint::SHGShellOrdering_Gaussian;
     if (ordering == LIBAOINT_SHG_MOLDEN) return libaoint::SHGShellOrdering_MOLDEN;
     throw std::invalid_argument("libaoint C API: invalid solid-harmonics ordering code");
+}
+
+inline libaoint::SHGShellOrdering parse_optional_shg_ordering(int ordering)
+{
+    if (ordering == 0) return libaoint::solid_harmonics_ordering();
+    return parse_shg_ordering(ordering);
 }
 
 inline libaoint::PointCharges build_point_charges(
@@ -157,6 +173,78 @@ inline libaoint::GaussianCharges build_gaussian_charges(
             zetas[i]});
     }
     return out;
+}
+
+inline libaoint::ContractedGaussianGeminal build_geminal(
+    size_t nterms, const double* exponents, const double* coeffs, const char* fn)
+{
+    if (nterms > 0 && (!exponents || !coeffs)) {
+        throw std::invalid_argument(std::string(fn) + ": null geminal array");
+    }
+    libaoint::ContractedGaussianGeminal g;
+    g.reserve(nterms);
+    for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
+    return g;
+}
+
+template <class Visitor>
+decltype(auto) dispatch_params_desc(
+    const libaoint_params_desc_t* desc,
+    const char* fn,
+    Visitor&& vis)
+{
+    if (!desc || desc->kind == LIBAOINT_PARAM_NONE) {
+        return vis(libaoint::default_parameters{});
+    }
+    switch (desc->kind) {
+    case LIBAOINT_PARAM_SCALAR:
+        return vis(desc->scalar);
+    case LIBAOINT_PARAM_ERFX:
+        return vis(std::array<double, 3>{{desc->scalar, desc->lambda, desc->sigma}});
+    case LIBAOINT_PARAM_ORIGIN:
+        return vis(std::array<double, 3>{{desc->origin[0], desc->origin[1], desc->origin[2]}});
+    case LIBAOINT_PARAM_CHARGES:
+        if (desc->zetas == nullptr) {
+            return vis(build_point_charges(desc->ncharges, desc->charges, desc->coords_xyz));
+        }
+        return vis(build_gaussian_charges(
+            desc->ncharges, desc->charges, desc->coords_xyz, desc->zetas));
+    case LIBAOINT_PARAM_SCALAR_CHARGES:
+        if (desc->zetas == nullptr) {
+            return vis(std::make_tuple(
+                desc->scalar,
+                build_point_charges(desc->ncharges, desc->charges, desc->coords_xyz)));
+        }
+        return vis(std::make_tuple(
+            desc->scalar,
+            build_gaussian_charges(
+                desc->ncharges, desc->charges, desc->coords_xyz, desc->zetas)));
+    case LIBAOINT_PARAM_ERFX_CHARGES: {
+        const std::array<double, 3> tr{{desc->scalar, desc->lambda, desc->sigma}};
+        if (desc->zetas == nullptr) {
+            return vis(std::make_tuple(
+                tr, build_point_charges(desc->ncharges, desc->charges, desc->coords_xyz)));
+        }
+        return vis(std::make_tuple(
+            tr,
+            build_gaussian_charges(
+                desc->ncharges, desc->charges, desc->coords_xyz, desc->zetas)));
+    }
+    case LIBAOINT_PARAM_GEMINAL:
+        return vis(build_geminal(
+            desc->ngeminal_terms, desc->geminal_exponents, desc->geminal_coeffs, fn));
+    default:
+        throw std::invalid_argument(std::string(fn) + ": invalid parameter descriptor kind");
+    }
+}
+
+template <class Handle>
+int c_set_params_desc(Handle* h, const libaoint_params_desc_t* desc, const char* fn)
+{
+    return guard([&] {
+        if (!h || !desc) throw std::invalid_argument(std::string(fn) + ": null argument");
+        dispatch_params_desc(desc, fn, [&](const auto& p) { h->impl.set_params_checked(p); });
+    });
 }
 
 template <class Handle>
@@ -198,47 +286,51 @@ int c_set_shg_ordering(Handle* h, int ordering, const char* fn)
     });
 }
 
-template <class Handle, class Params>
-void apply_checked_c_params(Handle* h, const Params& params, const char* /*fn*/)
-{
-    h->impl.set_params_checked(params);
-}
-
 template <class Handle>
 int c_set_omega(Handle* h, double omega, const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        apply_checked_c_params(h, omega, fn);
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_SCALAR;
+    d.scalar = omega;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
 int c_set_erfx(Handle* h, double omega, double lambda, double sigma, const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        apply_checked_c_params(h, std::array<double, 3>{{omega, lambda, sigma}}, fn);
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_ERFX;
+    d.scalar = omega;
+    d.lambda = lambda;
+    d.sigma = sigma;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
 int c_set_origin(Handle* h, const double origin[3], const char* fn)
 {
-    return guard([&] {
-        if (!h || !origin) throw std::invalid_argument(std::string(fn) + ": null argument");
-        apply_checked_c_params(h, std::array<double, 3>{{origin[0], origin[1], origin[2]}}, fn);
-    });
+    if (!origin) {
+        return record_last_error(
+            LIBAOINT_ERR_INVALID_ARG, (std::string(fn) + ": null argument").c_str());
+    }
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_ORIGIN;
+    d.origin[0] = origin[0];
+    d.origin[1] = origin[1];
+    d.origin[2] = origin[2];
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
 int c_set_point_charges(
     Handle* h, size_t ncharges, const double* charges, const double* coords_xyz, const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        apply_checked_c_params(h, build_point_charges(ncharges, charges, coords_xyz), fn);
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_CHARGES;
+    d.ncharges = ncharges;
+    d.charges = charges;
+    d.coords_xyz = coords_xyz;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
@@ -250,11 +342,18 @@ int c_set_gaussian_charges(
     const double* zetas,
     const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        apply_checked_c_params(
-            h, build_gaussian_charges(ncharges, charges, coords_xyz, zetas), fn);
-    });
+    if (ncharges > 0 && zetas == nullptr) {
+        return record_last_error(
+            LIBAOINT_ERR_INVALID_ARG,
+            (std::string(fn) + ": zetas must not be null when ncharges > 0").c_str());
+    }
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_CHARGES;
+    d.ncharges = ncharges;
+    d.charges = charges;
+    d.coords_xyz = coords_xyz;
+    d.zetas = zetas;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
@@ -267,19 +366,14 @@ int c_set_attenuated_charges(
     const double* zetas,
     const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        if (zetas == nullptr) {
-            apply_checked_c_params(
-                h, std::make_tuple(omega, build_point_charges(ncharges, charges, coords_xyz)), fn);
-        } else {
-            apply_checked_c_params(
-                h,
-                std::make_tuple(omega,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)),
-                fn);
-        }
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_SCALAR_CHARGES;
+    d.scalar = omega;
+    d.ncharges = ncharges;
+    d.charges = charges;
+    d.coords_xyz = coords_xyz;
+    d.zetas = zetas;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
@@ -294,36 +388,28 @@ int c_set_erfx_charges(
     const double* zetas,
     const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        const std::array<double, 3> triple{{omega, lambda, sigma}};
-        if (zetas == nullptr) {
-            apply_checked_c_params(
-                h, std::make_tuple(triple, build_point_charges(ncharges, charges, coords_xyz)), fn);
-        } else {
-            apply_checked_c_params(
-                h,
-                std::make_tuple(triple,
-                                build_gaussian_charges(ncharges, charges, coords_xyz, zetas)),
-                fn);
-        }
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_ERFX_CHARGES;
+    d.scalar = omega;
+    d.lambda = lambda;
+    d.sigma = sigma;
+    d.ncharges = ncharges;
+    d.charges = charges;
+    d.coords_xyz = coords_xyz;
+    d.zetas = zetas;
+    return c_set_params_desc(h, &d, fn);
 }
 
 template <class Handle>
 int c_set_geminal(
     Handle* h, size_t nterms, const double* exponents, const double* coeffs, const char* fn)
 {
-    return guard([&] {
-        if (!h) throw std::invalid_argument(std::string(fn) + ": null handle");
-        if (nterms > 0 && (!exponents || !coeffs)) {
-            throw std::invalid_argument(std::string(fn) + ": null geminal array");
-        }
-        libaoint::ContractedGaussianGeminal g;
-        g.reserve(nterms);
-        for (size_t i = 0; i < nterms; ++i) g.emplace_back(exponents[i], coeffs[i]);
-        apply_checked_c_params(h, g, fn);
-    });
+    libaoint_params_desc_t d{};
+    d.kind = LIBAOINT_PARAM_GEMINAL;
+    d.ngeminal_terms = nterms;
+    d.geminal_exponents = exponents;
+    d.geminal_coeffs = coeffs;
+    return c_set_params_desc(h, &d, fn);
 }
 
 }  // namespace libaoint::c_api_detail

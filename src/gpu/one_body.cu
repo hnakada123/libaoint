@@ -6,6 +6,7 @@
 
 #include "libaoint/gpu/evaluator.h"
 
+#include "driver_common.hpp"
 #include "one_body_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -24,14 +25,6 @@ namespace libaoint::gpu::detail {
 namespace {
 
 inline constexpr std::size_t kMaxOneBodyDeviceDoubles = 32u * 1024u * 1024u;  // 256 MB
-
-std::size_t checked_mul_1e_gpu(std::size_t a, std::size_t b, const char* ctx)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(ctx) + ": buffer size overflow");
-    }
-    return a * b;
-}
 
 struct GpuOrigin3 {
     double v[3]{};
@@ -695,9 +688,9 @@ void compute_one_body_matrix_block(
     const BasisContext& ket_basis = ev.ket_basis();
     const std::size_t nbf_sub_bra = bra_basis.shell_range_nbf(bra_sh_begin, bra_sh_end);
     const std::size_t nbf_sub_ket = ket_basis.shell_range_nbf(ket_sh_begin, ket_sh_end);
-    const std::size_t mat_elems = checked_mul_1e_gpu(
+    const std::size_t mat_elems = checked_mul_size(
         nbf_sub_bra, nbf_sub_ket, "libaoint::gpu::compute_matrix_block");
-    const std::size_t total_elems = checked_mul_1e_gpu(
+    const std::size_t total_elems = checked_mul_size(
         ncomp, mat_elems, "libaoint::gpu::compute_matrix_block");
     if (total_elems == 0) return;
     if (out == nullptr) {
@@ -966,7 +959,7 @@ void compute_one_body_matrix_block(
                 if (need_per_blk > static_cast<std::size_t>(kFastMultipoleBufDoubles)) {
                     blk_stride = need_per_blk;
                     ws_impl.d_block_cart_scratch.ensure(
-                        static_cast<std::size_t>(grid) * blk_stride);
+                        static_cast<std::size_t>(grid) * blk_stride, stream);
                     scratch_ptr = ws_impl.d_block_cart_scratch.data();
                 }
                 one_body_multipole_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
@@ -1026,7 +1019,7 @@ void compute_one_body_matrix_block(
                 if (max_tier2_cart_sz > kFastOpVopCartLimit) {
                     blk_stride = static_cast<std::size_t>(4 * max_tier2_cart_sz);
                     ws_impl.d_block_cart_scratch.ensure(
-                        static_cast<std::size_t>(grid) * blk_stride);
+                        static_cast<std::size_t>(grid) * blk_stride, stream);
                     scratch_ptr = ws_impl.d_block_cart_scratch.data();
                 }
                 one_body_opvop_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(

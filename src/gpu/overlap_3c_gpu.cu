@@ -7,6 +7,8 @@
 
 #include "libaoint/operator_params.h"
 
+#include "ao_transform.cuh"
+#include "driver_common.hpp"
 #include "overlap_3c_kernels.cuh"
 #include "workspace_gpu.hpp"
 
@@ -26,81 +28,6 @@ namespace detail {
 namespace {
 
 inline constexpr std::size_t kMaxOverlap3cDeviceDoubles = 16u * 1024u * 1024u;  // 128 MB
-
-std::size_t checked_mul_ovlp3c(std::size_t a, std::size_t b, const char* caller)
-{
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::overflow_error(std::string(caller) + ": buffer size overflow");
-    }
-    return a * b;
-}
-
-__device__ void transform_ovlp3c_axis_block_device(
-    int l,
-    GpuAxisMode mode,
-    int outer,
-    int inner,
-    double scale,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    const double* __restrict__ src,
-    double* __restrict__ dst) noexcept
-{
-    const int dim_in = gpu_ncart(l);
-    const int dim_out = gpu_axis_output_dim(l, mode);
-
-    if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-        (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-        const int total = outer * dim_in * inner;
-        if (scale == 1.0) {
-            if (src != dst) {
-                for (int idx = static_cast<int>(threadIdx.x);
-                     idx < total;
-                     idx += kOverlap3cBlockThreads) {
-                    dst[idx] = src[idx];
-                }
-            }
-        } else {
-            for (int idx = static_cast<int>(threadIdx.x);
-                 idx < total;
-                 idx += kOverlap3cBlockThreads) {
-                dst[idx] = scale * src[idx];
-            }
-        }
-        return;
-    }
-
-    if (mode == GpuAxisMode::uniform_cartesian) {
-        const double* corr = ftab.corr[l].data();
-        const int total = outer * dim_in * inner;
-        for (int idx = static_cast<int>(threadIdx.x);
-             idx < total;
-             idx += kOverlap3cBlockThreads) {
-            const int c = (idx / inner) % dim_in;
-            dst[idx] = (scale * corr[c]) * src[idx];
-        }
-        return;
-    }
-
-    const auto& csr =
-        (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
-    const int total_out = outer * dim_out * inner;
-    for (int idx = static_cast<int>(threadIdx.x);
-         idx < total_out;
-         idx += kOverlap3cBlockThreads) {
-        const int in = idx % inner;
-        const int tmp = idx / inner;
-        const int r = tmp % dim_out;
-        const int o = tmp / dim_out;
-        const double* s_blk = src + o * dim_in * inner;
-        const int p0 = csr.row_ptr[r];
-        const int p1 = csr.row_ptr[r + 1];
-        double sum = 0.0;
-        for (int p = p0; p < p1; ++p) {
-            sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner + in], sum);
-        }
-        dst[idx] = scale * sum;
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Tier-1 kernel (`1` thread = `1` triplet):
@@ -310,53 +237,22 @@ __global__ __launch_bounds__(kOverlap3cBlockThreads) void overlap_3c_tier2_kerne
             }
         }
 
-        const int l_arr[3] = {la, lb, lc};
-        const GpuAxisMode m_arr[3] = {
-            static_cast<GpuAxisMode>(sa.axis_mode),
-            static_cast<GpuAxisMode>(sb.axis_mode),
-            static_cast<GpuAxisMode>(sc.axis_mode),
-        };
         const int dim1 = sa.dim_out;
         const int dim2 = sb.dim_out;
         const int dim3 = sc.dim_out;
         const int total_out = dim1 * dim2 * dim3;
+        const auto m1 = static_cast<GpuAxisMode>(sa.axis_mode);
+        const auto m2 = static_cast<GpuAxisMode>(sb.axis_mode);
+        const auto m3 = static_cast<GpuAxisMode>(sc.axis_mode);
 
         for (int s = 0; s < n_active; ++s) {
             double* slot_buf = cart_acc + s * ncart3;
-            int dims[3] = {na, nb, nc};
-            double* cur = slot_buf;
-            double* nxt = xform_tmp;
-            bool scaled = false;
-
-            for (int ax = 2; ax >= 0; --ax) {
-                const int l = l_arr[ax];
-                const GpuAxisMode mode = m_arr[ax];
-                if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-                    (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-                    continue;
-                }
-                int outer = 1, inner = 1;
-                for (int k = 0; k < ax; ++k) outer *= dims[k];
-                for (int k = ax + 1; k < 3; ++k) inner *= dims[k];
-                transform_ovlp3c_axis_block_device(
-                    l, mode, outer, inner, scaled ? 1.0 : prescale,
-                    *tables.fused_xform, cur, nxt);
-                __syncthreads();
-                dims[ax] = gpu_axis_output_dim(l, mode);
-                scaled = true;
-                double* tmp = cur;
-                cur = nxt;
-                nxt = tmp;
-            }
-
+            const double* cur = block_transform_3axis_scaled_device(
+                la, lb, lc, m1, m2, m3,
+                prescale, *tables.fused_xform, slot_buf, xform_tmp);
             if (cur != slot_buf) {
                 for (int idx = tid; idx < total_out; idx += kOverlap3cBlockThreads) {
                     slot_buf[idx] = cur[idx];
-                }
-                __syncthreads();
-            } else if (!scaled && prescale != 1.0) {
-                for (int idx = tid; idx < total_out; idx += kOverlap3cBlockThreads) {
-                    slot_buf[idx] *= prescale;
                 }
                 __syncthreads();
             }
@@ -466,11 +362,11 @@ void compute_overlap_3c_block(
     const std::size_t n1 = ctx1.shell_range_nbf(s1_begin, s1_end);
     const std::size_t n2 = ctx2.shell_range_nbf(s2_begin, s2_end);
     const std::size_t n3 = ctx3.shell_range_nbf(s3_begin, s3_end);
-    const std::size_t n23 = detail::checked_mul_ovlp3c(
+    const std::size_t n23 = detail::checked_mul_size(
         n2, n3, "libaoint::gpu::compute_overlap_3c_block");
-    const std::size_t vol = detail::checked_mul_ovlp3c(
+    const std::size_t vol = detail::checked_mul_size(
         n1, n23, "libaoint::gpu::compute_overlap_3c_block");
-    const std::size_t total_elems = detail::checked_mul_ovlp3c(
+    const std::size_t total_elems = detail::checked_mul_size(
         nsets, vol, "libaoint::gpu::compute_overlap_3c_block");
     if (total_elems == 0) return;
     if (out == nullptr) {
@@ -648,9 +544,9 @@ void compute_overlap_3c_block(
                     stride = static_cast<std::size_t>(max_tier2_ncart3);
                     ws_impl.d_block_cart_scratch.ensure(
                         static_cast<std::size_t>(grid) *
-                        static_cast<std::size_t>(n_active) * stride);
+                        static_cast<std::size_t>(n_active) * stride, stream);
                     ws_impl.d_block_xform_scratch.ensure(
-                        static_cast<std::size_t>(grid) * stride);
+                        static_cast<std::size_t>(grid) * stride, stream);
                     cart_scr = ws_impl.d_block_cart_scratch.data();
                     xform_scr = ws_impl.d_block_xform_scratch.data();
                 }

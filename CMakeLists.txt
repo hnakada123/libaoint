@@ -414,7 +414,9 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/df_rik_deriv1.cu
     src/gpu/eri4c_mo.cu
     src/gpu/fock.cu
-    src/gpu/general_2body.cu
+    src/gpu/general_2body_2c.cu
+    src/gpu/general_2body_3c.cu
+    src/gpu/general_2body_4c.cu
     src/gpu/grid_potential.cu
     src/gpu/grid_potential_contraction.cu
     src/gpu/one_body.cu
@@ -449,6 +451,17 @@ if(LIBAOINT_ENABLE_CUDA)
     SOVERSION ${PROJECT_VERSION_MAJOR})
   if(WIN32 AND BUILD_SHARED_LIBS)
     target_compile_definitions(libaoint_gpu PRIVATE LIBAOINT_SHARED_CONSUME)
+  endif()
+  if(LIBAOINT_ENABLE_WARNINGS)
+    if(MSVC)
+      target_compile_options(libaoint_gpu PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:/W4>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/W4>)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(libaoint_gpu PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)
+    endif()
   endif()
   target_link_libraries(libaoint_gpu
     PUBLIC libaoint

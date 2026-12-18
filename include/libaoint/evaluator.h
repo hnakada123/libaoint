@@ -159,7 +159,11 @@ public:
     template <typename Params>
     Evaluator& set_params_checked(const Params& params)
     {
-        return set_params(params);
+        static_assert(
+            is_operator_param_v<Params>,
+            "libaoint::Evaluator::set_params_checked: unsupported operator parameter type");
+        set_param_slot_checked(make_param_slot(params));
+        return *this;
     }
 
     /// Sets primitive-pair / fallback quartet screening precision (`<= 0` disables).
@@ -342,8 +346,34 @@ public:
         double threshold = 0.0,
         double density_factor = 1.0) const;
 
+    QuartetAtomHessianPlan plan_deriv2_atoms_3c(
+        int s1, int s2, int s3,
+        const SchwarzBounds* bounds = nullptr,
+        double threshold = 0.0,
+        double density_factor = 1.0) const;
+
+    QuartetAtomHessianPlan plan_deriv2_atoms_2c(
+        int p, int q,
+        const SchwarzBounds* bounds = nullptr,
+        double threshold = 0.0,
+        double density_factor = 1.0) const;
+
     bool compute_deriv2_atoms(
         int i, int j, int k, int l,
+        const QuartetAtomHessianPlan& plan,
+        const std::array<double*, 144>& group_out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    bool compute_deriv2_atoms_3c(
+        int s1, int s2, int s3,
+        const QuartetAtomHessianPlan& plan,
+        const std::array<double*, 144>& group_out,
+        Workspace& ws,
+        double cutoff = -1.0) const;
+
+    bool compute_deriv2_atoms_2c(
+        int p, int q,
         const QuartetAtomHessianPlan& plan,
         const std::array<double*, 144>& group_out,
         Workspace& ws,
@@ -396,6 +426,7 @@ private:
     }
 
     void set_param_slot(detail::OperatorParamSlot slot);
+    void set_param_slot_checked(detail::OperatorParamSlot slot);
 };
 
 }  // namespace libaoint

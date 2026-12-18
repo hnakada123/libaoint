@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Table-driven operator metadata, opaque `OperatorParamSlot` storage and
-// validation, and pre-baked `BakedOperatorState` translation shared across
-// `Engine`, `Evaluator`, and `SchwarzBounds`.
+// Table-driven operator metadata, `std::variant`-backed `OperatorParamSlot`
+// storage and validation, `IntegralConventions`, and pre-baked
+// `BakedOperatorState` translation shared across `Engine`, `Evaluator`,
+// `SchwarzBounds`, `GridPotentialEngine`, and `ThreeCenterOverlapEngine`.
 
 #include "engine_params.hpp"
+
+#include "initialize_internal.hpp"
 
 #include "engine/two_body_core.hpp"
 
@@ -13,10 +16,12 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <tuple>
 #include <typeinfo>
 #include <utility>
+#include <variant>
 
 namespace libaoint::detail {
 
@@ -134,128 +139,243 @@ constexpr const OperatorDescriptor* find_operator_desc(Operator oper) noexcept
     return &kOperatorTable[static_cast<std::size_t>(ord)];
 }
 
+struct InvalidParamTag {};
+
+struct ChargeBundle {
+    OperatorParamSlot::gaussian_charges_type gaussian;
+    mutable std::once_flag legacy_once;
+    mutable OperatorParamSlot::point_charges_type legacy_points;
+    mutable std::vector<scalar_type> legacy_zetas;
+    mutable bool legacy_ready = false;
+
+    ChargeBundle() = default;
+
+    explicit ChargeBundle(OperatorParamSlot::point_charges_type pts)
+        : legacy_points(std::move(pts)), legacy_ready(true)
+    {
+        gaussian.resize(legacy_points.size());
+        for (std::size_t i = 0; i < legacy_points.size(); ++i) {
+            gaussian[i] = GaussianCharge{legacy_points[i].first, legacy_points[i].second, 0.0};
+        }
+    }
+
+    explicit ChargeBundle(const OperatorParamSlot::gaussian_charges_type& gcs)
+        : gaussian(gcs), legacy_ready(false)
+    {
+    }
+
+    const OperatorParamSlot::point_charges_type& points() const
+    {
+        ensure_legacy();
+        return legacy_points;
+    }
+
+    const std::vector<scalar_type>& zetas() const
+    {
+        ensure_legacy();
+        return legacy_zetas;
+    }
+
+private:
+    void ensure_legacy() const
+    {
+        std::call_once(legacy_once, [this]() {
+            if (legacy_ready) return;
+            legacy_points.resize(gaussian.size());
+            legacy_zetas.resize(gaussian.size());
+            bool any_nonzero = false;
+            for (std::size_t i = 0; i < gaussian.size(); ++i) {
+                legacy_points[i] = {gaussian[i].charge, gaussian[i].center};
+                legacy_zetas[i] = gaussian[i].zeta;
+                if (gaussian[i].zeta != 0.0) any_nonzero = true;
+            }
+            if (!any_nonzero) legacy_zetas.clear();
+            legacy_ready = true;
+        });
+    }
+};
+
+struct NumberChargesPayload {
+    scalar_type omega = 0.0;
+    ChargeBundle charges;
+
+    NumberChargesPayload(scalar_type w, OperatorParamSlot::point_charges_type pts)
+        : omega(w), charges(std::move(pts))
+    {
+    }
+
+    NumberChargesPayload(scalar_type w, const OperatorParamSlot::gaussian_charges_type& gcs)
+        : omega(w), charges(gcs)
+    {
+    }
+};
+
+struct TripleChargesPayload {
+    OperatorParamSlot::triple_type triple{{0.0, 0.0, 0.0}};
+    ChargeBundle charges;
+
+    TripleChargesPayload(
+        const OperatorParamSlot::triple_type& t, OperatorParamSlot::point_charges_type pts)
+        : triple(t), charges(std::move(pts))
+    {
+    }
+
+    TripleChargesPayload(
+        const OperatorParamSlot::triple_type& t,
+        const OperatorParamSlot::gaussian_charges_type& gcs)
+        : triple(t), charges(gcs)
+    {
+    }
+};
+
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// IntegralConventions
+// ---------------------------------------------------------------------------
+
+void IntegralConventions::init_from_global() noexcept
+{
+    solid_harmonics_ordering = ::libaoint::solid_harmonics_ordering();
+}
+
+void IntegralConventions::set_cartesian_normalization(
+    CartesianShellNormalization norm, const char* caller)
+{
+    validate_cartesian_normalization(norm, caller);
+    cartesian_normalization = norm;
+}
+
+void IntegralConventions::set_solid_harmonics_ordering(
+    SHGShellOrdering sho, const char* caller)
+{
+    validate_shg_ordering(sho, caller);
+    solid_harmonics_ordering = sho;
+}
+
+void IntegralConventions::set_prescale_checked(double sc, const char* caller)
+{
+    if (!std::isfinite(sc)) {
+        throw std::invalid_argument(std::string(caller) + ": scale factor must be finite");
+    }
+    prescale = sc;
+}
 
 // ---------------------------------------------------------------------------
 // OperatorParamSlot::Payload & methods
 // ---------------------------------------------------------------------------
 
 struct OperatorParamSlot::Payload {
-    SlotKind kind = SlotKind::none;
-    triple_type triple{{0.0, 0.0, 0.0}};
-    point_charges_type charges;
-    std::vector<scalar_type> charge_zetas;
-    ContractedGaussianGeminal geminal;
+    using Variant = std::variant<
+        std::monostate,
+        InvalidParamTag,
+        scalar_type,
+        triple_type,
+        ChargeBundle,
+        NumberChargesPayload,
+        TripleChargesPayload,
+        ContractedGaussianGeminal>;
+
+    Variant data;
+
+    template <class T, class... Args>
+    explicit Payload(std::in_place_type_t<T> tag, Args&&... args)
+        : data(tag, std::forward<Args>(args)...)
+    {
+    }
 };
 
 namespace {
 
-void unpack_gaussian_charges_into(
-    const OperatorParamSlot::gaussian_charges_type& gcharges,
-    OperatorParamSlot::Payload& out)
-{
-    out.charges.reserve(gcharges.size());
-    out.charge_zetas.reserve(gcharges.size());
-    bool any_nonzero = false;
-    for (const auto& gc : gcharges) {
-        out.charges.emplace_back(gc.charge, gc.center);
-        out.charge_zetas.push_back(gc.zeta);
-        if (gc.zeta != 0.0) any_nonzero = true;
-    }
-    if (!any_nonzero) out.charge_zetas.clear();
-}
-
 SlotKind slot_kind_of(const OperatorParamSlot& slot) noexcept
 {
     const auto* p = slot.payload();
-    return p ? p->kind : SlotKind::none;
+    if (!p) return SlotKind::none;
+    return std::visit(
+        [](const auto& alt) noexcept -> SlotKind {
+            using A = std::decay_t<decltype(alt)>;
+            if constexpr (std::is_same_v<A, std::monostate>) return SlotKind::none;
+            else if constexpr (std::is_same_v<A, scalar_type>) return SlotKind::number;
+            else if constexpr (std::is_same_v<A, OperatorParamSlot::triple_type>) {
+                return SlotKind::triple;
+            } else if constexpr (std::is_same_v<A, ChargeBundle>) return SlotKind::charges;
+            else if constexpr (std::is_same_v<A, NumberChargesPayload>) {
+                return SlotKind::number_charges;
+            } else if constexpr (std::is_same_v<A, TripleChargesPayload>) {
+                return SlotKind::triple_charges;
+            } else if constexpr (std::is_same_v<A, ContractedGaussianGeminal>) {
+                return SlotKind::geminal;
+            } else {
+                return SlotKind::other;
+            }
+        },
+        p->data);
+}
+
+const ChargeBundle* charge_bundle_of(const OperatorParamSlot::Payload* p) noexcept
+{
+    if (!p) return nullptr;
+    if (const auto* c = std::get_if<ChargeBundle>(&p->data)) return c;
+    if (const auto* nc = std::get_if<NumberChargesPayload>(&p->data)) return &nc->charges;
+    if (const auto* tc = std::get_if<TripleChargesPayload>(&p->data)) return &tc->charges;
+    return nullptr;
 }
 
 }  // namespace
 
 void OperatorParamSlot::set_invalid()
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::other;
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<InvalidParamTag>);
 }
 
 void OperatorParamSlot::set_number(scalar_type v)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::number;
-    p->triple = {{v, 0.0, 0.0}};
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<scalar_type>, v);
 }
 
 void OperatorParamSlot::set_triple(const triple_type& t)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::triple;
-    p->triple = t;
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<triple_type>, t);
 }
 
 void OperatorParamSlot::set_charges(point_charges_type c)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::charges;
-    p->charges = std::move(c);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<ChargeBundle>, std::move(c));
 }
 
 void OperatorParamSlot::set_gaussian_charges(const gaussian_charges_type& gc)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::charges;
-    unpack_gaussian_charges_into(gc, *p);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<ChargeBundle>, gc);
 }
 
 void OperatorParamSlot::set_number_charges(scalar_type w, point_charges_type c)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::number_charges;
-    p->triple = {{w, 0.0, 0.0}};
-    p->charges = std::move(c);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(
+        std::in_place_type<NumberChargesPayload>, w, std::move(c));
 }
 
 void OperatorParamSlot::set_number_gaussian_charges(
     scalar_type w, const gaussian_charges_type& gc)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::number_charges;
-    p->triple = {{w, 0.0, 0.0}};
-    unpack_gaussian_charges_into(gc, *p);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<NumberChargesPayload>, w, gc);
 }
 
 void OperatorParamSlot::set_triple_charges(const triple_type& t, point_charges_type c)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::triple_charges;
-    p->triple = t;
-    p->charges = std::move(c);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(
+        std::in_place_type<TripleChargesPayload>, t, std::move(c));
 }
 
 void OperatorParamSlot::set_triple_gaussian_charges(
     const triple_type& t, const gaussian_charges_type& gc)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::triple_charges;
-    p->triple = t;
-    unpack_gaussian_charges_into(gc, *p);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(std::in_place_type<TripleChargesPayload>, t, gc);
 }
 
 void OperatorParamSlot::set_geminal(ContractedGaussianGeminal g)
 {
-    auto p = std::make_shared<Payload>();
-    p->kind = SlotKind::geminal;
-    p->geminal = std::move(g);
-    payload_ = std::move(p);
+    payload_ = std::make_shared<Payload>(
+        std::in_place_type<ContractedGaussianGeminal>, std::move(g));
 }
 
 void OperatorParamSlot::store_any(const any& params)
@@ -309,69 +429,68 @@ void OperatorParamSlot::apply_defaults_if_empty(Operator oper)
     }
 }
 
+std::size_t OperatorParamSlot::ncharges() const noexcept
+{
+    const auto* cb = charge_bundle_of(payload_.get());
+    return cb ? cb->gaussian.size() : 0u;
+}
+
 scalar_type OperatorParamSlot::omega() const noexcept
 {
     if (!payload_) return 0.0;
-    switch (payload_->kind) {
-    case SlotKind::number:
-    case SlotKind::triple:
-    case SlotKind::number_charges:
-    case SlotKind::triple_charges:
-        return payload_->triple[0];
-    default:
-        return 0.0;
-    }
+    if (const auto* v = std::get_if<scalar_type>(&payload_->data)) return *v;
+    if (const auto* tr = std::get_if<triple_type>(&payload_->data)) return (*tr)[0];
+    if (const auto* nc = std::get_if<NumberChargesPayload>(&payload_->data)) return nc->omega;
+    if (const auto* tc = std::get_if<TripleChargesPayload>(&payload_->data)) return tc->triple[0];
+    return 0.0;
 }
 
 OperatorParamSlot::triple_type OperatorParamSlot::triple() const noexcept
 {
     if (!payload_) return {{0.0, 0.0, 0.0}};
-    switch (payload_->kind) {
-    case SlotKind::number:
-    case SlotKind::triple:
-    case SlotKind::number_charges:
-    case SlotKind::triple_charges:
-        return payload_->triple;
-    default:
-        return {{0.0, 0.0, 0.0}};
+    if (const auto* v = std::get_if<scalar_type>(&payload_->data)) return {{*v, 0.0, 0.0}};
+    if (const auto* tr = std::get_if<triple_type>(&payload_->data)) return *tr;
+    if (const auto* nc = std::get_if<NumberChargesPayload>(&payload_->data)) {
+        return {{nc->omega, 0.0, 0.0}};
     }
+    if (const auto* tc = std::get_if<TripleChargesPayload>(&payload_->data)) return tc->triple;
+    return {{0.0, 0.0, 0.0}};
 }
 
 OperatorParamSlot::triple_type OperatorParamSlot::origin() const noexcept
 {
-    return (payload_ && payload_->kind == SlotKind::triple)
-               ? payload_->triple
-               : triple_type{{0.0, 0.0, 0.0}};
+    if (!payload_) return {{0.0, 0.0, 0.0}};
+    if (const auto* tr = std::get_if<triple_type>(&payload_->data)) return *tr;
+    return {{0.0, 0.0, 0.0}};
+}
+
+const OperatorParamSlot::gaussian_charges_type&
+OperatorParamSlot::gaussian_charges() const noexcept
+{
+    static const gaussian_charges_type kEmpty;
+    const auto* cb = charge_bundle_of(payload_.get());
+    return cb ? cb->gaussian : kEmpty;
 }
 
 const OperatorParamSlot::point_charges_type& OperatorParamSlot::point_charges() const noexcept
 {
     static const point_charges_type kEmpty;
-    if (payload_ &&
-        (payload_->kind == SlotKind::charges ||
-         payload_->kind == SlotKind::number_charges ||
-         payload_->kind == SlotKind::triple_charges)) {
-        return payload_->charges;
-    }
-    return kEmpty;
+    const auto* cb = charge_bundle_of(payload_.get());
+    return cb ? cb->points() : kEmpty;
 }
 
 const std::vector<scalar_type>& OperatorParamSlot::charge_zetas() const noexcept
 {
     static const std::vector<scalar_type> kEmpty;
-    if (payload_ &&
-        (payload_->kind == SlotKind::charges ||
-         payload_->kind == SlotKind::number_charges ||
-         payload_->kind == SlotKind::triple_charges)) {
-        return payload_->charge_zetas;
-    }
-    return kEmpty;
+    const auto* cb = charge_bundle_of(payload_.get());
+    return cb ? cb->zetas() : kEmpty;
 }
 
 const ContractedGaussianGeminal& OperatorParamSlot::geminal() const noexcept
 {
     static const ContractedGaussianGeminal kEmpty;
-    if (payload_ && payload_->kind == SlotKind::geminal) return payload_->geminal;
+    if (!payload_) return kEmpty;
+    if (const auto* g = std::get_if<ContractedGaussianGeminal>(&payload_->data)) return *g;
     return kEmpty;
 }
 
@@ -390,12 +509,32 @@ void ParamValidationStatus::rethrow() const
     throw std::invalid_argument(message);
 }
 
+namespace {
+
+const char* slot_kind_label(SlotKind kind) noexcept
+{
+    switch (kind) {
+    case SlotKind::none:           return "no parameters";
+    case SlotKind::number:         return "a number";
+    case SlotKind::charges:        return "point charges";
+    case SlotKind::number_charges: return "a number and point charges";
+    case SlotKind::triple_charges: return "three numbers and point charges";
+    case SlotKind::triple:         return "three numbers";
+    case SlotKind::geminal:        return "a contracted Gaussian geminal";
+    case SlotKind::other:          return "a value of another type";
+    }
+    return "a value of another type";
+}
+
+}  // namespace
+
 ParamValidationStatus validate_operator_params(
     Operator oper,
     const OperatorParamSlot& slot,
     double prescale,
     bool check_values,
-    const char* caller)
+    const char* caller,
+    bool strict_empty_oper)
 {
     if (check_values && !std::isfinite(prescale)) {
         return {ParamErrorKind::invalid_value,
@@ -403,40 +542,36 @@ ParamValidationStatus validate_operator_params(
     }
 
     const auto* desc = find_operator_desc(oper);
-    if (!desc || desc->wanted_slot == SlotKind::none) return {};
+    if (!desc) return {};
 
     const SlotKind actual = slot_kind_of(slot);
+    if (desc->wanted_slot == SlotKind::none) {
+        if (strict_empty_oper && actual != SlotKind::none) {
+            return {ParamErrorKind::bad_params,
+                    std::string(caller) + ": this operator takes no parameters, but was given " +
+                        slot_kind_label(actual)};
+        }
+        return {};
+    }
+
     if (actual != desc->wanted_slot &&
         !(desc->empty_is_default && actual == SlotKind::none)) {
-        const char* held = "a value of another type";
-        switch (actual) {
-        case SlotKind::none:           held = "no parameters"; break;
-        case SlotKind::number:         held = "a number"; break;
-        case SlotKind::charges:        held = "point charges"; break;
-        case SlotKind::number_charges: held = "a number and point charges"; break;
-        case SlotKind::triple_charges: held = "three numbers and point charges"; break;
-        case SlotKind::triple:         held = "three numbers"; break;
-        case SlotKind::geminal:        held = "a contracted Gaussian geminal"; break;
-        case SlotKind::other:          break;
-        }
         return {ParamErrorKind::bad_params,
                 std::string(caller) + ": this operator takes " + desc->param_what +
-                    " but was given " + held + "; call " + desc->param_how};
+                    " but was given " + slot_kind_label(actual) + "; call " + desc->param_how};
     }
 
     if (!check_values) return {};
 
     if (desc->has_charges) {
-        for (const auto& q : slot.point_charges()) {
-            if (!std::isfinite(q.first) || !std::isfinite(q.second[0]) ||
-                !std::isfinite(q.second[1]) || !std::isfinite(q.second[2])) {
+        for (const auto& gc : slot.gaussian_charges()) {
+            if (!std::isfinite(gc.charge) || !std::isfinite(gc.center[0]) ||
+                !std::isfinite(gc.center[1]) || !std::isfinite(gc.center[2])) {
                 return {ParamErrorKind::invalid_value,
                         std::string(caller) +
                             ": point charges and coordinates must be finite"};
             }
-        }
-        for (const double z : slot.charge_zetas()) {
-            if (std::isnan(z) || z < 0.0) {
+            if (std::isnan(gc.zeta) || gc.zeta < 0.0) {
                 return {ParamErrorKind::invalid_value,
                         std::string(caller) +
                             ": Gaussian nuclear exponent zeta must be non-negative"};
@@ -528,7 +663,7 @@ ParamValidationStatus validate_operator_params(
         break;
     }
 
-    if (desc->has_charges && slot.point_charges().empty()) {
+    if (desc->has_charges && slot.ncharges() == 0u) {
         return {ParamErrorKind::missing_charges,
                 std::string(caller) +
                     ": no point charges are set for this operator; give them to the "
@@ -622,26 +757,17 @@ std::size_t checked_nshellsets(Operator oper, BraKet braket, int deriv_order,
 {
     const auto* d = find_operator_desc(oper);
     if (!d || braket == BraKet::invalid) return 0;
+    if (deriv_order < 0 || deriv_order > LIBAOINT_MAX_DERIV_ORDER) {
+        throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
+    }
     const auto base_centers = static_cast<std::size_t>(rank(braket));
     const std::size_t extra = d->has_charges ? ncharges : 0;
     if (extra > std::numeric_limits<std::size_t>::max() - base_centers) {
         throw std::overflow_error("libaoint::Engine::nshellsets: too many centres");
     }
     const std::size_t ncenter = base_centers + extra;
-    std::size_t nderiv = 1;
-    if (deriv_order == 1) {
-        nderiv = checked_mul(3, ncenter, "libaoint::Engine::nshellsets");
-    } else if (deriv_order == 2) {
-        const std::size_t m = checked_mul(3, ncenter, "libaoint::Engine::nshellsets");
-        if (m == std::numeric_limits<std::size_t>::max()) {
-            throw std::overflow_error("libaoint::Engine::nshellsets: size overflow");
-        }
-        const std::size_t a = (m % 2 == 0) ? (m / 2) : m;
-        const std::size_t b = (m % 2 == 0) ? (m + 1) : ((m + 1) / 2);
-        nderiv = checked_mul(a, b, "libaoint::Engine::nshellsets");
-    } else if (deriv_order != 0) {
-        throw std::invalid_argument("libaoint::Engine: deriv_order must be 0, 1 or 2");
-    }
+    const std::size_t nderiv =
+        num_geometrical_derivatives(ncenter, static_cast<std::size_t>(deriv_order));
     return checked_mul(static_cast<std::size_t>(d->nopers), nderiv,
                        "libaoint::Engine::nshellsets");
 }
@@ -795,15 +921,13 @@ engine::OneBodyOperator populate_one_body_operator(
 {
     const auto* desc = find_operator_desc(oper);
     if (desc && desc->has_charges) {
-        const auto& charges_param = slot.point_charges();
-        const auto& charge_zetas_param = slot.charge_zetas();
-        const std::size_t ncharges = charges_param.size();
+        const auto& gcharges = slot.gaussian_charges();
+        const std::size_t ncharges = gcharges.size();
         charge_storage.resize(ncharges);
         for (std::size_t c = 0; c < ncharges; ++c) {
-            charge_storage[c].charge = charges_param[c].first;
-            charge_storage[c].center = charges_param[c].second;
-            charge_storage[c].zeta =
-                (c < charge_zetas_param.size()) ? charge_zetas_param[c] : 0.0;
+            charge_storage[c].charge = gcharges[c].charge;
+            charge_storage[c].center = gcharges[c].center;
+            charge_storage[c].zeta = gcharges[c].zeta;
         }
         params.charges = charge_storage.data();
         params.ncharges = ncharges;
@@ -843,6 +967,7 @@ void BakedOperatorState::bake(
     double prescale,
     const char* caller)
 {
+    baked_slot = slot;
     validation_status = validate_operator_params(
         oper, slot, prescale, /*check_values=*/true, caller);
     if (!validation_status) return;
@@ -851,16 +976,9 @@ void BakedOperatorState::bake(
         base_one_body_params = engine::OneBodyParams{};
         base_one_body_params.prescale = prescale;
         engine_charges.clear();
-        public_charges.clear();
         one_body_oper = populate_one_body_operator(
             oper, slot, engine_charges, base_one_body_params);
         base_one_body_params.charges = nullptr;
-        public_charges.resize(engine_charges.size());
-        for (std::size_t c = 0; c < engine_charges.size(); ++c) {
-            public_charges[c].charge = engine_charges[c].charge;
-            public_charges[c].center = engine_charges[c].center;
-            public_charges[c].zeta = engine_charges[c].zeta;
-        }
     } else {
         base_qconfig = engine::QuartetConfig{};
         base_qconfig.precision = precision;
@@ -876,6 +994,31 @@ void BakedOperatorState::bake(
         use_general_two_body_kernel = (base_qconfig.kernel != nullptr);
         base_qconfig.kernel = nullptr;
     }
+}
+
+bool same_two_body_baked_kernel(
+    const BakedOperatorState& a,
+    const BakedOperatorState& b) noexcept
+{
+    if (a.zero_two_body != b.zero_two_body) return false;
+    if (a.zero_two_body) return true;
+    if (a.use_general_two_body_kernel != b.use_general_two_body_kernel) return false;
+    if (!a.use_general_two_body_kernel) {
+        return a.base_qconfig.full_scale == b.base_qconfig.full_scale &&
+               a.base_qconfig.erf_scale == b.base_qconfig.erf_scale &&
+               a.base_qconfig.omega == b.base_qconfig.omega;
+    }
+    const auto& ta = a.two_body_kernel.terms;
+    const auto& tb = b.two_body_kernel.terms;
+    if (ta.size() != tb.size()) return false;
+    for (std::size_t idx = 0; idx < ta.size(); ++idx) {
+        if (ta[idx].kind != tb[idx].kind ||
+            ta[idx].coef != tb[idx].coef ||
+            ta[idx].param != tb[idx].param) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace libaoint::detail

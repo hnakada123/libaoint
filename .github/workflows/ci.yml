@@ -65,6 +65,11 @@ jobs:
             -DLIBAOINT_BUILD_EXAMPLES=ON
       - name: Build
         run: cmake --build build -j
+      - name: Verify CUDA GPU backend host compilation & ABI link
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: python3 tools/verify_gpu_host.py --build-dir build
       - name: Run tests (excluding long)
         run: ctest --test-dir build --output-on-failure -LE long
       - name: Verify install & downstream find_package export
