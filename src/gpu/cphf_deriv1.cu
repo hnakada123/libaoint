@@ -428,7 +428,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_multipole_deriv
                             const double w_pref =
                                 pref * (is_spherical ? sphe_csr->coef[static_cast<std::size_t>(p)] : 1.0);
                             const GpuMultipoleTriple1e mt =
-                                kGpuMultipoleTriples1e[static_cast<std::size_t>(mom_idx)];
+                                gpu_multipole_triple_1e(mom_idx);
 
                             const double mx0 = s_M[0][mt.kx][ca_c.lx][cb_c.lx];
                             const double my0 = s_M[1][mt.ky][ca_c.ly][cb_c.ly];

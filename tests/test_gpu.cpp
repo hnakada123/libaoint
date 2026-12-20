@@ -239,9 +239,7 @@ void test_fock_contraction_gpu()
     shells.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 3, true, 2)));
     shells.push_back(libaoint_test::make_libaoint_shell(libaoint_test::random_shell(rng, 4, true, 1)));
     // Coincident-center shell pair to exercise AB == 0 / CD == 0 VRR paths
-    Shell s_coinc = shells[1];
-    s_coinc.alpha = {1.15, 0.35};
-    shells.push_back(s_coinc);
+    shells.push_back(Shell{{1.15, 0.35}, {{1, false, {0.65, 0.45}}}, shells[1].O});
 
     const BasisContext ctx(shells);
     const std::size_t nbf = ctx.nbf();

@@ -316,6 +316,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void scatter_3c_tile_element_device(
 // Host/device single-thread 3c DF `d0` evaluator (`l_aux <= 7, l_obs <= 6`)
 // Used by Tier-1 GPU threads (`L_total <= 4`, max Cartesian = 54) and host tests.
 // ---------------------------------------------------------------------------
+template <int VrrCap = 392>
 LIBAOINT_GPU_HOST_DEVICE inline void evaluate_3c_d0_serial_device(
     const Df3cTask& task,
     bool aux_on_bra,
@@ -356,9 +357,9 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_3c_d0_serial_device(
 
     double t2_arr[2 * 10];
     double prefW_arr[2 * 10];
-    double Ix[392];
-    double Iy[392];
-    double Iz[392];
+    double Ix[VrrCap];
+    double Iy[VrrCap];
+    double Iz[VrrCap];
 
     const GpuRysPreparedPair* b_pp = aux_prim_pairs + sp.prim_pair_offset;
     const GpuRysPreparedPair* k_pp = obs_prim_pairs + kp_entry.prim_pair_offset;

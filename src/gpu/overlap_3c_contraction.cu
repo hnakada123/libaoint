@@ -1199,7 +1199,7 @@ void execute_ovlp3c_contraction_gpu(
     }
 
     const GpuMathTablesView tables_view = *ws_impl.tables;
-    const auto& ftab = *tables_view.fused_xform;
+    const auto& ftab = *::libaoint::detail::builtin_gpu_table_views().fused_transform_tables;
 
     std::vector<Ovlp3cShellScreenMeta> aux_meta;
     std::vector<Ovlp3cShellScreenMeta> obs_meta;

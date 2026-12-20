@@ -33,22 +33,20 @@ struct GpuMultipoleTriple1e {
     std::uint8_t kz;
 };
 
-inline constexpr std::array<GpuMultipoleTriple1e, 35> kGpuMultipoleTriples1e = []() constexpr {
-    std::array<GpuMultipoleTriple1e, 35> arr{};
-    int m = 0;
-    for (int n = 0; n <= kGpuMaxMultipoleOrder; ++n) {
-        for (int kx = n; kx >= 0; --kx) {
-            for (int ky = n - kx; ky >= 0; --ky) {
-                arr[static_cast<std::size_t>(m++)] = {
-                    static_cast<std::uint8_t>(kx),
-                    static_cast<std::uint8_t>(ky),
-                    static_cast<std::uint8_t>(n - kx - ky),
-                };
-            }
-        }
-    }
-    return arr;
-}();
+LIBAOINT_GPU_HOST_DEVICE constexpr GpuMultipoleTriple1e gpu_multipole_triple_1e(int idx) noexcept
+{
+    constexpr GpuMultipoleTriple1e kTable[35] = {
+        {0, 0, 0},
+        {1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+        {2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2},
+        {3, 0, 0}, {2, 1, 0}, {2, 0, 1}, {1, 2, 0}, {1, 1, 1},
+        {1, 0, 2}, {0, 3, 0}, {0, 2, 1}, {0, 1, 2}, {0, 0, 3},
+        {4, 0, 0}, {3, 1, 0}, {3, 0, 1}, {2, 2, 0}, {2, 1, 1},
+        {2, 0, 2}, {1, 3, 0}, {1, 2, 1}, {1, 1, 2}, {1, 0, 3},
+        {0, 4, 0}, {0, 3, 1}, {0, 2, 2}, {0, 1, 3}, {0, 0, 4},
+    };
+    return kTable[idx];
+}
 
 LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_num_multipoles(int order) noexcept
 {

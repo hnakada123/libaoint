@@ -624,9 +624,9 @@ __global__ __launch_bounds__(kGridContractThreads) void grid_deriv2_atoms_coop_k
     __shared__ int s_any_w;
 
     constexpr int kMaxNHerm = (MaxLExt + 1) * (MaxLExt + 2) * (MaxLExt + 3) / 6;
-    static constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
-    static constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
-    static constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
+    constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
+    constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
+    constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
 
     const int lane = static_cast<int>(threadIdx.x & 31u);
     const auto& H = *tables.hermite12;
@@ -952,6 +952,7 @@ void execute_phi0_to_grids_gpu(
         stream);
 
     const GpuMathTablesView tables_view = *ws_impl.tables;
+    const auto& host_tables = ::libaoint::detail::builtin_gpu_table_views();
     const auto& host_shells = ob_cache.host_shells;
     const auto& basis_shells = ctx.shells();
 
@@ -1046,7 +1047,7 @@ void execute_phi0_to_grids_gpu(
                 sa.l, sb.l,
                 static_cast<GpuAxisMode>(sa.axis_mode),
                 static_cast<GpuAxisMode>(sb.axis_mode),
-                prescale, *tables_view.fused_xform, w_buf0.data(), w_buf1.data());
+                prescale, *host_tables.fused_transform_tables, w_buf0.data(), w_buf1.data());
 
             const int cart_sz = gpu_ncart(sa.l) * gpu_ncart(sb.l);
             bool any_w = false;
@@ -1074,7 +1075,7 @@ void execute_phi0_to_grids_gpu(
                     if (!build_prim_pair_phi0_serial_device(
                             sa.l, sb.l, sa.center, sb.center,
                             alpha, ca, beta, cb, w_cart,
-                            *tables_view.hermite12, zeta, wa, wb, phi_tmp.data())) {
+                            *host_tables.hermite_tables_12, zeta, wa, wb, phi_tmp.data())) {
                         continue;
                     }
 

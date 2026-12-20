@@ -71,8 +71,8 @@ __global__ __launch_bounds__(kDf3cBatchThreads) void df_3c_mo_transform_tier1_ke
     const int tid = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (tid >= num_tasks) return;
 
-    double cart0[36];
-    double cart1[36];
+    double cart0[54];
+    double cart1[54];
     contract_3c_mo_transform_serial_device<64, 15>(
         tasks[tid], aux_bf_base,
         aux_shells, aux_prim_pairs,

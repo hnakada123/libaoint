@@ -315,8 +315,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_multipole_kerne
                     const GpuCcaComp ca_c = gpu_cca_component(la, ia);
                     const GpuCcaComp cb_c = gpu_cca_component(lb, ib);
                     for (int m = 0; m < nmom; ++m) {
-                        const GpuMultipoleTriple1e mt =
-                            kGpuMultipoleTriples1e[static_cast<std::size_t>(m)];
+                        const GpuMultipoleTriple1e mt = gpu_multipole_triple_1e(m);
                         const double mx = s_mom[0][mt.kx][ca_c.lx][cb_c.lx];
                         const double my = s_mom[1][mt.ky][ca_c.ly][cb_c.ly];
                         const double mz = s_mom[2][mt.kz][ca_c.lz][cb_c.lz];

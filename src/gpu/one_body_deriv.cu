@@ -494,6 +494,7 @@ __global__ void one_body_nuclear_opvop_deriv2_kernel(
     __shared__ double s_PhiX[3 * 220];    // 5.16 KB (also reused as 286-double s_phi_xx)
     __shared__ double s_R_warp[4][286];   // 8.94 KB
     __shared__ double s_xyc_warp[18][4];  // 576 B
+    __shared__ double s_cusp_warp[4];     // 32 B
     // Total static shared memory = 32.86 KB (<< 48 KB Pascal sm_61 limit).
 
     const int tid = static_cast<int>(threadIdx.x);
@@ -501,9 +502,9 @@ __global__ void one_body_nuclear_opvop_deriv2_kernel(
     const int lane_id = tid & 31;
     const auto& H = *tables.hermite12;
 
-    static constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
-    static constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
-    static constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
+    constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
+    constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
+    constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
 
     for (int t_idx = static_cast<int>(blockIdx.x);
          t_idx < num_tasks;
@@ -770,14 +771,14 @@ __global__ void one_body_nuclear_opvop_deriv2_kernel(
                     }
                 }
                 const double v_cusp = warp_reduce_sum_f64(cusp_xx_th);
-                if (lane_id == 0) s_Phi0[warp_id] = v_cusp;
+                if (lane_id == 0) s_cusp_warp[warp_id] = v_cusp;
                 __syncthreads();
 
                 // Build the 6 `PhiXX[uv]` sets sequentially in `s_PhiX` (660 doubles >= nherm_ext <= 286)
                 double hXX_pair[6]{};
                 if (tid == 0) {
                     const double cusp_tot =
-                        s_Phi0[0] + s_Phi0[1] + s_Phi0[2] + s_Phi0[3];
+                        s_cusp_warp[0] + s_cusp_warp[1] + s_cusp_warp[2] + s_cusp_warp[3];
                     hXX_pair[0] = cusp_tot;
                     hXX_pair[3] = cusp_tot;
                     hXX_pair[5] = cusp_tot;
@@ -1661,7 +1662,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_block_multipole
                                     const double w_pref =
                                         pref * (is_spherical ? sphe_csr->coef[static_cast<std::size_t>(p)] : 1.0);
                                     const GpuMultipoleTriple1e mt =
-                                        kGpuMultipoleTriples1e[static_cast<std::size_t>(mom_idx)];
+                                        gpu_multipole_triple_1e(mom_idx);
                                     const double mx0 = s_M[0][mt.kx][ca_c.lx][cb_c.lx];
                                     const double my0 = s_M[1][mt.ky][ca_c.ly][cb_c.ly];
                                     const double mz0 = s_M[2][mt.kz][ca_c.lz][cb_c.lz];
@@ -1689,7 +1690,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_block_multipole
                                     const double w_pref =
                                         pref * (is_spherical ? sphe_csr->coef[static_cast<std::size_t>(p)] : 1.0);
                                     const GpuMultipoleTriple1e mt =
-                                        kGpuMultipoleTriples1e[static_cast<std::size_t>(mom_idx)];
+                                        gpu_multipole_triple_1e(mom_idx);
                                     for (int dl = 0; dl < d_cnt; ++dl) {
                                         int da[3], db[3];
                                         decode_1e_d2_21_orders_device(d0 + dl, da, db);
@@ -1768,9 +1769,9 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_block_nuclear_o
     const int ncomp = is_opvop ? 4 : 1;
     const auto& H = *tables.hermite12;
 
-    static constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
-    static constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
-    static constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
+    constexpr int kDx2[6] = {2, 1, 1, 0, 0, 0};
+    constexpr int kDy2[6] = {0, 1, 0, 2, 1, 0};
+    constexpr int kDz2[6] = {0, 0, 1, 0, 1, 2};
 
     for (int t_idx = static_cast<int>(blockIdx.x);
          t_idx < num_tasks;

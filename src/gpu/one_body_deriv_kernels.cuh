@@ -719,7 +719,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_multipole_deriv1_pair_serial_devic
             }
 
             for (int m = 0; m < nmom; ++m) {
-                const GpuMultipoleTriple1e mt = kGpuMultipoleTriples1e[static_cast<std::size_t>(m)];
+                const GpuMultipoleTriple1e mt = gpu_multipole_triple_1e(m);
                 const double* wm = w_mom + m * cart_sz;
                 for (int ia = 0; ia < na; ++ia) {
                     const GpuCcaComp ca_c = gpu_cca_component(la, ia);
@@ -853,7 +853,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_multipole_deriv2_pair_serial_devic
             }
 
             for (int m = 0; m < nmom; ++m) {
-                const GpuMultipoleTriple1e mt = kGpuMultipoleTriples1e[static_cast<std::size_t>(m)];
+                const GpuMultipoleTriple1e mt = gpu_multipole_triple_1e(m);
                 const int k_arr[3] = {mt.kx, mt.ky, mt.kz};
                 const double* wm = w_mom + m * cart_sz;
                 for (int ia = 0; ia < na; ++ia) {

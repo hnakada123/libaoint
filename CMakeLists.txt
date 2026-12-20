@@ -452,6 +452,8 @@ if(LIBAOINT_ENABLE_CUDA)
   if(WIN32 AND BUILD_SHARED_LIBS)
     target_compile_definitions(libaoint_gpu PRIVATE LIBAOINT_SHARED_CONSUME)
   endif()
+  target_compile_options(libaoint_gpu PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
   if(LIBAOINT_ENABLE_WARNINGS)
     if(MSVC)
       target_compile_options(libaoint_gpu PRIVATE
