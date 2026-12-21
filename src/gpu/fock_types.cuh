@@ -36,6 +36,16 @@ struct GpuRysPreparedPair {
     double minus_second[3]{};     // P - B
 };
 
+// Compact 48-byte primitive-pair header for McMurchie-Davidson and `(s|ss)`/`(ss|ss)`
+// kernels (cuts primitive-pair read bandwidth by 2.67x vs 128-byte `GpuRysPreparedPair`).
+struct GpuMdPrimPair {
+    double center[3]{};           // P = (alpha * A + beta * B) / zeta
+    double zeta = 0.0;
+    double half_inv = 0.0;        // 0.5 / zeta
+    double pref = 0.0;            // c_a * c_b * exp(-mu * |AB|^2) / zeta
+};
+static_assert(sizeof(GpuMdPrimPair) == 48, "GpuMdPrimPair must be 48 bytes");
+
 struct GpuShellPairEntry {
     int i = 0;                    // canonical i >= j
     int j = 0;

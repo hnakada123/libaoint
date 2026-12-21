@@ -49,7 +49,8 @@ inline constexpr std::size_t kMaxMoStageDoubles = 8u * 1024u * 1024u;       // 6
 // ---------------------------------------------------------------------------
 
 // Regime 4C-0: Dedicated `(ss | ss)` 2D kernel (`0 B` shared, `0 B` stack, full occupancy)
-__global__ __launch_bounds__(128, 8) void eri4c_block_d0_ssss_2d_kernel(
+template <bool IsPureUnitCoulomb>
+__global__ __launch_bounds__(128, 6) void eri4c_block_d0_ssss_2d_kernel(
     const Eri4cPairCandD0* __restrict__ bra_cands,
     int num_bra,
     const Eri4cPairCandD0* __restrict__ ket_cands,
@@ -58,11 +59,12 @@ __global__ __launch_bounds__(128, 8) void eri4c_block_d0_ssss_2d_kernel(
     double abs_ps,
     double scr_thresh,
     const GpuShellPairEntry* __restrict__ bra_pairs,
-    const GpuRysPreparedPair* __restrict__ bra_prim_pairs,
+    const GpuMdPrimPair* __restrict__ bra_prim_pairs,
     const GpuShellPairEntry* __restrict__ ket_pairs,
-    const GpuRysPreparedPair* __restrict__ ket_prim_pairs,
+    const GpuMdPrimPair* __restrict__ ket_prim_pairs,
     GpuRshParams rsh,
     double prescale,
+    const double* __restrict__ boys_grid_cheb,
     std::size_t n2,
     std::size_t n3,
     std::size_t n4,
@@ -74,7 +76,7 @@ __global__ __launch_bounds__(128, 8) void eri4c_block_d0_ssss_2d_kernel(
     const Eri4cPairCandD0 kc = ket_cands[ket_idx];
     const GpuShellPairEntry kp_entry = ket_pairs[kc.pair_idx];
     if (kp_entry.nprim_pairs <= 0) return;
-    const GpuRysPreparedPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
+    const GpuMdPrimPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
     const int step_y = static_cast<int>(gridDim.y * blockDim.y);
 
     for (int bra_idx = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
@@ -86,27 +88,598 @@ __global__ __launch_bounds__(128, 8) void eri4c_block_d0_ssss_2d_kernel(
         }
         const GpuShellPairEntry bp_entry = bra_pairs[bc.pair_idx];
         if (bp_entry.nprim_pairs <= 0) continue;
-        const GpuRysPreparedPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
+        const GpuMdPrimPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
 
         double sum = 0.0;
         for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
-            const GpuRysPreparedPair bp = bra_pp[ib];
+            const GpuMdPrimPair bp = bra_pp[ib];
+            const double bp_pref = kGpuTwoPi52 * bp.pref;
             for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-                const GpuRysPreparedPair kp = ket_pp[ik];
+                const GpuMdPrimPair kp = ket_pp[ik];
                 const double pq[3] = {
                     bp.center[0] - kp.center[0],
                     bp.center[1] - kp.center[1],
                     bp.center[2] - kp.center[2],
                 };
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                const double rho = bp.zeta * kp.zeta * ex41;
-                const double base_pref =
-                    kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                sum += eval_rsh_boys_f0_device(rho, pq, base_pref, rsh);
+                const double rsqrt_s = gpu_rsqrt(bp.zeta + kp.zeta);
+                const double inv_s = rsqrt_s * rsqrt_s;
+                const double rho = (bp.zeta * kp.zeta) * inv_s;
+                const double base_pref = (bp_pref * kp.pref) * rsqrt_s;
+                sum += eval_rsh_boys_f0_fast_device<IsPureUnitCoulomb>(
+                    rho, pq, base_pref, rsh, boys_grid_cheb);
             }
         }
 
         scatter_4c_cand_elem_d0_device(bc, kc, 0, 0, 0, 0, prescale * sum, n2, n3, n4, d_out);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Regime 4C-1-MD: Compile-Time Unrolled Low-L 2-Stage MD 2D Kernel
+// (`1 <= L_in <= L_out <= 3, L_out + L_in <= 4`: `(1,1), (2,1), (3,1), (2,2)`,
+//  consuming cached `d_e_tilde` for both bra and ket with `0 B` local stack spills!).
+// `blockDim = 64`: `32` quartets (`8` outer x `4` inner) x `2` sub-lanes (`sub = tid & 1`).
+// ---------------------------------------------------------------------------
+template <int P, int NHOut, int NHIn>
+__device__ LIBAOINT_GPU_FORCEINLINE void accum_4c_low_l_stage1_p_warp2(
+    bool has_r,
+    const double* __restrict__ R,
+    const double* __restrict__ g_e_in_ai,
+    int dim_in,
+    int sub,
+    double* __restrict__ w_ai) noexcept
+{
+    double partial = has_r
+        ? detail_static_hermite::unroll_stage1_q_desc<P, NHIn - 1>(R, g_e_in_ai, dim_in)
+        : 0.0;
+    partial += __shfl_down_sync(0xffffffffu, partial, 1);
+    if (sub == 0) {
+        w_ai[P] += partial;
+    }
+    if constexpr (P + 1 < NHOut) {
+        accum_4c_low_l_stage1_p_warp2<P + 1, NHOut, NHIn>(
+            has_r, R, g_e_in_ai, dim_in, sub, w_ai);
+    }
+}
+
+template <int L_out, int L_in, bool IsPureUnitCoulomb>
+__global__ __launch_bounds__(64, (L_out + L_in <= 3) ? 5 : 3)
+void eri4c_block_d0_low_l_md_2d_kernel(
+    const Eri4cPairCandD0* __restrict__ outer_cands,
+    int num_outer,
+    const Eri4cPairCandD0* __restrict__ inner_cands,
+    int num_inner,
+    bool outer_is_bra,
+    int lo1,
+    GpuAxisMode mo1,
+    int lo2,
+    GpuAxisMode mo2,
+    int li1,
+    GpuAxisMode mi1,
+    int li2,
+    GpuAxisMode mi2,
+    GpuD0ScreenMode scr_mode,
+    double abs_ps,
+    double scr_thresh,
+    const GpuShellPairEntry* __restrict__ outer_pairs,
+    const GpuMdPrimPair* __restrict__ outer_prim_pairs,
+    const std::int64_t* __restrict__ outer_e_offsets,
+    const double* __restrict__ outer_e_tilde,
+    const GpuShellPairEntry* __restrict__ inner_pairs,
+    const GpuMdPrimPair* __restrict__ inner_prim_pairs,
+    const std::int64_t* __restrict__ inner_e_offsets,
+    const double* __restrict__ inner_e_tilde,
+    GpuRshParams rsh,
+    double prescale,
+    GpuMathTablesView tables,
+    std::size_t n2,
+    std::size_t n3,
+    std::size_t n4,
+    double* __restrict__ d_out)
+{
+    constexpr int kLtot = L_out + L_in;
+    constexpr int kNHOut = gpu_num_hermite(L_out);
+    constexpr int kNHIn = gpu_num_hermite(L_in);
+    constexpr int kNHTot = gpu_num_hermite(kLtot);
+    constexpr int kMaxDimOut = (L_out == 1) ? 3 : ((L_out == 2) ? 9 : 18);
+    constexpr int kMaxDimIn = (L_in == 1) ? 3 : 9;
+    constexpr int kMaxEOut = kNHOut * kMaxDimOut;
+    constexpr int kMaxW = kMaxDimIn * kNHOut;
+    constexpr int kMaxNOut4 = kMaxDimOut * kMaxDimIn;
+    constexpr int kElemPerLane = (kMaxNOut4 + 1) / 2;
+
+    __shared__ double s_E_out[8][kMaxEOut];
+    __shared__ double s_W[32][kMaxW];
+    __shared__ GpuMdPrimPair s_op[8];
+    __shared__ int s_o_nprim[8];
+    __shared__ int s_o_pp_off[8];
+    __shared__ std::int64_t s_o_ebase[8];
+    __shared__ double s_o_scr[8];
+    __shared__ int s_i_nprim[4];
+    __shared__ int s_i_pp_off[4];
+    __shared__ std::int64_t s_i_ebase[4];
+    __shared__ double s_i_scr[4];
+    __shared__ double s_p_sign[kNHOut];
+    __shared__ int s_max_ko;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int sub = tid & 1;         // 0..1 (2 lanes per quartet)
+    const int q_idx = tid >> 1;      // 0..31 (32 quartets/block)
+    const int out_i = q_idx >> 2;    // 0..7
+    const int in_i = q_idx & 3;      // 0..3
+
+    if (tid == 0) {
+        for (int ord = 0; ord <= L_out; ++ord) {
+            const double sg = ((ord & 1) != 0) ? -prescale : prescale;
+            for (int t = ord; t >= 0; --t) {
+                for (int u = ord - t; u >= 0; --u) {
+                    const int v = ord - t - u;
+                    s_p_sign[gpu_hermite_index(t, u, v)] = sg;
+                }
+            }
+        }
+    }
+
+    const int out_idx = static_cast<int>(blockIdx.x) * 8 + out_i;
+    const bool valid_out = (out_idx < num_outer);
+    Eri4cPairCandD0 oc{};
+    if (valid_out) oc = outer_cands[out_idx];
+
+    if (tid < 8) {
+        const int oi = static_cast<int>(blockIdx.x) * 8 + tid;
+        if (oi < num_outer) {
+            const Eri4cPairCandD0 c = outer_cands[oi];
+            const GpuShellPairEntry pe = outer_pairs[c.pair_idx];
+            s_o_nprim[tid] = pe.nprim_pairs;
+            s_o_pp_off[tid] = pe.prim_pair_offset;
+            s_o_ebase[tid] = outer_e_offsets[c.pair_idx];
+            s_o_scr[tid] = c.scr_val;
+        } else {
+            s_o_nprim[tid] = 0;
+            s_o_pp_off[tid] = 0;
+            s_o_ebase[tid] = -1;
+            s_o_scr[tid] = 0.0;
+        }
+    }
+    __syncthreads();
+
+    if (tid == 0) {
+        int mko = 0;
+        for (int o = 0; o < 8; ++o) {
+            if (s_o_nprim[o] > mko) mko = s_o_nprim[o];
+        }
+        s_max_ko = mko;
+    }
+    __syncthreads();
+    const int max_ko = s_max_ko;
+    if (max_ko <= 0) return;
+
+    const int dim_o2 = gpu_axis_output_dim(lo2, mo2);
+    const int dim_out = gpu_axis_output_dim(lo1, mo1) * dim_o2;
+    const int dim_i2 = gpu_axis_output_dim(li2, mi2);
+    const int dim_in = gpu_axis_output_dim(li1, mi1) * dim_i2;
+    const int e_out_sz = kNHOut * dim_out;
+    const int e_in_sz = kNHIn * dim_in;
+    const int w_tot = dim_in * kNHOut;
+    const int nout4 = dim_out * dim_in;
+    const int step_y = static_cast<int>(gridDim.y) * 4;
+
+    for (int in_base = static_cast<int>(blockIdx.y) * 4;
+         in_base < num_inner;
+         in_base += step_y) {
+        if (tid < 4) {
+            const int ii_cand = in_base + tid;
+            if (ii_cand < num_inner) {
+                const Eri4cPairCandD0 c = inner_cands[ii_cand];
+                const GpuShellPairEntry pe = inner_pairs[c.pair_idx];
+                s_i_nprim[tid] = pe.nprim_pairs;
+                s_i_pp_off[tid] = pe.prim_pair_offset;
+                s_i_ebase[tid] = inner_e_offsets[c.pair_idx];
+                s_i_scr[tid] = c.scr_val;
+            } else {
+                s_i_nprim[tid] = 0;
+                s_i_pp_off[tid] = 0;
+                s_i_ebase[tid] = -1;
+                s_i_scr[tid] = 0.0;
+            }
+        }
+        __syncthreads();
+
+        const int in_idx = in_base + in_i;
+        const bool valid_in = (in_idx < num_inner);
+        const bool active_q =
+            valid_out && valid_in &&
+            (s_o_nprim[out_i] > 0) && (s_i_nprim[in_i] > 0) &&
+            pass_d0_pair_screen_device(
+                scr_mode, s_o_scr[out_i], s_i_scr[in_i], abs_ps, scr_thresh);
+
+        int max_ki = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (s_i_nprim[k] > max_ki) max_ki = s_i_nprim[k];
+        }
+        if (max_ki <= 0) {
+            __syncthreads();
+            continue;
+        }
+
+        double acc[kElemPerLane];
+        LIBAOINT_GPU_UNROLL
+        for (int e = 0; e < kElemPerLane; ++e) acc[e] = 0.0;
+
+        for (int io = 0; io < max_ko; ++io) {
+            // 8 threads per `out_i` (`in_i * 2 + sub` in `0..7`) load `s_E_out[out_i]` & `s_op[out_i]`
+            const int o_lane = (in_i << 1) | sub;
+            if (io < s_o_nprim[out_i]) {
+                if (o_lane == 0) {
+                    s_op[out_i] = outer_prim_pairs[s_o_pp_off[out_i] + io];
+                }
+                const double* g_eo =
+                    outer_e_tilde + s_o_ebase[out_i] + static_cast<std::int64_t>(io) * e_out_sz;
+                for (int idx = o_lane; idx < e_out_sz; idx += 8) {
+                    const int p = idx / dim_out;
+                    s_E_out[out_i][idx] = s_p_sign[p] * gpu_ldg(g_eo + idx);
+                }
+            }
+            for (int idx = sub; idx < w_tot; idx += 2) {
+                s_W[q_idx][idx] = 0.0;
+            }
+            __syncthreads();
+
+            const bool q_has_io = active_q && (io < s_o_nprim[out_i]);
+            const GpuMdPrimPair op = s_op[out_i];
+            const int ki_n = s_i_nprim[in_i];
+            const int ki_pp_off = s_i_pp_off[in_i];
+            const std::int64_t ki_ebase = s_i_ebase[in_i];
+
+            for (int ii_base = 0; ii_base < max_ki; ii_base += 2) {
+                const int ii = ii_base + sub;
+                const bool has_r = q_has_io && (ii < ki_n);
+                double R[kNHTot]{};
+                const double* g_ei = nullptr;
+                if (has_r) {
+                    const GpuMdPrimPair ip = inner_prim_pairs[ki_pp_off + ii];
+                    const double qp[3] = {
+                        ip.center[0] - op.center[0],
+                        ip.center[1] - op.center[1],
+                        ip.center[2] - op.center[2],
+                    };
+                    const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                    const double inv_s = rsqrt_s * rsqrt_s;
+                    const double rho = (op.zeta * ip.zeta) * inv_s;
+                    const double base_pref = kGpuTwoPi52 * rsqrt_s;
+                    eval_rsh_hermite_r_static_strided_device<kLtot, IsPureUnitCoulomb, 1>(
+                        rho, qp, base_pref, rsh, tables.boys_grid_cheb, R);
+                    g_ei = inner_e_tilde + ki_ebase + static_cast<std::int64_t>(ii) * e_in_sz;
+                }
+
+                for (int ai = 0; ai < dim_in; ++ai) {
+                    accum_4c_low_l_stage1_p_warp2<0, kNHOut, kNHIn>(
+                        has_r, R, has_r ? (g_ei + ai) : nullptr,
+                        dim_in, sub, &s_W[q_idx][ai * kNHOut]);
+                }
+            }
+            __syncthreads();
+
+            if (q_has_io) {
+                LIBAOINT_GPU_UNROLL
+                for (int e = 0; e < kElemPerLane; ++e) {
+                    const int elem = sub + 2 * e;
+                    if (elem < nout4) {
+                        const int ao = elem / dim_in;
+                        const int ai = elem % dim_in;
+                        const double* w_ai = &s_W[q_idx][ai * kNHOut];
+                        double sum = 0.0;
+                        LIBAOINT_GPU_UNROLL
+                        for (int p = 0; p < kNHOut; ++p) {
+                            sum = std::fma(s_E_out[out_i][p * dim_out + ao], w_ai[p], sum);
+                        }
+                        acc[e] += sum;
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        if (active_q) {
+            const Eri4cPairCandD0 ic = inner_cands[in_idx];
+            LIBAOINT_GPU_UNROLL
+            for (int e = 0; e < kElemPerLane; ++e) {
+                const int elem = sub + 2 * e;
+                if (elem < nout4) {
+                    const int ao = elem / dim_in;
+                    const int ai = elem % dim_in;
+                    const int a_o = ao / dim_o2;
+                    const int b_o = ao % dim_o2;
+                    const int a_i = ai / dim_i2;
+                    const int b_i = ai % dim_i2;
+                    if (outer_is_bra) {
+                        scatter_4c_cand_elem_d0_device(
+                            oc, ic, a_o, b_o, a_i, b_i, acc[e], n2, n3, n4, d_out);
+                    } else {
+                        scatter_4c_cand_elem_d0_device(
+                            ic, oc, a_i, b_i, a_o, b_o, acc[e], n2, n3, n4, d_out);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Regime 4C-2A-Stream: Streaming-`E_H` High-Occupancy Asymmetric `(H | s s)` MD Kernel
+// (`1 <= L_H <= 8, dim_H <= 64`, consuming cached `heavy_e_tilde` via `gpu_ldg`):
+//   - Eliminates `s_E_H[4116]` (32.9 KB) from shared memory!
+//   - `s_R_work[kNHerm][33]` <= 22.2 KB for `L_H <= 6` (`(ff|ss)`) -> **4 blocks/SM**!
+//   - Up to 32 threads evaluate static-unrolled `R` simultaneously with 0 barriers!
+// ---------------------------------------------------------------------------
+template <int L_H, bool IsPureUnitCoulomb>
+__global__ __launch_bounds__(128, (L_H <= 4) ? 4 : ((L_H <= 6) ? 3 : 2))
+void eri4c_block_d0_hermite_ss_stream_kernel(
+    const Eri4cPairCandD0* __restrict__ heavy_cands,
+    int num_heavy,
+    const Eri4cPairCandD0* __restrict__ light_cands,
+    int num_light,
+    bool heavy_is_bra,
+    int dim_h1,
+    int dim_h2,
+    GpuD0ScreenMode scr_mode,
+    double abs_ps,
+    double scr_thresh,
+    const GpuShellPairEntry* __restrict__ heavy_pairs,
+    const GpuMdPrimPair* __restrict__ heavy_prim_pairs,
+    const std::int64_t* __restrict__ heavy_e_offsets,
+    const double* __restrict__ heavy_e_tilde,
+    const GpuShellPairEntry* __restrict__ light_pairs,
+    const GpuMdPrimPair* __restrict__ light_prim_pairs,
+    GpuRshParams rsh,
+    double prescale,
+    GpuMathTablesView tables,
+    std::size_t n2,
+    std::size_t n3,
+    std::size_t n4,
+    double* __restrict__ d_out)
+{
+    constexpr int kNHerm = gpu_num_hermite(L_H);
+    constexpr int kTileLight = 32;
+    constexpr int kNtx = 16;
+    constexpr int kNty = 8;
+    constexpr int kMaxRows = 4;  // 8 * 4 = 32 light `(s,s)` pairs
+    constexpr int kCols = 4;     // 16 * 4 = 64 >= dim_h
+
+    __shared__ double s_R_work[kNHerm][33];
+    __shared__ std::uint8_t s_active_list[32];
+    __shared__ int s_n_active;
+
+    const int heavy_idx = static_cast<int>(blockIdx.x);
+    if (heavy_idx >= num_heavy) return;
+
+    const Eri4cPairCandD0 hc = heavy_cands[heavy_idx];
+    const GpuShellPairEntry hp_entry = heavy_pairs[hc.pair_idx];
+    if (hp_entry.nprim_pairs <= 0) return;
+
+    const std::int64_t pair_e_base = heavy_e_offsets[hc.pair_idx];
+    const GpuMdPrimPair* h_pp = heavy_prim_pairs + hp_entry.prim_pair_offset;
+    const int dim_h = dim_h1 * dim_h2;
+    const int e_H_sz = kNHerm * dim_h;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int tx = tid & 15;
+    const int ty = tid >> 4;
+    const int step_y = static_cast<int>(gridDim.y) * kTileLight;
+
+    for (int l_tile_base = static_cast<int>(blockIdx.y) * kTileLight;
+         l_tile_base < num_light;
+         l_tile_base += step_y) {
+        const int l_count =
+            (l_tile_base + kTileLight <= num_light) ? kTileLight : (num_light - l_tile_base);
+
+        if (tid == 0) {
+            int na = 0;
+            for (int ll_idx = 0; ll_idx < l_count; ++ll_idx) {
+                const Eri4cPairCandD0 lc_cand = light_cands[l_tile_base + ll_idx];
+                if (!pass_d0_pair_screen_device(
+                        scr_mode, hc.scr_val, lc_cand.scr_val, abs_ps, scr_thresh)) {
+                    continue;
+                }
+                if (light_pairs[lc_cand.pair_idx].nprim_pairs <= 0) continue;
+                s_active_list[na++] = static_cast<std::uint8_t>(ll_idx);
+            }
+            s_n_active = na;
+        }
+        __syncthreads();
+        const int n_active = s_n_active;
+        if (n_active == 0) continue;
+
+        double acc[kMaxRows][kCols];
+        LIBAOINT_GPU_UNROLL
+        for (int r = 0; r < kMaxRows; ++r) {
+            LIBAOINT_GPU_UNROLL
+            for (int c = 0; c < kCols; ++c) acc[r][c] = 0.0;
+        }
+
+        for (int ih = 0; ih < hp_entry.nprim_pairs; ++ih) {
+            const GpuMdPrimPair hp = h_pp[ih];
+            const double* g_e_H =
+                heavy_e_tilde + pair_e_base + static_cast<std::int64_t>(ih) * e_H_sz;
+
+            int act_off = 0;
+            while (act_off < n_active) {
+                const int rem = n_active - act_off;
+                int max_kl = 1;
+                for (int w = 0; w < rem; ++w) {
+                    const int np_l =
+                        light_pairs[light_cands[l_tile_base + static_cast<int>(s_active_list[act_off + w])].pair_idx]
+                            .nprim_pairs;
+                    if (np_l > max_kl) max_kl = np_l;
+                }
+
+                int n_wave = 1;
+                int col_stride = 1;
+                if (max_kl == 1) {
+                    n_wave = rem;  // rem <= 32
+                    if (tid < n_wave) {
+                        const int ll_idx = static_cast<int>(s_active_list[act_off + tid]);
+                        const GpuShellPairEntry lp_entry =
+                            light_pairs[light_cands[l_tile_base + ll_idx].pair_idx];
+                        const GpuMdPrimPair lp_prim = light_prim_pairs[lp_entry.prim_pair_offset];
+                        const double pq[3] = {
+                            hp.center[0] - lp_prim.center[0],
+                            hp.center[1] - lp_prim.center[1],
+                            hp.center[2] - lp_prim.center[2],
+                        };
+                        const double rsqrt_s = gpu_rsqrt(hp.zeta + lp_prim.zeta);
+                        const double inv_s = rsqrt_s * rsqrt_s;
+                        const double rho = (hp.zeta * lp_prim.zeta) * inv_s;
+                        const double base_pref = (kGpuTwoPi52 * lp_prim.pref) * rsqrt_s;
+                        eval_rsh_hermite_r_static_strided_device<L_H, IsPureUnitCoulomb, 33>(
+                            rho, pq, base_pref, rsh, tables.boys_grid_cheb, &s_R_work[0][tid]);
+                    }
+                    __syncthreads();
+                } else if (max_kl <= 16) {
+                    const int workers = max_kl;
+                    n_wave = 32 / workers;
+                    if (rem < n_wave) n_wave = rem;
+                    col_stride = workers;
+                    const int total_slots = n_wave * workers;
+                    if (tid < total_slots) {
+                        const int w = tid / workers;
+                        const int il = tid % workers;
+                        const int ll_idx = static_cast<int>(s_active_list[act_off + w]);
+                        const GpuShellPairEntry lp_entry =
+                            light_pairs[light_cands[l_tile_base + ll_idx].pair_idx];
+                        if (il < lp_entry.nprim_pairs) {
+                            const GpuMdPrimPair lp_prim =
+                                light_prim_pairs[lp_entry.prim_pair_offset + il];
+                            const double pq[3] = {
+                                hp.center[0] - lp_prim.center[0],
+                                hp.center[1] - lp_prim.center[1],
+                                hp.center[2] - lp_prim.center[2],
+                            };
+                            const double rsqrt_s = gpu_rsqrt(hp.zeta + lp_prim.zeta);
+                            const double inv_s = rsqrt_s * rsqrt_s;
+                            const double rho = (hp.zeta * lp_prim.zeta) * inv_s;
+                            const double base_pref = (kGpuTwoPi52 * lp_prim.pref) * rsqrt_s;
+                            eval_rsh_hermite_r_static_strided_device<L_H, IsPureUnitCoulomb, 33>(
+                                rho, pq, base_pref, rsh, tables.boys_grid_cheb, &s_R_work[0][tid]);
+                        } else {
+                            LIBAOINT_GPU_UNROLL
+                            for (int q = 0; q < kNHerm; ++q) s_R_work[q][tid] = 0.0;
+                        }
+                    }
+                    __syncthreads();
+
+                    for (int idx = tid; idx < n_wave * kNHerm; idx += 128) {
+                        const int w = idx / kNHerm;
+                        const int q = idx % kNHerm;
+                        const int base_col = w * workers;
+                        double s = s_R_work[q][base_col];
+                        for (int sub = 1; sub < workers; ++sub) {
+                            s += s_R_work[q][base_col + sub];
+                        }
+                        s_R_work[q][base_col] = s;
+                    }
+                    __syncthreads();
+                } else {
+                    n_wave = (rem >= 2) ? 2 : 1;
+                    constexpr int kWorkers = 15;
+                    for (int idx = tid; idx < n_wave * kNHerm; idx += 128) {
+                        s_R_work[idx % kNHerm][idx / kNHerm] = 0.0;
+                    }
+                    __syncthreads();
+                    for (int il_base = 0; il_base < max_kl; il_base += kWorkers) {
+                        const int total_slots = n_wave * kWorkers;
+                        if (tid < total_slots) {
+                            const int w = tid / kWorkers;
+                            const int il = il_base + (tid % kWorkers);
+                            const int col = n_wave + tid;
+                            const int ll_idx = static_cast<int>(s_active_list[act_off + w]);
+                            const GpuShellPairEntry lp_entry =
+                                light_pairs[light_cands[l_tile_base + ll_idx].pair_idx];
+                            if (il < lp_entry.nprim_pairs) {
+                                const GpuMdPrimPair lp_prim =
+                                    light_prim_pairs[lp_entry.prim_pair_offset + il];
+                                const double pq[3] = {
+                                    hp.center[0] - lp_prim.center[0],
+                                    hp.center[1] - lp_prim.center[1],
+                                    hp.center[2] - lp_prim.center[2],
+                                };
+                                const double rsqrt_s = gpu_rsqrt(hp.zeta + lp_prim.zeta);
+                                const double inv_s = rsqrt_s * rsqrt_s;
+                                const double rho = (hp.zeta * lp_prim.zeta) * inv_s;
+                                const double base_pref = (kGpuTwoPi52 * lp_prim.pref) * rsqrt_s;
+                                eval_rsh_hermite_r_static_strided_device<L_H, IsPureUnitCoulomb, 33>(
+                                    rho, pq, base_pref, rsh, tables.boys_grid_cheb, &s_R_work[0][col]);
+                            } else {
+                                LIBAOINT_GPU_UNROLL
+                                for (int q = 0; q < kNHerm; ++q) s_R_work[q][col] = 0.0;
+                            }
+                        }
+                        __syncthreads();
+                        for (int idx = tid; idx < n_wave * kNHerm; idx += 128) {
+                            const int w = idx / kNHerm;
+                            const int q = idx % kNHerm;
+                            const int c0 = n_wave + w * kWorkers;
+                            double s = s_R_work[q][w];
+                            for (int sub = 0; sub < kWorkers; ++sub) {
+                                s += s_R_work[q][c0 + sub];
+                            }
+                            s_R_work[q][w] = s;
+                        }
+                        __syncthreads();
+                    }
+                }
+
+                const int wave_row0 = act_off;
+                const int wave_row1 = act_off + n_wave;
+                for (int q = 0; q < kNHerm; ++q) {
+                    const double* e_row = g_e_H + q * dim_h;
+                    double ev[kCols];
+                    LIBAOINT_GPU_UNROLL
+                    for (int c = 0; c < kCols; ++c) {
+                        const int col_c = tx + c * kNtx;
+                        ev[c] = (col_c < dim_h) ? gpu_ldg(e_row + col_c) : 0.0;
+                    }
+                    LIBAOINT_GPU_UNROLL
+                    for (int r = 0; r < kMaxRows; ++r) {
+                        const int row_idx = ty + r * kNty;
+                        if (row_idx >= wave_row0 && row_idx < wave_row1) {
+                            const double rv = s_R_work[q][(row_idx - wave_row0) * col_stride];
+                            LIBAOINT_GPU_UNROLL
+                            for (int c = 0; c < kCols; ++c) {
+                                acc[r][c] = std::fma(rv, ev[c], acc[r][c]);
+                            }
+                        }
+                    }
+                }
+                __syncthreads();
+                act_off += n_wave;
+            }
+        }
+
+        LIBAOINT_GPU_UNROLL
+        for (int r = 0; r < kMaxRows; ++r) {
+            const int act_i = ty + r * kNty;
+            if (act_i >= n_active) break;
+            const int ll_idx = static_cast<int>(s_active_list[act_i]);
+            const Eri4cPairCandD0 lc_cand = light_cands[l_tile_base + ll_idx];
+            LIBAOINT_GPU_UNROLL
+            for (int c = 0; c < kCols; ++c) {
+                const int ab_h = tx + c * kNtx;
+                if (ab_h >= dim_h) break;
+                const int a_h = ab_h / dim_h2;
+                const int b_h = ab_h % dim_h2;
+                const double val = prescale * acc[r][c];
+                if (heavy_is_bra) {
+                    scatter_4c_cand_elem_d0_device(
+                        hc, lc_cand, a_h, b_h, 0, 0, val, n2, n3, n4, d_out);
+                } else {
+                    scatter_4c_cand_elem_d0_device(
+                        lc_cand, hc, 0, 0, a_h, b_h, val, n2, n3, n4, d_out);
+                }
+            }
+        }
+        __syncthreads();
     }
 }
 
@@ -635,7 +1208,7 @@ void eri4c_block_d0_hermite_tiled_kernel(
 // Static shared memory: `~22.0 KB < 24 KB` -> **4 concurrent blocks / SM (512 threads/SM)**!
 // 4 warps run 4 independent inner pairs `w` in parallel with ZERO `__syncthreads()`,
 // 4-col register-blocked Stage-1 (`4x` fewer H12/R loads), and `MaxR x MaxC` Stage-2 GEMM!
-template <int Nty, int Ntx, int MaxR, int MaxC>
+template <bool IsPureUnitCoulomb, int Nty, int Ntx, int MaxR, int MaxC>
 __global__ __launch_bounds__(kEri4cHermiteThreads, 4)
 void eri4c_block_d0_hermite_mid_cached_kernel(
     const Eri4cPairCandD0* __restrict__ outer_cands,
@@ -656,11 +1229,11 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
     double abs_ps,
     double scr_thresh,
     const GpuShellPairEntry* __restrict__ outer_pairs,
-    const GpuRysPreparedPair* __restrict__ outer_prim_pairs,
+    const GpuMdPrimPair* __restrict__ outer_prim_pairs,
     const std::int64_t* __restrict__ outer_e_offsets,
     const double* __restrict__ outer_e_tilde,
     const GpuShellPairEntry* __restrict__ inner_pairs,
-    const GpuRysPreparedPair* __restrict__ inner_prim_pairs,
+    const GpuMdPrimPair* __restrict__ inner_prim_pairs,
     const std::int64_t* __restrict__ inner_e_offsets,
     const double* __restrict__ inner_e_tilde,
     GpuRshParams rsh,
@@ -672,14 +1245,17 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
     double* __restrict__ d_out)
 {
     constexpr int kMidWPool = 1800;
-    constexpr int kMidScratch = 880;
+    constexpr int kMidScratch = 1155;  // 7 * 165 or 13 * 85 <= 1155 (~24.3 KB total -> 4 blk/SM!)
     constexpr int kMaxAcc = MaxR * MaxC;
 
     __shared__ double s_W[kMidWPool];
     __shared__ double s_scratch[kMidScratch];
     __shared__ std::uint8_t s_tuv[165][3];
     __shared__ std::uint8_t s_active_in[32];
+    __shared__ std::uint8_t s_batch_w[16];
+    __shared__ std::uint8_t s_batch_ii[16];
     __shared__ int s_n_active;
+    __shared__ int s_batch_cnt;
 
     const int outer_idx = static_cast<int>(blockIdx.x);
     if (outer_idx >= num_outer) return;
@@ -690,15 +1266,16 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
     const int tid = static_cast<int>(threadIdx.x);
     const int tx = tid & (Ntx - 1);
     const int ty = tid / Ntx;
-    const int warp_id = tid >> 5;
-    const int lane = tid & 31;
-    const auto& H12 = *tables.hermite12;
 
     const int l_out = lo1 + lo2;
     const int l_in = li1 + li2;
     const int L_tot = l_out + l_in;
     const int nherm_out = gpu_num_hermite(l_out);
     const int nherm_in = gpu_num_hermite(l_in);
+    const int nherm_L = gpu_num_hermite(L_tot);
+    const int r_slot_stride = nherm_L | 1;  // odd -> 0 FP64 bank conflicts!
+    int r_cap = kMidScratch / r_slot_stride;
+    if (r_cap > 16) r_cap = 16;
 
     if (tid == 0) {
         const int max_pair_ord = (l_out > l_in) ? l_out : l_in;
@@ -706,7 +1283,7 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
             for (int t = ord; t >= 0; --t) {
                 for (int u = ord - t; u >= 0; --u) {
                     const int v = ord - t - u;
-                    const int h = H12.index[t][u][v];
+                    const int h = gpu_hermite_index(t, u, v);
                     s_tuv[h][0] = static_cast<std::uint8_t>(t);
                     s_tuv[h][1] = static_cast<std::uint8_t>(u);
                     s_tuv[h][2] = static_cast<std::uint8_t>(v);
@@ -722,13 +1299,16 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
     const int dim_in = gpu_axis_output_dim(li1, mi1) * dim_i2;
     const int e_out_sz = nherm_out * dim_out;
     const int e_in_sz = nherm_in * dim_in;
+    if (e_in_sz > 2048 && r_cap > 2) {
+        r_cap = 2;  // leave >= 710 doubles in `s_scratch` to tile-cache large `g_e_in` (`> 16 KB`)!
+    }
     const int w_per_q = dim_in * nherm_out;
     const int n_ai_blk = (dim_in + 3) >> 2;
     const int stage1_jobs = n_ai_blk * nherm_out;
     const int p_blk = kMidScratch / dim_out;
 
     const std::int64_t o_e_base = outer_e_offsets[oc.pair_idx];
-    const GpuRysPreparedPair* o_pp = outer_prim_pairs + op_entry.prim_pair_offset;
+    const GpuMdPrimPair* o_pp = outer_prim_pairs + op_entry.prim_pair_offset;
     const int step_y = static_cast<int>(gridDim.y) * tile_in;
 
     for (int in_base = static_cast<int>(blockIdx.y) * tile_in;
@@ -761,71 +1341,127 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
         for (int k = 0; k < kMaxAcc; ++k) acc[k] = 0.0;
 
         for (int io = 0; io < op_entry.nprim_pairs; ++io) {
-            const GpuRysPreparedPair op = o_pp[io];
+            const GpuMdPrimPair op = o_pp[io];
             for (int idx = tid; idx < w_active_total; idx += kEri4cHermiteThreads) {
                 s_W[idx] = 0.0;
             }
             __syncthreads();
 
-            double* s_R_w = s_scratch + warp_id * 165;
-            for (int w = warp_id; w < n_active; w += 4) {
-                const int ic_pair_idx =
-                    inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
-                const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
-                const GpuRysPreparedPair* i_pp =
-                    inner_prim_pairs + ip_entry.prim_pair_offset;
-                const std::int64_t i_e_base = inner_e_offsets[ic_pair_idx];
-                double* w_dst = s_W + w * w_per_q;
+            int cur_w = 0;
+            int cur_ii = 0;
+            while (cur_w < n_active) {
+                if (tid == 0) {
+                    int bc = 0;
+                    int cw = cur_w;
+                    int cii = cur_ii;
+                    while (cw < n_active && bc < r_cap) {
+                        const int ic_pair_idx =
+                            inner_cands[in_base + static_cast<int>(s_active_in[cw])].pair_idx;
+                        const int np_i = inner_pairs[ic_pair_idx].nprim_pairs;
+                        if (cii < np_i) {
+                            s_batch_w[bc] = static_cast<std::uint8_t>(cw);
+                            s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                            ++bc;
+                            ++cii;
+                        }
+                        if (cii >= np_i) {
+                            ++cw;
+                            cii = 0;
+                        }
+                    }
+                    s_batch_cnt = bc;
+                }
+                __syncthreads();
+                const int bc = s_batch_cnt;
+                if (bc <= 0) break;
 
-                for (int ii = 0; ii < ip_entry.nprim_pairs; ++ii) {
-                    const GpuRysPreparedPair ip = i_pp[ii];
-                    const double pq[3] = {
-                        op.center[0] - ip.center[0],
-                        op.center[1] - ip.center[1],
-                        op.center[2] - ip.center[2],
+                // Advance local cursor deterministically on every thread
+                {
+                    const int last_w = static_cast<int>(s_batch_w[bc - 1]);
+                    const int last_ii = static_cast<int>(s_batch_ii[bc - 1]) + 1;
+                    const int last_pidx =
+                        inner_cands[in_base + static_cast<int>(s_active_in[last_w])].pair_idx;
+                    if (last_ii >= inner_pairs[last_pidx].nprim_pairs) {
+                        cur_w = last_w + 1;
+                        cur_ii = 0;
+                    } else {
+                        cur_w = last_w;
+                        cur_ii = last_ii;
+                    }
+                }
+
+                // Parallel 0-barrier static-unrolled `R(Q - P)` across `bc` threads!
+                if (tid < bc) {
+                    const int w = static_cast<int>(s_batch_w[tid]);
+                    const int ii = static_cast<int>(s_batch_ii[tid]);
+                    const int ic_pair_idx =
+                        inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                    const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
+                    const GpuMdPrimPair ip =
+                        inner_prim_pairs[ip_entry.prim_pair_offset + ii];
+                    const double qp[3] = {
+                        ip.center[0] - op.center[0],
+                        ip.center[1] - op.center[1],
+                        ip.center[2] - op.center[2],
                     };
-                    const double ex41 = 1.0 / (op.zeta + ip.zeta);
-                    const double rho = op.zeta * ip.zeta * ex41;
-                    const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+                    const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                    const double inv_s = rsqrt_s * rsqrt_s;
+                    const double rho = (op.zeta * ip.zeta) * inv_s;
+                    const double base_pref = kGpuTwoPi52 * rsqrt_s;
+                    eval_rsh_hermite_r12_fast_strided_device<IsPureUnitCoulomb, 1>(
+                        L_tot, rho, qp, base_pref, rsh, tables,
+                        s_scratch + tid * r_slot_stride);
+                }
+                __syncthreads();
 
-                    eval_rsh_hermite_r12_warp_device(
-                        L_tot, rho, pq, base_pref, rsh, tables, s_R_w);
+                // Parity-free, global-H12-free 128-thread Stage-1 with same-`w` register fusion!
+                for (int job = tid; job < stage1_jobs; job += kEri4cHermiteThreads) {
+                    const int ai_blk = job / nherm_out;
+                    const int p = job % nherm_out;
+                    const int ai0 = ai_blk * 4;
+                    const int tp = static_cast<int>(s_tuv[p][0]);
+                    const int up = static_cast<int>(s_tuv[p][1]);
+                    const int vp = static_cast<int>(s_tuv[p][2]);
+                    const bool v1 = (ai0 + 1 < dim_in);
+                    const bool v2 = (ai0 + 2 < dim_in);
+                    const bool v3 = (ai0 + 3 < dim_in);
 
-                    const double* g_e_in =
-                        inner_e_tilde + i_e_base + static_cast<std::int64_t>(ii) * e_in_sz;
-                    for (int job = lane; job < stage1_jobs; job += 32) {
-                        const int ai_blk = job / nherm_out;
-                        const int p = job % nherm_out;
-                        const int ai0 = ai_blk * 4;
-                        const int tp = static_cast<int>(s_tuv[p][0]);
-                        const int up = static_cast<int>(s_tuv[p][1]);
-                        const int vp = static_cast<int>(s_tuv[p][2]);
-                        const bool v1 = (ai0 + 1 < dim_in);
-                        const bool v2 = (ai0 + 2 < dim_in);
-                        const bool v3 = (ai0 + 3 < dim_in);
-                        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                    for (int b = 0; b < bc; ++b) {
+                        const int w = static_cast<int>(s_batch_w[b]);
+                        const int ii = static_cast<int>(s_batch_ii[b]);
+                        const int ic_pair_idx =
+                            inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                        const double* g_e_in =
+                            inner_e_tilde + inner_e_offsets[ic_pair_idx] +
+                            static_cast<std::int64_t>(ii) * e_in_sz;
+                        const double* s_R_b = s_scratch + b * r_slot_stride;
+
                         for (int q = 0; q < nherm_in; ++q) {
-                            const int tq = static_cast<int>(s_tuv[q][0]);
-                            const int uq = static_cast<int>(s_tuv[q][1]);
-                            const int vq = static_cast<int>(s_tuv[q][2]);
-                            const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
-                            const double r_val =
-                                (((tq + uq + vq) & 1) != 0) ? -s_R_w[h_pq] : s_R_w[h_pq];
+                            const int h_pq = gpu_hermite_index(
+                                tp + static_cast<int>(s_tuv[q][0]),
+                                up + static_cast<int>(s_tuv[q][1]),
+                                vp + static_cast<int>(s_tuv[q][2]));
+                            const double r_val = s_R_b[h_pq];
                             const double* ge = g_e_in + q * dim_in + ai0;
                             s0 = std::fma(gpu_ldg(ge), r_val, s0);
                             if (v1) s1 = std::fma(gpu_ldg(ge + 1), r_val, s1);
                             if (v2) s2 = std::fma(gpu_ldg(ge + 2), r_val, s2);
                             if (v3) s3 = std::fma(gpu_ldg(ge + 3), r_val, s3);
                         }
-                        w_dst[(ai0 + 0) * nherm_out + p] += s0;
-                        if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
-                        if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
-                        if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
+
+                        if (b + 1 == bc || static_cast<int>(s_batch_w[b + 1]) != w) {
+                            double* w_dst = s_W + w * w_per_q;
+                            w_dst[(ai0 + 0) * nherm_out + p] += s0;
+                            if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
+                            if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
+                            if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
+                            s0 = 0.0; s1 = 0.0; s2 = 0.0; s3 = 0.0;
+                        }
                     }
-                    __syncwarp(0xffffffffu);
                 }
+                __syncthreads();
             }
-            __syncthreads();
 
             const double* g_e_out =
                 outer_e_tilde + o_e_base + static_cast<std::int64_t>(io) * e_out_sz;
@@ -834,7 +1470,13 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
                 const int load_cnt = p_cnt * dim_out;
                 const double* src = g_e_out + p0 * dim_out;
                 for (int idx = tid; idx < load_cnt; idx += kEri4cHermiteThreads) {
-                    s_scratch[idx] = prescale * gpu_ldg(src + idx);
+                    const int p = p0 + (idx / dim_out);
+                    const int ord_p =
+                        static_cast<int>(s_tuv[p][0]) +
+                        static_cast<int>(s_tuv[p][1]) +
+                        static_cast<int>(s_tuv[p][2]);
+                    const double sc = ((ord_p & 1) != 0) ? -prescale : prescale;
+                    s_scratch[idx] = sc * gpu_ldg(src + idx);
                 }
                 __syncthreads();
 
@@ -935,7 +1577,7 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     std::size_t n4,
     double* __restrict__ d_out)
 {
-    constexpr int kLargeScratch = 1624;  // >= 4*286=1144 and >= 455+576+588=1619
+    constexpr int kLargeScratch = 1620;  // >= 455+576+588=1619; keeps static shmem <= 48,795 B!
     constexpr int kMaxAcc = MaxR * MaxC;
 
     __shared__ double s_W[kEri4cMaxEPairDoubles];
@@ -947,7 +1589,10 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     __shared__ GpuSmallAxisCsr s_csr_i2;
     __shared__ std::uint8_t s_tuv[165][3];
     __shared__ std::uint8_t s_active_in[32];
+    __shared__ std::uint8_t s_batch_w[12];
+    __shared__ std::uint8_t s_batch_ii[12];
     __shared__ int s_n_active;
+    __shared__ int s_batch_cnt;
 
     const int outer_idx = static_cast<int>(blockIdx.x);
     if (outer_idx >= num_outer) return;
@@ -965,8 +1610,6 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     const int tid = static_cast<int>(threadIdx.x);
     const int tx = tid & (Ntx - 1);
     const int ty = tid / Ntx;
-    const int warp_id = tid >> 5;
-    const int lane = tid & 31;
     const auto& H12 = *tables.hermite12;
 
     const int l_out = lo1 + lo2;
@@ -974,6 +1617,11 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     const int L_tot = l_out + l_in;
     const int nherm_out = gpu_num_hermite(l_out);
     const int nherm_in = gpu_num_hermite(l_in);
+    const int nherm_L = gpu_num_hermite(L_tot);
+    const int r_slot_stride = nherm_L | 1;  // odd -> 0 FP64 bank conflicts!
+    int r_cap = kLargeScratch / r_slot_stride;
+    if (r_cap > 12) r_cap = 12;
+    if (r_cap < 1) r_cap = 1;
 
     if (tid == 0) {
         if (!have_o_cache || !have_i_cache) {
@@ -1008,6 +1656,9 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     const int dim_in = gpu_axis_output_dim(li1, mi1) * dim_i2;
     const int e_out_sz = nherm_out * dim_out;
     const int e_in_sz = nherm_in * dim_in;
+    if (e_in_sz > 2048 && r_cap > 2) {
+        r_cap = 2;  // leave >= 710 doubles in `s_scratch` to tile-cache large `g_e_in` (`> 16 KB`)!
+    }
     const int w_per_q = dim_in * nherm_out;
     const int n_ai_blk = (dim_in + 3) >> 2;
     const int stage1_jobs = n_ai_blk * nherm_out;
@@ -1058,35 +1709,157 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
             }
             __syncthreads();
 
-            if (have_i_cache && L_tot <= 10 && n_active >= 4) {
-                // Fast 4-warp parallel Stage-1 (e.g. `(dd|dd)` tile_in=4): 0 `__syncthreads()`!
-                double* s_R_w = s_scratch + warp_id * 286;
-                for (int w = warp_id; w < n_active; w += 4) {
-                    const int ic_pair_idx =
-                        inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
-                    const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
-                    const GpuRysPreparedPair* i_pp =
-                        inner_prim_pairs + ip_entry.prim_pair_offset;
-                    const std::int64_t i_e_base = inner_e_offsets[ic_pair_idx];
-                    double* w_dst = s_W + w * w_per_q;
+            if (have_i_cache) {
+                // Parallel 0-barrier strided `R(Q - P)` waves + 128-thread parity-free Stage-1
+                // (`9` parallel R slots for `(dd|dd)`, `5` for `(fd|fd)`, `3` for `(ff|ff)`!).
+                int cur_w = 0;
+                int cur_ii = 0;
+                while (cur_w < n_active) {
+                    if (tid == 0) {
+                        int bc = 0;
+                        int cw = cur_w;
+                        int cii = cur_ii;
+                        while (cw < n_active && bc < r_cap) {
+                            const int ic_pair_idx =
+                                inner_cands[in_base + static_cast<int>(s_active_in[cw])].pair_idx;
+                            const int np_i = inner_pairs[ic_pair_idx].nprim_pairs;
+                            if (cii < np_i) {
+                                s_batch_w[bc] = static_cast<std::uint8_t>(cw);
+                                s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                                ++bc;
+                                ++cii;
+                            }
+                            if (cii >= np_i) {
+                                ++cw;
+                                cii = 0;
+                            }
+                        }
+                        s_batch_cnt = bc;
+                    }
+                    __syncthreads();
+                    const int bc = s_batch_cnt;
+                    if (bc <= 0) break;
 
-                    for (int ii = 0; ii < ip_entry.nprim_pairs; ++ii) {
-                        const GpuRysPreparedPair ip = i_pp[ii];
-                        const double pq[3] = {
-                            op.center[0] - ip.center[0],
-                            op.center[1] - ip.center[1],
-                            op.center[2] - ip.center[2],
+                    {
+                        const int last_w = static_cast<int>(s_batch_w[bc - 1]);
+                        const int last_ii = static_cast<int>(s_batch_ii[bc - 1]) + 1;
+                        const int last_pidx =
+                            inner_cands[in_base + static_cast<int>(s_active_in[last_w])].pair_idx;
+                        if (last_ii >= inner_pairs[last_pidx].nprim_pairs) {
+                            cur_w = last_w + 1;
+                            cur_ii = 0;
+                        } else {
+                            cur_w = last_w;
+                            cur_ii = last_ii;
+                        }
+                    }
+
+                    if (L_tot > 8 && bc <= 4) {
+                        const int warp_id = tid >> 5;
+                        if (warp_id < bc) {
+                            const int w = static_cast<int>(s_batch_w[warp_id]);
+                            const int ii = static_cast<int>(s_batch_ii[warp_id]);
+                            const int ic_pair_idx =
+                                inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                            const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
+                            const GpuRysPreparedPair ip =
+                                inner_prim_pairs[ip_entry.prim_pair_offset + ii];
+                            const double qp[3] = {
+                                ip.center[0] - op.center[0],
+                                ip.center[1] - op.center[1],
+                                ip.center[2] - op.center[2],
+                            };
+                            const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                            const double inv_s = rsqrt_s * rsqrt_s;
+                            const double rho = (op.zeta * ip.zeta) * inv_s;
+                            const double base_pref = kGpuTwoPi52 * rsqrt_s;
+                            eval_rsh_hermite_r12_warp_device(
+                                L_tot, rho, qp, base_pref, rsh, tables,
+                                s_scratch + warp_id * r_slot_stride);
+                        }
+                    } else if (tid < bc) {
+                        const int w = static_cast<int>(s_batch_w[tid]);
+                        const int ii = static_cast<int>(s_batch_ii[tid]);
+                        const int ic_pair_idx =
+                            inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                        const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
+                        const GpuRysPreparedPair ip =
+                            inner_prim_pairs[ip_entry.prim_pair_offset + ii];
+                        const double qp[3] = {
+                            ip.center[0] - op.center[0],
+                            ip.center[1] - op.center[1],
+                            ip.center[2] - op.center[2],
                         };
-                        const double ex41 = 1.0 / (op.zeta + ip.zeta);
-                        const double rho = op.zeta * ip.zeta * ex41;
-                        const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+                        const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                        const double inv_s = rsqrt_s * rsqrt_s;
+                        const double rho = (op.zeta * ip.zeta) * inv_s;
+                        const double base_pref = kGpuTwoPi52 * rsqrt_s;
+                        eval_rsh_hermite_r12_fast_strided_device<false, 1>(
+                            L_tot, rho, qp, base_pref, rsh, tables,
+                            s_scratch + tid * r_slot_stride);
+                    }
+                    __syncthreads();
 
-                        eval_rsh_hermite_r12_warp_device(
-                            L_tot, rho, pq, base_pref, rsh, tables, s_R_w);
+                    if (e_in_sz > 2048) {
+                        // Shared-memory `q`-tiled Stage-1 when `e_in_sz` (`32.9 KB` on `(ff|ff)`)
+                        // exceeds Pascal L1 capacity (`24 KB`): reads `g_e_in` once instead of 9x!
+                        double* s_e_tile = s_scratch + bc * r_slot_stride;
+                        const int q_blk = (kLargeScratch - bc * r_slot_stride) / dim_in;
+                        for (int b = 0; b < bc; ++b) {
+                            const int w = static_cast<int>(s_batch_w[b]);
+                            const int ii = static_cast<int>(s_batch_ii[b]);
+                            const int ic_pair_idx =
+                                inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                            const double* g_e_in =
+                                inner_e_tilde + inner_e_offsets[ic_pair_idx] +
+                                static_cast<std::int64_t>(ii) * e_in_sz;
+                            const double* s_R_b = s_scratch + b * r_slot_stride;
+                            double* w_dst = s_W + w * w_per_q;
 
-                        const double* g_e_in =
-                            inner_e_tilde + i_e_base + static_cast<std::int64_t>(ii) * e_in_sz;
-                        for (int job = lane; job < stage1_jobs; job += 32) {
+                            for (int q0 = 0; q0 < nherm_in; q0 += q_blk) {
+                                const int q_cnt =
+                                    (q0 + q_blk <= nherm_in) ? q_blk : (nherm_in - q0);
+                                const int load_n = q_cnt * dim_in;
+                                const double* src_q = g_e_in + q0 * dim_in;
+                                for (int idx = tid; idx < load_n; idx += kEri4cHermiteThreads) {
+                                    s_e_tile[idx] = gpu_ldg(src_q + idx);
+                                }
+                                __syncthreads();
+
+                                for (int job = tid; job < stage1_jobs; job += kEri4cHermiteThreads) {
+                                    const int ai_blk = job / nherm_out;
+                                    const int p = job % nherm_out;
+                                    const int ai0 = ai_blk * 4;
+                                    const int tp = static_cast<int>(s_tuv[p][0]);
+                                    const int up = static_cast<int>(s_tuv[p][1]);
+                                    const int vp = static_cast<int>(s_tuv[p][2]);
+                                    const bool v1 = (ai0 + 1 < dim_in);
+                                    const bool v2 = (ai0 + 2 < dim_in);
+                                    const bool v3 = (ai0 + 3 < dim_in);
+                                    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                                    for (int dq = 0; dq < q_cnt; ++dq) {
+                                        const int q = q0 + dq;
+                                        const int h_pq = gpu_hermite_index(
+                                            tp + static_cast<int>(s_tuv[q][0]),
+                                            up + static_cast<int>(s_tuv[q][1]),
+                                            vp + static_cast<int>(s_tuv[q][2]));
+                                        const double r_val = s_R_b[h_pq];
+                                        const double* se = s_e_tile + dq * dim_in + ai0;
+                                        s0 = std::fma(se[0], r_val, s0);
+                                        if (v1) s1 = std::fma(se[1], r_val, s1);
+                                        if (v2) s2 = std::fma(se[2], r_val, s2);
+                                        if (v3) s3 = std::fma(se[3], r_val, s3);
+                                    }
+                                    w_dst[(ai0 + 0) * nherm_out + p] += s0;
+                                    if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
+                                    if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
+                                    if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
+                                }
+                                __syncthreads();
+                            }
+                        }
+                    } else {
+                        for (int job = tid; job < stage1_jobs; job += kEri4cHermiteThreads) {
                             const int ai_blk = job / nherm_out;
                             const int p = job % nherm_out;
                             const int ai0 = ai_blk * 4;
@@ -1096,31 +1869,46 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                             const bool v1 = (ai0 + 1 < dim_in);
                             const bool v2 = (ai0 + 2 < dim_in);
                             const bool v3 = (ai0 + 3 < dim_in);
+
                             double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
-                            for (int q = 0; q < nherm_in; ++q) {
-                                const int tq = static_cast<int>(s_tuv[q][0]);
-                                const int uq = static_cast<int>(s_tuv[q][1]);
-                                const int vq = static_cast<int>(s_tuv[q][2]);
-                                const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
-                                const double r_val =
-                                    (((tq + uq + vq) & 1) != 0) ? -s_R_w[h_pq] : s_R_w[h_pq];
-                                const double* ge = g_e_in + q * dim_in + ai0;
-                                s0 = std::fma(gpu_ldg(ge), r_val, s0);
-                                if (v1) s1 = std::fma(gpu_ldg(ge + 1), r_val, s1);
-                                if (v2) s2 = std::fma(gpu_ldg(ge + 2), r_val, s2);
-                                if (v3) s3 = std::fma(gpu_ldg(ge + 3), r_val, s3);
+                            for (int b = 0; b < bc; ++b) {
+                                const int w = static_cast<int>(s_batch_w[b]);
+                                const int ii = static_cast<int>(s_batch_ii[b]);
+                                const int ic_pair_idx =
+                                    inner_cands[in_base + static_cast<int>(s_active_in[w])].pair_idx;
+                                const double* g_e_in =
+                                    inner_e_tilde + inner_e_offsets[ic_pair_idx] +
+                                    static_cast<std::int64_t>(ii) * e_in_sz;
+                                const double* s_R_b = s_scratch + b * r_slot_stride;
+
+                                for (int q = 0; q < nherm_in; ++q) {
+                                    const int h_pq = gpu_hermite_index(
+                                        tp + static_cast<int>(s_tuv[q][0]),
+                                        up + static_cast<int>(s_tuv[q][1]),
+                                        vp + static_cast<int>(s_tuv[q][2]));
+                                    const double r_val = s_R_b[h_pq];
+                                    const double* ge = g_e_in + q * dim_in + ai0;
+                                    s0 = std::fma(gpu_ldg(ge), r_val, s0);
+                                    if (v1) s1 = std::fma(gpu_ldg(ge + 1), r_val, s1);
+                                    if (v2) s2 = std::fma(gpu_ldg(ge + 2), r_val, s2);
+                                    if (v3) s3 = std::fma(gpu_ldg(ge + 3), r_val, s3);
+                                }
+
+                                if (b + 1 == bc || static_cast<int>(s_batch_w[b + 1]) != w) {
+                                    double* w_dst = s_W + w * w_per_q;
+                                    w_dst[(ai0 + 0) * nherm_out + p] += s0;
+                                    if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
+                                    if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
+                                    if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
+                                    s0 = 0.0; s1 = 0.0; s2 = 0.0; s3 = 0.0;
+                                }
                             }
-                            w_dst[(ai0 + 0) * nherm_out + p] += s0;
-                            if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
-                            if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
-                            if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
                         }
-                        __syncwarp(0xffffffffu);
+                        __syncthreads();
                     }
                 }
-                __syncthreads();
             } else {
-                // 128-thread cooperative Stage-1 (for `(fd|fd)`, `(ff|ff)`, or uncached fallback)
+                // Uncached `> 256 MB` VRAM cap fallback Stage-1
                 double* s_R = s_scratch;
                 double* s_e_ax = s_scratch + 455;
                 double* s_strip = s_e_ax + 3 * kSmallHermiteEAxisStride4;
@@ -1131,8 +1919,6 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                     const GpuShellPairEntry ip_entry = inner_pairs[ic_pair_idx];
                     const GpuRysPreparedPair* i_pp =
                         inner_prim_pairs + ip_entry.prim_pair_offset;
-                    const std::int64_t i_e_base =
-                        have_i_cache ? inner_e_offsets[ic_pair_idx] : -1;
                     double* w_dst = s_W + w * w_per_q;
 
                     for (int ii = 0; ii < ip_entry.nprim_pairs; ++ii) {
@@ -1142,7 +1928,7 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                             op.center[1] - ip.center[1],
                             op.center[2] - ip.center[2],
                         };
-                        if (i_e_base < 0 && tid < 3) {
+                        if (tid < 3) {
                             build_gen_hermite_e_axis_device(
                                 li1, li2, ip.half_inv, ip.minus_first[tid], ip.minus_second[tid],
                                 s_e_ax + tid * kSmallHermiteEAxisStride4);
@@ -1160,67 +1946,32 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
 
                         eval_tetrahedral_hermite_r12_inplace_block_device(L_tot, H12, s_G, pq, s_R);
 
-                        if (i_e_base >= 0) {
-                            const double* g_e_in =
-                                inner_e_tilde + i_e_base + static_cast<std::int64_t>(ii) * e_in_sz;
-                            for (int job = tid; job < stage1_jobs; job += kEri4cHermiteThreads) {
-                                const int ai_blk = job / nherm_out;
-                                const int p = job % nherm_out;
-                                const int ai0 = ai_blk * 4;
+                        for (int ai0 = 0; ai0 < dim_in; ai0 += strip_cap_i) {
+                            const int cnt_i =
+                                (ai0 + strip_cap_i <= dim_in) ? strip_cap_i : (dim_in - ai0);
+                            build_pair_ao_hermite_strip7_from_eax_block_device(
+                                s_csr_i1, s_csr_i2, ip.pref, /*ket_sign=*/true,
+                                s_tuv, nherm_in, ai0, cnt_i,
+                                s_e_ax, kSmallHermiteEAxisStride4, s_strip);
+
+                            const int sub_w = cnt_i * nherm_out;
+                            for (int idx = tid; idx < sub_w; idx += kEri4cHermiteThreads) {
+                                const int dai = idx / nherm_out;
+                                const int p = idx % nherm_out;
                                 const int tp = static_cast<int>(s_tuv[p][0]);
                                 const int up = static_cast<int>(s_tuv[p][1]);
                                 const int vp = static_cast<int>(s_tuv[p][2]);
-                                const bool v1 = (ai0 + 1 < dim_in);
-                                const bool v2 = (ai0 + 2 < dim_in);
-                                const bool v3 = (ai0 + 3 < dim_in);
-                                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                                double sum = 0.0;
                                 for (int q = 0; q < nherm_in; ++q) {
-                                    const int tq = static_cast<int>(s_tuv[q][0]);
-                                    const int uq = static_cast<int>(s_tuv[q][1]);
-                                    const int vq = static_cast<int>(s_tuv[q][2]);
-                                    const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
-                                    const double r_val =
-                                        (((tq + uq + vq) & 1) != 0) ? -s_R[h_pq] : s_R[h_pq];
-                                    const double* ge = g_e_in + q * dim_in + ai0;
-                                    s0 = std::fma(gpu_ldg(ge), r_val, s0);
-                                    if (v1) s1 = std::fma(gpu_ldg(ge + 1), r_val, s1);
-                                    if (v2) s2 = std::fma(gpu_ldg(ge + 2), r_val, s2);
-                                    if (v3) s3 = std::fma(gpu_ldg(ge + 3), r_val, s3);
+                                    const int h_pq = gpu_hermite_index(
+                                        tp + static_cast<int>(s_tuv[q][0]),
+                                        up + static_cast<int>(s_tuv[q][1]),
+                                        vp + static_cast<int>(s_tuv[q][2]));
+                                    sum = std::fma(s_strip[q * cnt_i + dai], s_R[h_pq], sum);
                                 }
-                                w_dst[(ai0 + 0) * nherm_out + p] += s0;
-                                if (v1) w_dst[(ai0 + 1) * nherm_out + p] += s1;
-                                if (v2) w_dst[(ai0 + 2) * nherm_out + p] += s2;
-                                if (v3) w_dst[(ai0 + 3) * nherm_out + p] += s3;
+                                w_dst[(ai0 + dai) * nherm_out + p] += sum;
                             }
                             __syncthreads();
-                        } else {
-                            for (int ai0 = 0; ai0 < dim_in; ai0 += strip_cap_i) {
-                                const int cnt_i =
-                                    (ai0 + strip_cap_i <= dim_in) ? strip_cap_i : (dim_in - ai0);
-                                build_pair_ao_hermite_strip7_from_eax_block_device(
-                                    s_csr_i1, s_csr_i2, ip.pref, /*ket_sign=*/true,
-                                    s_tuv, nherm_in, ai0, cnt_i,
-                                    s_e_ax, kSmallHermiteEAxisStride4, s_strip);
-
-                                const int sub_w = cnt_i * nherm_out;
-                                for (int idx = tid; idx < sub_w; idx += kEri4cHermiteThreads) {
-                                    const int dai = idx / nherm_out;
-                                    const int p = idx % nherm_out;
-                                    const int tp = static_cast<int>(s_tuv[p][0]);
-                                    const int up = static_cast<int>(s_tuv[p][1]);
-                                    const int vp = static_cast<int>(s_tuv[p][2]);
-                                    double sum = 0.0;
-                                    for (int q = 0; q < nherm_in; ++q) {
-                                        const int h_pq = H12.index
-                                            [tp + static_cast<int>(s_tuv[q][0])]
-                                            [up + static_cast<int>(s_tuv[q][1])]
-                                            [vp + static_cast<int>(s_tuv[q][2])];
-                                        sum = std::fma(s_strip[q * cnt_i + dai], s_R[h_pq], sum);
-                                    }
-                                    w_dst[(ai0 + dai) * nherm_out + p] += sum;
-                                }
-                                __syncthreads();
-                            }
                         }
                     }
                 }
@@ -1234,7 +1985,14 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                     const int load_cnt = p_cnt * dim_out;
                     const double* src = g_e_out + p0 * dim_out;
                     for (int idx = tid; idx < load_cnt; idx += kEri4cHermiteThreads) {
-                        s_scratch[idx] = prescale * gpu_ldg(src + idx);
+                        const int p = p0 + (idx / dim_out);
+                        const int ord_p =
+                            static_cast<int>(s_tuv[p][0]) +
+                            static_cast<int>(s_tuv[p][1]) +
+                            static_cast<int>(s_tuv[p][2]);
+                        const double sc =
+                            (have_i_cache && ((ord_p & 1) != 0)) ? -prescale : prescale;
+                        s_scratch[idx] = sc * gpu_ldg(src + idx);
                     }
                     __syncthreads();
 
@@ -1275,7 +2033,7 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                     const int cnt_o =
                         (ao0 + strip_cap_o <= dim_out) ? strip_cap_o : (dim_out - ao0);
                     build_pair_ao_hermite_strip7_from_eax_block_device(
-                        s_csr_o1, s_csr_o2, prescale * op.pref, /*ket_sign=*/false,
+                        s_csr_o1, s_csr_o2, prescale * op.pref, /*ket_sign=*/have_i_cache,
                         s_tuv, nherm_out, ao0, cnt_o,
                         s_e_ax, kSmallHermiteEAxisStride4, s_strip);
 
@@ -1343,8 +2101,12 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     }
 }
 
-// Regime 4C-3: Device-screened 2D high-L Rys fallback (`l > 4` or `L > 12` or Cart `(ff|ff)`)
-// Static shared memory: `41.59 KB < 48 KB`.
+// Regime 4C-3: GPU PH-CYL Direct Rys 2D high-L kernel (`l > 4` or `L > 12` or Cart `(ff|ff)`):
+//   - Pople-Hehre rotated frame (`PA_x,y = PB_x,y = QC_y = QD_y = 0`) shrinks 1D VRR `Ix` by ~4x
+//     and `Iy` by ~14x so even `(ii|ii)` (`3,207 <= 4,095` doubles) fits 100% in shared `s_vrr`!
+//   - Bra cylindrical representatives (`784 -> 343` on `(i,i)`) + coplanar `y`-parity halving
+//     (`614,656 -> 134,456` on coplanar `(ii|ii)`) + fused 4-axis PH back-rotation!
+// Static shared memory: `~45.1 KB < 48 KB`.
 __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_kernel(
     const Eri4cPairCandD0* __restrict__ bra_cands,
     int num_bra,
@@ -1372,15 +2134,24 @@ __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_k
     double* __restrict__ d_out)
 {
     __shared__ double s_vrr[3 * kEri4cD0SharedVrrMaxAxis];
+    __shared__ double s_rot[3][3];
     __shared__ std::uint16_t s_bra_x[784];
     __shared__ std::uint16_t s_bra_y[784];
     __shared__ std::uint16_t s_bra_z[784];
     __shared__ std::uint16_t s_ket_x[784];
     __shared__ std::uint16_t s_ket_y[784];
     __shared__ std::uint16_t s_ket_z[784];
+    __shared__ std::uint16_t s_rep_of_ab[784];
+    __shared__ std::uint16_t s_ket_perm[784];
+    __shared__ std::uint16_t s_rab_even_off[50];
+    __shared__ std::uint16_t s_rab_odd_off[50];
     __shared__ double s_t2[2 * kGpuRysNMax];
     __shared__ double s_prefW[2 * kGpuRysNMax];
     __shared__ int s_total_roots;
+    __shared__ int s_nRepAB;
+    __shared__ int s_nRepAB_even;
+    __shared__ int s_nCD_even;
+    __shared__ bool s_is_coplanar;
 
     double* cart_buf =
         global_cart_scratch + static_cast<std::size_t>(blockIdx.x) * block_cart_stride;
@@ -1388,6 +2159,7 @@ __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_k
         global_xform_scratch + static_cast<std::size_t>(blockIdx.x) * block_cart_stride;
     const std::size_t total_pairs =
         static_cast<std::size_t>(num_bra) * static_cast<std::size_t>(num_ket);
+    const int tid = static_cast<int>(threadIdx.x);
 
     for (std::size_t flat_idx = static_cast<std::size_t>(blockIdx.x);
          flat_idx < total_pairs;
@@ -1413,6 +2185,8 @@ __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_k
         const int lb = sj.l;
         const int lc = sk.l;
         const int ld = sl.l;
+        const int mmax = la + lb;
+        const int nmax = lc + ld;
         const int na = gpu_ncart(la);
         const int nb = gpu_ncart(lb);
         const int nc = gpu_ncart(lc);
@@ -1420,55 +2194,128 @@ __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_k
         const int nAB = na * nb;
         const int nCD = nc * nd;
         const int ncart4 = nAB * nCD;
-        const int nroots = (la + lb + lc + ld) / 2 + 1;
+        const int nroots = (mmax + nmax) / 2 + 1;
 
         const int s_b = la + 1;
         const int s_c = (lb + 1) * s_b;
         const int s_d = (lc + 1) * s_c;
         const int prod_l1 = (ld + 1) * s_d;
 
-        double* vrr_base = (prod_l1 <= kEri4cD0SharedVrrMaxAxis)
+        const int s_k_x = mmax + 1;
+        const int s_l_x = (lc + 1) * s_k_x;
+        const int len_x = (ld + 1) * s_l_x;
+        const int len_y = (nmax + 1) * (mmax + 1);
+        const int total_vrr = len_x + len_y + prod_l1;
+
+        double* vrr_base = (total_vrr <= 3 * kEri4cD0SharedVrrMaxAxis)
             ? s_vrr
             : (global_vrr_scratch + static_cast<std::size_t>(blockIdx.x) * 3u * 2401u);
         double* Ix = vrr_base;
-        double* Iy = vrr_base + prod_l1;
-        double* Iz = vrr_base + 2 * prod_l1;
+        double* Iy = vrr_base + len_x;
+        double* Iz = vrr_base + len_x + len_y;
 
-        for (int ab = static_cast<int>(threadIdx.x); ab < nAB; ab += kEri4cTier2Threads) {
+        if (tid == 0) {
+            bool cop = false;
+            compute_ph_rotation_device(
+                si.center, sj.center, sk.center, sl.center, s_rot, cop);
+            s_is_coplanar = cop;
+
+            int epos = 0;
+            for (int za = 0; za <= la; ++za) {
+                for (int zb = 0; zb <= lb; ++zb) {
+                    const int rem = mmax - za - zb;
+                    s_rab_even_off[za * (lb + 1) + zb] = static_cast<std::uint16_t>(epos);
+                    epos += (rem >> 1) + 1;
+                }
+            }
+            s_nRepAB_even = epos;
+            int opos = epos;
+            for (int za = 0; za <= la; ++za) {
+                for (int zb = 0; zb <= lb; ++zb) {
+                    const int rem = mmax - za - zb;
+                    s_rab_odd_off[za * (lb + 1) + zb] = static_cast<std::uint16_t>(opos);
+                    opos += (rem + 1) >> 1;
+                }
+            }
+            s_nRepAB = opos;
+
+            int ke = 0;
+            int ko = nCD;
+            for (int cd = 0; cd < nCD; ++cd) {
+                const GpuCcaComp cc = gpu_cca_component(lc, cd / nd);
+                const GpuCcaComp cdv = gpu_cca_component(ld, cd % nd);
+                const int ny = static_cast<int>(cc.ly) + static_cast<int>(cdv.ly);
+                const int rcd = ((ny & 1) == 0) ? (ke++) : (--ko);
+                s_ket_perm[cd] = static_cast<std::uint16_t>(rcd);
+                s_ket_x[rcd] = static_cast<std::uint16_t>(cdv.lx * s_l_x + cc.lx * s_k_x);
+                s_ket_y[rcd] = static_cast<std::uint16_t>(ny * (mmax + 1));
+                s_ket_z[rcd] = static_cast<std::uint16_t>(cdv.lz * s_d + cc.lz * s_c);
+            }
+            s_nCD_even = ke;
+        }
+        __syncthreads();
+
+        const int nRepAB = s_nRepAB;
+        const int nRepAB_even = s_nRepAB_even;
+        const int nCD_even = s_nCD_even;
+        const bool is_coplanar = s_is_coplanar;
+        const int nRep4 = nRepAB * nCD;
+
+        for (int ab = tid; ab < nAB; ab += kEri4cTier2Threads) {
             const GpuCcaComp ca = gpu_cca_component(la, ab / nb);
             const GpuCcaComp cb = gpu_cca_component(lb, ab % nb);
-            s_bra_x[ab] = static_cast<std::uint16_t>(cb.lx * s_b + ca.lx);
-            s_bra_y[ab] = static_cast<std::uint16_t>(cb.ly * s_b + ca.ly);
-            s_bra_z[ab] = static_cast<std::uint16_t>(cb.lz * s_b + ca.lz);
+            const int mx = static_cast<int>(ca.lx) + static_cast<int>(cb.lx);
+            const int my = static_cast<int>(ca.ly) + static_cast<int>(cb.ly);
+            const int zab = static_cast<int>(ca.lz) * (lb + 1) + static_cast<int>(cb.lz);
+            const int rab =
+                static_cast<int>(((my & 1) == 0) ? s_rab_even_off[zab] : s_rab_odd_off[zab]) +
+                (mx >> 1);
+            s_rep_of_ab[ab] = static_cast<std::uint16_t>(rab);
+            s_bra_x[rab] = static_cast<std::uint16_t>(mx);
+            s_bra_y[rab] = static_cast<std::uint16_t>(my);
+            s_bra_z[rab] = static_cast<std::uint16_t>(cb.lz * s_b + ca.lz);
         }
-        for (int cd = static_cast<int>(threadIdx.x); cd < nCD; cd += kEri4cTier2Threads) {
-            const GpuCcaComp cc = gpu_cca_component(lc, cd / nd);
-            const GpuCcaComp cdv = gpu_cca_component(ld, cd % nd);
-            s_ket_x[cd] = static_cast<std::uint16_t>(cdv.lx * s_d + cc.lx * s_c);
-            s_ket_y[cd] = static_cast<std::uint16_t>(cdv.ly * s_d + cc.ly * s_c);
-            s_ket_z[cd] = static_cast<std::uint16_t>(cdv.lz * s_d + cc.lz * s_c);
-        }
-        for (int idx = static_cast<int>(threadIdx.x); idx < ncart4; idx += kEri4cTier2Threads) {
+        for (int idx = tid; idx < nRep4; idx += kEri4cTier2Threads) {
             cart_buf[idx] = 0.0;
         }
         __syncthreads();
 
         const GpuRysPreparedPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
         const GpuRysPreparedPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
+        const int n_ee = nRepAB_even * nCD_even;
+        const int nCD_odd = nCD - nCD_even;
+        const int n_oo = (nRepAB - nRepAB_even) * nCD_odd;
+        const int n_cop_tot = n_ee + n_oo;
 
         for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
             const GpuRysPreparedPair bp = bra_pp[ib];
+            const double bp_m1_z =
+                s_rot[2][0] * bp.minus_first[0] +
+                s_rot[2][1] * bp.minus_first[1] +
+                s_rot[2][2] * bp.minus_first[2];
+            const double bp_m2_z =
+                s_rot[2][0] * bp.minus_second[0] +
+                s_rot[2][1] * bp.minus_second[1] +
+                s_rot[2][2] * bp.minus_second[2];
+
             for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
                 const GpuRysPreparedPair kp = ket_pp[ik];
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                const double rho = bp.zeta * kp.zeta * ex41;
-                const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+                const double dg0 = bp.center[0] - kp.center[0];
+                const double dg1 = bp.center[1] - kp.center[1];
+                const double dg2 = bp.center[2] - kp.center[2];
+                const double pqx = s_rot[0][0] * dg0 + s_rot[0][1] * dg1 + s_rot[0][2] * dg2;
+                const double pqy = is_coplanar
+                    ? 0.0
+                    : (s_rot[1][0] * dg0 + s_rot[1][1] * dg1 + s_rot[1][2] * dg2);
+                const double pqz = s_rot[2][0] * dg0 + s_rot[2][1] * dg1 + s_rot[2][2] * dg2;
 
-                if (threadIdx.x == 0u) {
+                const double rsqrt_s = gpu_rsqrt(bp.zeta + kp.zeta);
+                const double ex41 = rsqrt_s * rsqrt_s;
+                const double rho = (bp.zeta * kp.zeta) * ex41;
+                const double base_pref = (kGpuTwoPi52 * bp.pref * kp.pref) * rsqrt_s;
+                const double T = rho * (dg0 * dg0 + dg1 * dg1 + dg2 * dg2);
+
+                if (tid == 0) {
                     s_total_roots = fill_rys_rsh_roots_device(
                         nroots, T, rho, base_pref, rsh, tables, s_t2, s_prefW);
                 }
@@ -1488,51 +2335,111 @@ __global__ __launch_bounds__(kEri4cTier2Threads) void eri4c_block_d0_high_l_2d_k
                     kp.zeta * pqy * ex41,
                     kp.zeta * pqz * ex41,
                 };
+                const double kp_m1_x =
+                    s_rot[0][0] * kp.minus_first[0] +
+                    s_rot[0][1] * kp.minus_first[1] +
+                    s_rot[0][2] * kp.minus_first[2];
+                const double kp_m2_x =
+                    s_rot[0][0] * kp.minus_second[0] +
+                    s_rot[0][1] * kp.minus_second[1] +
+                    s_rot[0][2] * kp.minus_second[2];
+                const double kp_m1_z =
+                    s_rot[2][0] * kp.minus_first[0] +
+                    s_rot[2][1] * kp.minus_first[1] +
+                    s_rot[2][2] * kp.minus_first[2];
+                const double kp_m2_z =
+                    s_rot[2][0] * kp.minus_second[0] +
+                    s_rot[2][1] * kp.minus_second[1] +
+                    s_rot[2][2] * kp.minus_second[2];
 
                 for (int r = 0; r < total_roots; ++r) {
-                    if (threadIdx.x < 3u) {
-                        const int ax = static_cast<int>(threadIdx.x);
+                    if (tid < 3) {
                         const double tr = s_t2[r];
                         const double b00 = ex41h * tr;
                         const double b10 = std::fma(-b10t, tr, kp.half_inv);
                         const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-                        const double seed = (ax == 1) ? s_prefW[r] : 1.0;
-                        double* axis_dst = (ax == 0) ? Ix : ((ax == 1) ? Iy : Iz);
-                        build_rys_vrr_1d_device(
-                            la, lb, lc, ld, seed,
-                            std::fma(cx[ax], tr, kp.minus_first[ax]),
-                            std::fma(cx[ax], tr, kp.minus_second[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_first[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_second[ax]),
-                            b10, b00, bp01, axis_dst);
+                        if (tid == 0) {
+                            build_rys_vrr_1d_ph_device(
+                                mmax, 0, lc, ld, 1.0,
+                                std::fma(cx[0], tr, kp_m1_x),
+                                std::fma(cx[0], tr, kp_m2_x),
+                                -cpx[0] * tr, 0.0,
+                                b10, b00, bp01, Ix);
+                        } else if (tid == 1) {
+                            build_rys_vrr_1d_ph_device(
+                                mmax, 0, nmax, 0, s_prefW[r],
+                                cx[1] * tr, 0.0,
+                                -cpx[1] * tr, 0.0,
+                                b10, b00, bp01, Iy);
+                        } else {
+                            build_rys_vrr_1d_ph_device(
+                                la, lb, lc, ld, 1.0,
+                                std::fma(cx[2], tr, kp_m1_z),
+                                std::fma(cx[2], tr, kp_m2_z),
+                                std::fma(-cpx[2], tr, bp_m1_z),
+                                std::fma(-cpx[2], tr, bp_m2_z),
+                                b10, b00, bp01, Iz);
+                        }
                     }
                     __syncthreads();
 
-                    for (int idx = static_cast<int>(threadIdx.x);
-                         idx < ncart4;
-                         idx += kEri4cTier2Threads) {
-                        const int ab = idx / nCD;
-                        const int cd = idx % nCD;
-                        const double vx =
-                            Ix[static_cast<int>(s_ket_x[cd]) + static_cast<int>(s_bra_x[ab])];
-                        const double vy =
-                            Iy[static_cast<int>(s_ket_y[cd]) + static_cast<int>(s_bra_y[ab])];
-                        const double vz =
-                            Iz[static_cast<int>(s_ket_z[cd]) + static_cast<int>(s_bra_z[ab])];
-                        cart_buf[idx] = std::fma(vx * vy, vz, cart_buf[idx]);
+                    if (is_coplanar) {
+                        for (int idx = tid; idx < n_cop_tot; idx += kEri4cTier2Threads) {
+                            int rab = 0;
+                            int rcd = 0;
+                            if (idx < n_ee) {
+                                rab = idx / nCD_even;
+                                rcd = idx % nCD_even;
+                            } else {
+                                const int rem_idx = idx - n_ee;
+                                rab = nRepAB_even + (rem_idx / nCD_odd);
+                                rcd = nCD_even + (rem_idx % nCD_odd);
+                            }
+                            const double vx =
+                                Ix[static_cast<int>(s_ket_x[rcd]) + static_cast<int>(s_bra_x[rab])];
+                            const double vy =
+                                Iy[static_cast<int>(s_ket_y[rcd]) + static_cast<int>(s_bra_y[rab])];
+                            const double vz =
+                                Iz[static_cast<int>(s_ket_z[rcd]) + static_cast<int>(s_bra_z[rab])];
+                            const int dst_i = rab * nCD + rcd;
+                            cart_buf[dst_i] = std::fma(vx * vy, vz, cart_buf[dst_i]);
+                        }
+                    } else {
+                        for (int idx = tid; idx < nRep4; idx += kEri4cTier2Threads) {
+                            const int rab = idx / nCD;
+                            const int rcd = idx % nCD;
+                            const double vx =
+                                Ix[static_cast<int>(s_ket_x[rcd]) + static_cast<int>(s_bra_x[rab])];
+                            const double vy =
+                                Iy[static_cast<int>(s_ket_y[rcd]) + static_cast<int>(s_bra_y[rab])];
+                            const double vz =
+                                Iz[static_cast<int>(s_ket_z[rcd]) + static_cast<int>(s_bra_z[rab])];
+                            cart_buf[idx] = std::fma(vx * vy, vz, cart_buf[idx]);
+                        }
                     }
                     __syncthreads();
                 }
             }
         }
 
-        const double* eri_out = block_transform_4axis_scaled_device(
-            la, lb, lc, ld,
+        // Expand cylindrical representatives `cart_buf[nRepAB x nCD]` -> `xform_buf[nAB x nCD]`
+        for (int idx = tid; idx < ncart4; idx += kEri4cTier2Threads) {
+            const int ab = idx / nCD;
+            const int cd = idx % nCD;
+            xform_buf[idx] = cart_buf[
+                static_cast<int>(s_rep_of_ab[ab]) * nCD +
+                static_cast<int>(s_ket_perm[cd])];
+        }
+        __syncthreads();
+
+        // Fused 4-axis PH back-rotation + normalization + Cart->Pure projection
+        const double* eri_out = block_ph_transform_4axis_scaled_device(
+            s_rot, la, lb, lc, ld,
             static_cast<GpuAxisMode>(si.axis_mode),
             static_cast<GpuAxisMode>(sj.axis_mode),
             static_cast<GpuAxisMode>(sk.axis_mode),
             static_cast<GpuAxisMode>(sl.axis_mode),
-            prescale, *tables.fused_xform, cart_buf, xform_buf);
+            prescale, *tables.fused_xform, s_vrr, xform_buf, cart_buf);
 
         const int d0 = si.dim_out;
         const int d1 = sj.dim_out;
@@ -3052,7 +3959,7 @@ void rys_or_general_compute4c_block_gpu(
                             continue;
                         }
                         const int L_tot = bb.l_sum + kb.l_sum;
-                        if (L_tot >= 5 && L_tot <= 12 &&
+                        if (L_tot >= 1 && L_tot <= 12 &&
                             bb.l1 <= 4 && bb.l2 <= 4 && kb.l1 <= 4 && kb.l2 <= 4) {
                             if (bb.l_sum > 0) need_bra_e_cache = true;
                             if (kb.l_sum > 0) need_ket_e_cache = true;
@@ -3105,14 +4012,130 @@ void rys_or_general_compute4c_block_gpu(
                                 static_cast<unsigned int>((kb.count + 15) / 16);
                             const unsigned int gy = std::min<unsigned int>(
                                 65535u, static_cast<unsigned int>((bb.count + 7) / 8));
-                            eri4c_block_d0_ssss_2d_kernel<<<dim3(gx, gy), block, 0, stream>>>(
-                                d_bb, bb.count, d_kb, kb.count,
-                                scr_mode, abs_ps, scr_thresh,
-                                bra_cache.d_shell_pairs.data(),
-                                bra_cache.d_prim_pairs.data(),
-                                ket_cache.d_shell_pairs.data(),
-                                ket_cache.d_prim_pairs.data(),
-                                rsh, prescale, n2, n3, n4, d_chunk_dst);
+                            const bool pure_unit_coul =
+                                (rsh.has_full && !rsh.has_lr && rsh.full_scale == 1.0);
+                            if (pure_unit_coul) {
+                                eri4c_block_d0_ssss_2d_kernel<true><<<dim3(gx, gy), block, 0, stream>>>(
+                                    d_bb, bb.count, d_kb, kb.count,
+                                    scr_mode, abs_ps, scr_thresh,
+                                    bra_cache.d_shell_pairs.data(),
+                                    bra_cache.d_md_prim_pairs.data(),
+                                    ket_cache.d_shell_pairs.data(),
+                                    ket_cache.d_md_prim_pairs.data(),
+                                    rsh, prescale, tables_view.boys_grid_cheb, n2, n3, n4, d_chunk_dst);
+                            } else {
+                                eri4c_block_d0_ssss_2d_kernel<false><<<dim3(gx, gy), block, 0, stream>>>(
+                                    d_bb, bb.count, d_kb, kb.count,
+                                    scr_mode, abs_ps, scr_thresh,
+                                    bra_cache.d_shell_pairs.data(),
+                                    bra_cache.d_md_prim_pairs.data(),
+                                    ket_cache.d_shell_pairs.data(),
+                                    ket_cache.d_md_prim_pairs.data(),
+                                    rsh, prescale, tables_view.boys_grid_cheb, n2, n3, n4, d_chunk_dst);
+                            }
+                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                        } else if (all_l_le_4 && has_ss_side && L_tot >= 1 && L_tot <= 8 &&
+                                   dim_H <= 64 && (heavy_is_bra ? have_bra_e : have_ket_e)) {
+                            const auto& hb = heavy_is_bra ? bb : kb;
+                            const auto& lb_info = heavy_is_bra ? kb : bb;
+                            const Eri4cPairCandD0* d_hc = heavy_is_bra ? d_bb : d_kb;
+                            const Eri4cPairCandD0* d_lc = heavy_is_bra ? d_kb : d_bb;
+                            const auto& h_cache = heavy_is_bra ? bra_cache : ket_cache;
+                            const auto& l_cache = heavy_is_bra ? ket_cache : bra_cache;
+                            const unsigned int gx = static_cast<unsigned int>(hb.count);
+                            const unsigned int gy = std::min<unsigned int>(
+                                65535u, static_cast<unsigned int>((lb_info.count + 31) / 32));
+                            const int dim_h1 = gpu_axis_output_dim(hb.l1, hb.m1);
+                            const int dim_h2 = gpu_axis_output_dim(hb.l2, hb.m2);
+                            const bool pure_unit_coul =
+                                (rsh.has_full && !rsh.has_lr && rsh.full_scale == 1.0);
+                            auto launch_ss_stream = [&](auto ctag) {
+                                constexpr bool kPure = decltype(ctag)::value;
+                                auto launch_lh = [&](auto lh_tag) {
+                                    constexpr int kLH = decltype(lh_tag)::value;
+                                    eri4c_block_d0_hermite_ss_stream_kernel<kLH, kPure><<<
+                                        dim3(gx, gy), 128u, 0, stream>>>(
+                                        d_hc, hb.count, d_lc, lb_info.count, heavy_is_bra,
+                                        dim_h1, dim_h2,
+                                        scr_mode, abs_ps, scr_thresh,
+                                        h_cache.d_shell_pairs.data(),
+                                        h_cache.d_md_prim_pairs.data(),
+                                        h_cache.d_pair_e_offsets.data(),
+                                        h_cache.d_e_tilde.data(),
+                                        l_cache.d_shell_pairs.data(),
+                                        l_cache.d_md_prim_pairs.data(),
+                                        rsh, prescale, tables_view, n2, n3, n4, d_chunk_dst);
+                                };
+                                switch (L_tot) {
+                                case 1: launch_lh(std::integral_constant<int, 1>{}); break;
+                                case 2: launch_lh(std::integral_constant<int, 2>{}); break;
+                                case 3: launch_lh(std::integral_constant<int, 3>{}); break;
+                                case 4: launch_lh(std::integral_constant<int, 4>{}); break;
+                                case 5: launch_lh(std::integral_constant<int, 5>{}); break;
+                                case 6: launch_lh(std::integral_constant<int, 6>{}); break;
+                                case 7: launch_lh(std::integral_constant<int, 7>{}); break;
+                                default: launch_lh(std::integral_constant<int, 8>{}); break;
+                                }
+                            };
+                            if (pure_unit_coul) {
+                                launch_ss_stream(std::true_type{});
+                            } else {
+                                launch_ss_stream(std::false_type{});
+                            }
+                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                        } else if (all_l_le_4 && !has_ss_side && L_tot >= 2 && L_tot <= 4 &&
+                                   have_bra_e && have_ket_e) {
+                            const bool outer_is_bra =
+                                (bb.l_sum > kb.l_sum) ||
+                                (bb.l_sum == kb.l_sum && bb.avg_nprim <= kb.avg_nprim);
+                            const auto& ob = outer_is_bra ? bb : kb;
+                            const auto& ib_info = outer_is_bra ? kb : bb;
+                            const Eri4cPairCandD0* d_oc = outer_is_bra ? d_bb : d_kb;
+                            const Eri4cPairCandD0* d_ic = outer_is_bra ? d_kb : d_bb;
+                            const auto& o_cache = outer_is_bra ? bra_cache : ket_cache;
+                            const auto& i_cache = outer_is_bra ? ket_cache : bra_cache;
+                            const unsigned int gx =
+                                static_cast<unsigned int>((ob.count + 7) / 8);
+                            const unsigned int gy = std::min<unsigned int>(
+                                65535u, static_cast<unsigned int>((ib_info.count + 3) / 4));
+                            const bool pure_unit_coul =
+                                (rsh.has_full && !rsh.has_lr && rsh.full_scale == 1.0);
+                            auto launch_low_md = [&](auto ctag) {
+                                constexpr bool kPure = decltype(ctag)::value;
+                                auto launch_pair = [&](auto lo_tag, auto li_tag) {
+                                    constexpr int kLo = decltype(lo_tag)::value;
+                                    constexpr int kLi = decltype(li_tag)::value;
+                                    eri4c_block_d0_low_l_md_2d_kernel<kLo, kLi, kPure><<<
+                                        dim3(gx, gy), 64u, 0, stream>>>(
+                                        d_oc, ob.count, d_ic, ib_info.count, outer_is_bra,
+                                        ob.l1, ob.m1, ob.l2, ob.m2,
+                                        ib_info.l1, ib_info.m1, ib_info.l2, ib_info.m2,
+                                        scr_mode, abs_ps, scr_thresh,
+                                        o_cache.d_shell_pairs.data(),
+                                        o_cache.d_md_prim_pairs.data(),
+                                        o_cache.d_pair_e_offsets.data(),
+                                        o_cache.d_e_tilde.data(),
+                                        i_cache.d_shell_pairs.data(),
+                                        i_cache.d_md_prim_pairs.data(),
+                                        i_cache.d_pair_e_offsets.data(),
+                                        i_cache.d_e_tilde.data(),
+                                        rsh, prescale, tables_view, n2, n3, n4, d_chunk_dst);
+                                };
+                                if (ob.l_sum == 1 && ib_info.l_sum == 1) {
+                                    launch_pair(std::integral_constant<int, 1>{}, std::integral_constant<int, 1>{});
+                                } else if (ob.l_sum == 2 && ib_info.l_sum == 1) {
+                                    launch_pair(std::integral_constant<int, 2>{}, std::integral_constant<int, 1>{});
+                                } else if (ob.l_sum == 3 && ib_info.l_sum == 1) {
+                                    launch_pair(std::integral_constant<int, 3>{}, std::integral_constant<int, 1>{});
+                                } else {
+                                    launch_pair(std::integral_constant<int, 2>{}, std::integral_constant<int, 2>{});
+                                }
+                            };
+                            if (pure_unit_coul) {
+                                launch_low_md(std::true_type{});
+                            } else {
+                                launch_low_md(std::false_type{});
+                            }
                             LIBAOINT_CUDA_CHECK(cudaGetLastError());
                         } else if (L_tot <= 4) {
                             const dim3 block(16u, 8u);
@@ -3250,7 +4273,10 @@ void rys_or_general_compute4c_block_gpu(
                                  4 * w_per_q <= 1800);
 
                             if (use_mid_cached) {
-                                auto launch_mid = [&](auto nty_tag, auto ntx_tag, auto mr_tag, auto mc_tag) {
+                                const bool pure_unit_coul =
+                                    (rsh.has_full && !rsh.has_lr && rsh.full_scale == 1.0);
+                                auto launch_mid = [&](auto ctag, auto nty_tag, auto ntx_tag, auto mr_tag, auto mc_tag) {
+                                    constexpr bool kPure = decltype(ctag)::value;
                                     constexpr int kNty = decltype(nty_tag)::value;
                                     constexpr int kNtx = decltype(ntx_tag)::value;
                                     constexpr int kMR = decltype(mr_tag)::value;
@@ -3265,32 +4291,41 @@ void rys_or_general_compute4c_block_gpu(
                                         65535u,
                                         static_cast<unsigned int>(
                                             (ib_info.count + tile_in - 1) / tile_in));
-                                    eri4c_block_d0_hermite_mid_cached_kernel<kNty, kNtx, kMR, kMC><<<
+                                    eri4c_block_d0_hermite_mid_cached_kernel<kPure, kNty, kNtx, kMR, kMC><<<
                                         dim3(gx, gy), kEri4cHermiteThreads, 0, stream>>>(
                                         d_oc, ob.count, d_ic, ib_info.count, tile_in, outer_is_bra,
                                         ob.l1, ob.m1, ob.l2, ob.m2,
                                         ib_info.l1, ib_info.m1, ib_info.l2, ib_info.m2,
                                         scr_mode, abs_ps, scr_thresh,
                                         o_cache.d_shell_pairs.data(),
-                                        o_cache.d_prim_pairs.data(),
+                                        o_cache.d_md_prim_pairs.data(),
                                         o_e_off, o_e_val,
                                         i_cache.d_shell_pairs.data(),
-                                        i_cache.d_prim_pairs.data(),
+                                        i_cache.d_md_prim_pairs.data(),
                                         i_e_off, i_e_val,
                                         rsh, prescale, tables_view, n2, n3, n4, d_chunk_dst);
                                 };
-                                if (ob.dim_pair <= 16) {
-                                    launch_mid(
-                                        std::integral_constant<int, 4>{},
-                                        std::integral_constant<int, 32>{},
-                                        std::integral_constant<int, 4>{},
-                                        std::integral_constant<int, 6>{});
+                                auto pick_mid_geom = [&](auto ctag) {
+                                    if (ob.dim_pair <= 16) {
+                                        launch_mid(
+                                            ctag,
+                                            std::integral_constant<int, 4>{},
+                                            std::integral_constant<int, 32>{},
+                                            std::integral_constant<int, 4>{},
+                                            std::integral_constant<int, 6>{});
+                                    } else {
+                                        launch_mid(
+                                            ctag,
+                                            std::integral_constant<int, 8>{},
+                                            std::integral_constant<int, 16>{},
+                                            std::integral_constant<int, 4>{},
+                                            std::integral_constant<int, 7>{});
+                                    }
+                                };
+                                if (pure_unit_coul) {
+                                    pick_mid_geom(std::true_type{});
                                 } else {
-                                    launch_mid(
-                                        std::integral_constant<int, 8>{},
-                                        std::integral_constant<int, 16>{},
-                                        std::integral_constant<int, 4>{},
-                                        std::integral_constant<int, 7>{});
+                                    pick_mid_geom(std::false_type{});
                                 }
                             } else {
                                 auto launch_large = [&](auto nty_tag, auto ntx_tag, auto mr_tag, auto mc_tag) {

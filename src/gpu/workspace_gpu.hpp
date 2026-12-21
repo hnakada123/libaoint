@@ -67,6 +67,7 @@ struct DeviceBasisCache {
 
     DeviceBuffer<GpuShellData> d_shells;
     DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
+    DeviceBuffer<GpuMdPrimPair> d_md_prim_pairs;
     DeviceBuffer<GpuShellPairEntry> d_shell_pairs;
 
     // Lazy bounded-VRAM persistent unsigned AO-Hermite `\tilde{E}` cache for `li, lj <= 4`.
@@ -81,6 +82,7 @@ struct DeviceBasisCache {
         : device_id(dev_id),
           d_shells(dev_id),
           d_prim_pairs(dev_id),
+          d_md_prim_pairs(dev_id),
           d_shell_pairs(dev_id),
           d_pair_e_offsets(dev_id),
           d_e_tilde_tasks(dev_id),
@@ -111,6 +113,7 @@ struct DeviceBasisCache {
         host_shell_pairs.clear();
         d_shells.release();
         d_prim_pairs.release();
+        d_md_prim_pairs.release();
         d_shell_pairs.release();
         e_tilde_ready = false;
         e_tilde_available = false;
@@ -152,10 +155,12 @@ struct DeviceAuxBasisCache {
     std::vector<GpuAuxShellEntry> host_shells;
     DeviceBuffer<GpuAuxShellEntry> d_shells;
     DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
+    DeviceBuffer<GpuMdPrimPair> d_md_prim_pairs;
 
     explicit DeviceAuxBasisCache(int device_id) noexcept
         : d_shells(device_id),
-          d_prim_pairs(device_id)
+          d_prim_pairs(device_id),
+          d_md_prim_pairs(device_id)
     {
     }
 
@@ -169,6 +174,7 @@ struct DeviceAuxBasisCache {
         host_shells.clear();
         d_shells.release();
         d_prim_pairs.release();
+        d_md_prim_pairs.release();
     }
 
     void prepare(

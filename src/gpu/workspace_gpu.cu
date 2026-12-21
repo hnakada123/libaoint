@@ -359,7 +359,9 @@ void DeviceBasisCache::prepare(
         static_cast<std::size_t>(nsh) * (static_cast<std::size_t>(nsh) + 1u) / 2u;
     std::array<std::vector<GpuShellPairEntry>, kNumAmBuckets> buckets;
     std::vector<GpuRysPreparedPair> h_prim_pairs;
+    std::vector<GpuMdPrimPair> h_md_prim_pairs;
     h_prim_pairs.reserve(static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh));
+    h_md_prim_pairs.reserve(static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh));
 
     std::size_t tri = 0;
     for (int i = 0; i < nsh; ++i) {
@@ -418,6 +420,14 @@ void DeviceBasisCache::prepare(
                         }
                     }
                     h_prim_pairs.push_back(gp);
+                    GpuMdPrimPair mp{};
+                    mp.center[0] = gp.center[0];
+                    mp.center[1] = gp.center[1];
+                    mp.center[2] = gp.center[2];
+                    mp.zeta = gp.zeta;
+                    mp.half_inv = gp.half_inv;
+                    mp.pref = gp.pref;
+                    h_md_prim_pairs.push_back(mp);
                 }
             }
 
@@ -513,6 +523,7 @@ void DeviceBasisCache::prepare(
 
     d_shells.upload(h_shells.data(), h_shells.size(), stream);
     d_prim_pairs.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
+    d_md_prim_pairs.upload(h_md_prim_pairs.data(), h_md_prim_pairs.size(), stream);
     d_shell_pairs.upload(host_shell_pairs.data(), host_shell_pairs.size(), stream);
     host_shells = std::move(h_shells);
 
@@ -662,7 +673,9 @@ void DeviceAuxBasisCache::prepare(
 
     host_shells.resize(static_cast<std::size_t>(nsh));
     std::vector<GpuRysPreparedPair> h_prim_pairs;
+    std::vector<GpuMdPrimPair> h_md_prim_pairs;
     h_prim_pairs.reserve(static_cast<std::size_t>(nsh) * 4u);
+    h_md_prim_pairs.reserve(static_cast<std::size_t>(nsh) * 4u);
 
     for (int s = 0; s < nsh; ++s) {
         const auto su = static_cast<std::size_t>(s);
@@ -693,6 +706,14 @@ void DeviceAuxBasisCache::prepare(
                 gp.minus_second[k] = 0.0;
             }
             h_prim_pairs.push_back(gp);
+            GpuMdPrimPair mp{};
+            mp.center[0] = gp.center[0];
+            mp.center[1] = gp.center[1];
+            mp.center[2] = gp.center[2];
+            mp.zeta = gp.zeta;
+            mp.half_inv = gp.half_inv;
+            mp.pref = gp.pref;
+            h_md_prim_pairs.push_back(mp);
         }
 
         GpuAuxShellEntry gs{};
@@ -711,6 +732,7 @@ void DeviceAuxBasisCache::prepare(
 
     d_shells.upload(host_shells.data(), host_shells.size(), stream);
     d_prim_pairs.upload(h_prim_pairs.data(), h_prim_pairs.size(), stream);
+    d_md_prim_pairs.upload(h_md_prim_pairs.data(), h_md_prim_pairs.size(), stream);
 
     cached_basis = aux_basis;
     cached_precision = eff_prec;

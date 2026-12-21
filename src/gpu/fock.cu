@@ -374,9 +374,10 @@ void fock_hermite_4warp_kernel(
                     op.center[1] - ip.center[1],
                     op.center[2] - ip.center[2],
                 };
-                const double ex41 = 1.0 / (op.zeta + ip.zeta);
-                const double rho = op.zeta * ip.zeta * ex41;
-                const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+                const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                const double ex41 = rsqrt_s * rsqrt_s;
+                const double rho = (op.zeta * ip.zeta) * ex41;
+                const double base_pref = kGpuTwoPi52 * rsqrt_s;
 
                 eval_rsh_hermite_r12_warp_device(L_tot, rho, pq, base_pref, rsh, tables, s_R);
 
@@ -397,7 +398,7 @@ void fock_hermite_4warp_kernel(
                         const int tq = static_cast<int>(s_tuv[q][0]);
                         const int uq = static_cast<int>(s_tuv[q][1]);
                         const int vq = static_cast<int>(s_tuv[q][2]);
-                        const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
+                        const int h_pq = gpu_hermite_index(tp + tq, up + uq, vp + vq);
                         const double rv =
                             (((tq + uq + vq) & 1) != 0) ? -s_R[h_pq] : s_R[h_pq];
                         const double* ge = g_e_in + q * dim_in + ai0;
@@ -750,9 +751,10 @@ __global__ __launch_bounds__(128, 2) void fock_hermite_block_kernel(
                     op.center[2] - ip.center[2],
                 };
                 if (tid == 0) {
-                    const double ex41 = 1.0 / (op.zeta + ip.zeta);
-                    const double rho = op.zeta * ip.zeta * ex41;
-                    const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+                    const double rsqrt_s = gpu_rsqrt(op.zeta + ip.zeta);
+                    const double ex41 = rsqrt_s * rsqrt_s;
+                    const double rho = (op.zeta * ip.zeta) * ex41;
+                    const double base_pref = kGpuTwoPi52 * rsqrt_s;
                     double g_loc[13];
                     eval_rsh_r000_compact12_device(
                         L_tot, rho, pq, base_pref, rsh, tables.boys_grid_cheb, g_loc);
@@ -779,7 +781,7 @@ __global__ __launch_bounds__(128, 2) void fock_hermite_block_kernel(
                         const int tq = static_cast<int>(s_tuv[q][0]);
                         const int uq = static_cast<int>(s_tuv[q][1]);
                         const int vq = static_cast<int>(s_tuv[q][2]);
-                        const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
+                        const int h_pq = gpu_hermite_index(tp + tq, up + uq, vp + vq);
                         const double rv =
                             (((tq + uq + vq) & 1) != 0) ? -s_R[h_pq] : s_R[h_pq];
                         const double* ge = g_e_in + q * dim_in + ai0;
@@ -999,8 +1001,8 @@ __global__ __launch_bounds__(128, 2) void fock_hermite_block_kernel(
 }
 
 // ---------------------------------------------------------------------------
-// Step 2b: Tier-2 Block-Cooperative Rys + 4-Axis Transform + Fock Scatter
-// (`L_total > 4`, up to `(ii|ii)` l <= 6). Static shared memory <= 42.7 KB.
+// Step 2b: Tier-2 Block-Cooperative PH-CYL Direct Rys + Fused 4-Axis PH Transform + Fock Scatter
+// (`L_total > 4`, up to `(ii|ii)` l <= 6). Static shared memory <= 46.2 KB (< 48 KB).
 // ---------------------------------------------------------------------------
 __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel(
     int la, int lb, int lc, int ld,
@@ -1025,19 +1027,31 @@ __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel
     double* __restrict__ global_vrr_scratch)
 {
     __shared__ double s_vrr[3 * kTier2SharedVrrMaxAxis];
+    __shared__ double s_rot[3][3];
     __shared__ std::uint16_t s_bra_x[784];
     __shared__ std::uint16_t s_bra_y[784];
     __shared__ std::uint16_t s_bra_z[784];
     __shared__ std::uint16_t s_ket_x[784];
     __shared__ std::uint16_t s_ket_y[784];
     __shared__ std::uint16_t s_ket_z[784];
+    __shared__ std::uint16_t s_rep_of_ab[784];
+    __shared__ std::uint16_t s_ket_perm[784];
+    __shared__ std::uint16_t s_rab_even_off[50];
+    __shared__ std::uint16_t s_rab_odd_off[50];
     __shared__ double s_t2[2 * kGpuRysNMax];
     __shared__ double s_prefW[2 * kGpuRysNMax];
     __shared__ int s_total_roots;
+    __shared__ int s_nRepAB;
+    __shared__ int s_nRepAB_even;
+    __shared__ int s_nCD_even;
+    __shared__ bool s_is_coplanar;
 
     const unsigned int n_tasks = *d_num_tasks;
     if (n_tasks == 0) return;
 
+    const int tid = static_cast<int>(threadIdx.x);
+    const int mmax = la + lb;
+    const int nmax = lc + ld;
     const int na = gpu_ncart(la);
     const int nb = gpu_ncart(lb);
     const int nc = gpu_ncart(lc);
@@ -1045,69 +1059,153 @@ __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel
     const int nAB = na * nb;
     const int nCD = nc * nd;
     const int ncart_4 = nAB * nCD;
-    const int nroots = (la + lb + lc + ld) / 2 + 1;
+    const int nroots = (mmax + nmax) / 2 + 1;
 
     const int s_j = la + 1;
     const int s_k = (lb + 1) * s_j;
     const int s_l = (lc + 1) * s_k;
     const int prod_l1 = (ld + 1) * s_l;
 
-    for (int ab = static_cast<int>(threadIdx.x); ab < nAB; ab += kTier2FockThreads) {
-        const GpuCcaComp ca = gpu_cca_component(la, ab / nb);
-        const GpuCcaComp cb = gpu_cca_component(lb, ab % nb);
-        s_bra_x[ab] = static_cast<std::uint16_t>(cb.lx * s_j + ca.lx);
-        s_bra_y[ab] = static_cast<std::uint16_t>(cb.ly * s_j + ca.ly);
-        s_bra_z[ab] = static_cast<std::uint16_t>(cb.lz * s_j + ca.lz);
-    }
-    for (int cd = static_cast<int>(threadIdx.x); cd < nCD; cd += kTier2FockThreads) {
-        const GpuCcaComp cc = gpu_cca_component(lc, cd / nd);
-        const GpuCcaComp cdv = gpu_cca_component(ld, cd % nd);
-        s_ket_x[cd] = static_cast<std::uint16_t>(cdv.lx * s_l + cc.lx * s_k);
-        s_ket_y[cd] = static_cast<std::uint16_t>(cdv.ly * s_l + cc.ly * s_k);
-        s_ket_z[cd] = static_cast<std::uint16_t>(cdv.lz * s_l + cc.lz * s_k);
+    const int s_k_x = mmax + 1;
+    const int s_l_x = (lc + 1) * s_k_x;
+    const int len_x = (ld + 1) * s_l_x;
+    const int len_y = (nmax + 1) * (mmax + 1);
+    const int total_vrr = len_x + len_y + prod_l1;
+
+    // Build `(la, lb, lc, ld)`-invariant PH-CYL representative & parity tables ONCE per block!
+    if (tid == 0) {
+        int epos = 0;
+        for (int za = 0; za <= la; ++za) {
+            for (int zb = 0; zb <= lb; ++zb) {
+                const int rem = mmax - za - zb;
+                s_rab_even_off[za * (lb + 1) + zb] = static_cast<std::uint16_t>(epos);
+                epos += (rem >> 1) + 1;
+            }
+        }
+        s_nRepAB_even = epos;
+        int opos = epos;
+        for (int za = 0; za <= la; ++za) {
+            for (int zb = 0; zb <= lb; ++zb) {
+                const int rem = mmax - za - zb;
+                s_rab_odd_off[za * (lb + 1) + zb] = static_cast<std::uint16_t>(opos);
+                opos += (rem + 1) >> 1;
+            }
+        }
+        s_nRepAB = opos;
+
+        int ke = 0;
+        int ko = nCD;
+        for (int cd = 0; cd < nCD; ++cd) {
+            const GpuCcaComp cc = gpu_cca_component(lc, cd / nd);
+            const GpuCcaComp cdv = gpu_cca_component(ld, cd % nd);
+            const int ny = static_cast<int>(cc.ly) + static_cast<int>(cdv.ly);
+            const int rcd = ((ny & 1) == 0) ? (ke++) : (--ko);
+            s_ket_perm[cd] = static_cast<std::uint16_t>(rcd);
+            s_ket_x[rcd] = static_cast<std::uint16_t>(cdv.lx * s_l_x + cc.lx * s_k_x);
+            s_ket_y[rcd] = static_cast<std::uint16_t>(ny * (mmax + 1));
+            s_ket_z[rcd] = static_cast<std::uint16_t>(cdv.lz * s_l + cc.lz * s_k);
+        }
+        s_nCD_even = ke;
     }
     __syncthreads();
+
+    for (int ab = tid; ab < nAB; ab += kTier2FockThreads) {
+        const GpuCcaComp ca = gpu_cca_component(la, ab / nb);
+        const GpuCcaComp cb = gpu_cca_component(lb, ab % nb);
+        const int mx = static_cast<int>(ca.lx) + static_cast<int>(cb.lx);
+        const int my = static_cast<int>(ca.ly) + static_cast<int>(cb.ly);
+        const int zab = static_cast<int>(ca.lz) * (lb + 1) + static_cast<int>(cb.lz);
+        const int rab =
+            static_cast<int>(((my & 1) == 0) ? s_rab_even_off[zab] : s_rab_odd_off[zab]) +
+            (mx >> 1);
+        s_rep_of_ab[ab] = static_cast<std::uint16_t>(rab);
+        s_bra_x[rab] = static_cast<std::uint16_t>(mx);
+        s_bra_y[rab] = static_cast<std::uint16_t>(my);
+        s_bra_z[rab] = static_cast<std::uint16_t>(cb.lz * s_j + ca.lz);
+    }
+    __syncthreads();
+
+    const int nRepAB = s_nRepAB;
+    const int nRepAB_even = s_nRepAB_even;
+    const int nCD_even = s_nCD_even;
+    const int nRep4 = nRepAB * nCD;
+    const int n_ee = nRepAB_even * nCD_even;
+    const int nCD_odd = nCD - nCD_even;
+    const int n_oo = (nRepAB - nRepAB_even) * nCD_odd;
+    const int n_cop_tot = n_ee + n_oo;
 
     double* cart_buf =
         global_cart_scratch + static_cast<std::size_t>(blockIdx.x) * block_cart_stride;
     double* xform_buf =
         global_xform_scratch + static_cast<std::size_t>(blockIdx.x) * block_cart_stride;
 
-    const bool use_shared_vrr = (prod_l1 <= kTier2SharedVrrMaxAxis);
+    const bool use_shared_vrr = (total_vrr <= 3 * kTier2SharedVrrMaxAxis);
     double* vrr_base = use_shared_vrr
                            ? s_vrr
                            : (global_vrr_scratch +
                               static_cast<std::size_t>(blockIdx.x) * 3u * 2401u);
     double* Ix = vrr_base;
-    double* Iy = vrr_base + prod_l1;
-    double* Iz = vrr_base + 2 * prod_l1;
+    double* Iy = vrr_base + len_x;
+    double* Iz = vrr_base + len_x + len_y;
 
     for (unsigned int t_idx = blockIdx.x; t_idx < n_tasks; t_idx += gridDim.x) {
         const QuartetTask task = tasks[t_idx];
         const GpuShellPairEntry bp_entry = shell_pairs[task.bra_pair_idx];
         const GpuShellPairEntry kp_entry = shell_pairs[task.ket_pair_idx];
 
-        for (int idx = static_cast<int>(threadIdx.x); idx < ncart_4; idx += kTier2FockThreads) {
+        const int i = bp_entry.i;
+        const int j = bp_entry.j;
+        const int k = kp_entry.i;
+        const int l = kp_entry.j;
+        const GpuShellData si = shells[i];
+        const GpuShellData sj = shells[j];
+        const GpuShellData sk = shells[k];
+        const GpuShellData sl = shells[l];
+
+        if (tid == 0) {
+            bool cop = false;
+            compute_ph_rotation_device(
+                si.center, sj.center, sk.center, sl.center, s_rot, cop);
+            s_is_coplanar = cop;
+        }
+        for (int idx = tid; idx < nRep4; idx += kTier2FockThreads) {
             cart_buf[idx] = 0.0;
         }
         __syncthreads();
+        const bool is_coplanar = s_is_coplanar;
 
         const GpuRysPreparedPair* bra_pp = prim_pairs + bp_entry.prim_pair_offset;
         const GpuRysPreparedPair* ket_pp = prim_pairs + kp_entry.prim_pair_offset;
 
         for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
             const GpuRysPreparedPair bp = bra_pp[ib];
+            const double bp_m1_z =
+                s_rot[2][0] * bp.minus_first[0] +
+                s_rot[2][1] * bp.minus_first[1] +
+                s_rot[2][2] * bp.minus_first[2];
+            const double bp_m2_z =
+                s_rot[2][0] * bp.minus_second[0] +
+                s_rot[2][1] * bp.minus_second[1] +
+                s_rot[2][2] * bp.minus_second[2];
+
             for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
                 const GpuRysPreparedPair kp = ket_pp[ik];
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                const double rho = bp.zeta * kp.zeta * ex41;
-                const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+                const double dg0 = bp.center[0] - kp.center[0];
+                const double dg1 = bp.center[1] - kp.center[1];
+                const double dg2 = bp.center[2] - kp.center[2];
+                const double pqx = s_rot[0][0] * dg0 + s_rot[0][1] * dg1 + s_rot[0][2] * dg2;
+                const double pqy = is_coplanar
+                    ? 0.0
+                    : (s_rot[1][0] * dg0 + s_rot[1][1] * dg1 + s_rot[1][2] * dg2);
+                const double pqz = s_rot[2][0] * dg0 + s_rot[2][1] * dg1 + s_rot[2][2] * dg2;
 
-                if (threadIdx.x == 0) {
+                const double rsqrt_s = gpu_rsqrt(bp.zeta + kp.zeta);
+                const double ex41 = rsqrt_s * rsqrt_s;
+                const double rho = (bp.zeta * kp.zeta) * ex41;
+                const double base_pref = (kGpuTwoPi52 * bp.pref * kp.pref) * rsqrt_s;
+                const double T = rho * (dg0 * dg0 + dg1 * dg1 + dg2 * dg2);
+
+                if (tid == 0) {
                     s_total_roots = fill_rys_rsh_roots_device(
                         nroots, T, rho, base_pref, rsh, tables, s_t2, s_prefW);
                 }
@@ -1127,56 +1225,103 @@ __global__ __launch_bounds__(kTier2FockThreads) void fock_tier2_block_rys_kernel
                     kp.zeta * pqy * ex41,
                     kp.zeta * pqz * ex41,
                 };
+                const double kp_m1_x =
+                    s_rot[0][0] * kp.minus_first[0] +
+                    s_rot[0][1] * kp.minus_first[1] +
+                    s_rot[0][2] * kp.minus_first[2];
+                const double kp_m2_x =
+                    s_rot[0][0] * kp.minus_second[0] +
+                    s_rot[0][1] * kp.minus_second[1] +
+                    s_rot[0][2] * kp.minus_second[2];
+                const double kp_m1_z =
+                    s_rot[2][0] * kp.minus_first[0] +
+                    s_rot[2][1] * kp.minus_first[1] +
+                    s_rot[2][2] * kp.minus_first[2];
+                const double kp_m2_z =
+                    s_rot[2][0] * kp.minus_second[0] +
+                    s_rot[2][1] * kp.minus_second[1] +
+                    s_rot[2][2] * kp.minus_second[2];
 
                 for (int r = 0; r < total_roots; ++r) {
-                    if (threadIdx.x < 3u) {
-                        const int ax = static_cast<int>(threadIdx.x);
+                    if (tid < 3) {
                         const double tr = s_t2[r];
                         const double b00 = ex41h * tr;
                         const double b10 = std::fma(-b10t, tr, kp.half_inv);
                         const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-                        const double seed = (ax == 1) ? s_prefW[r] : 1.0;
-                        double* axis_dst = (ax == 0) ? Ix : ((ax == 1) ? Iy : Iz);
-                        build_rys_vrr_1d_device(
-                            la, lb, lc, ld, seed,
-                            std::fma(cx[ax], tr, kp.minus_first[ax]),
-                            std::fma(cx[ax], tr, kp.minus_second[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_first[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_second[ax]),
-                            b10, b00, bp01, axis_dst);
+                        if (tid == 0) {
+                            build_rys_vrr_1d_ph_device(
+                                mmax, 0, lc, ld, 1.0,
+                                std::fma(cx[0], tr, kp_m1_x),
+                                std::fma(cx[0], tr, kp_m2_x),
+                                -cpx[0] * tr, 0.0,
+                                b10, b00, bp01, Ix);
+                        } else if (tid == 1) {
+                            build_rys_vrr_1d_ph_device(
+                                mmax, 0, nmax, 0, s_prefW[r],
+                                cx[1] * tr, 0.0,
+                                -cpx[1] * tr, 0.0,
+                                b10, b00, bp01, Iy);
+                        } else {
+                            build_rys_vrr_1d_ph_device(
+                                la, lb, lc, ld, 1.0,
+                                std::fma(cx[2], tr, kp_m1_z),
+                                std::fma(cx[2], tr, kp_m2_z),
+                                std::fma(-cpx[2], tr, bp_m1_z),
+                                std::fma(-cpx[2], tr, bp_m2_z),
+                                b10, b00, bp01, Iz);
+                        }
                     }
                     __syncthreads();
 
-                    for (int idx = static_cast<int>(threadIdx.x); idx < ncart_4;
-                         idx += kTier2FockThreads) {
-                        const int ab = idx / nCD;
-                        const int cd = idx % nCD;
-                        const double vx = Ix[s_ket_x[cd] + s_bra_x[ab]];
-                        const double vy = Iy[s_ket_y[cd] + s_bra_y[ab]];
-                        const double vz = Iz[s_ket_z[cd] + s_bra_z[ab]];
-                        cart_buf[idx] = std::fma(vx * vy, vz, cart_buf[idx]);
+                    if (is_coplanar) {
+                        for (int idx = tid; idx < n_cop_tot; idx += kTier2FockThreads) {
+                            int rab = 0;
+                            int rcd = 0;
+                            if (idx < n_ee) {
+                                rab = idx / nCD_even;
+                                rcd = idx % nCD_even;
+                            } else {
+                                const int rem_idx = idx - n_ee;
+                                rab = nRepAB_even + (rem_idx / nCD_odd);
+                                rcd = nCD_even + (rem_idx % nCD_odd);
+                            }
+                            const double vx = Ix[s_ket_x[rcd] + s_bra_x[rab]];
+                            const double vy = Iy[s_ket_y[rcd] + s_bra_y[rab]];
+                            const double vz = Iz[s_ket_z[rcd] + s_bra_z[rab]];
+                            const int dst_i = rab * nCD + rcd;
+                            cart_buf[dst_i] = std::fma(vx * vy, vz, cart_buf[dst_i]);
+                        }
+                    } else {
+                        for (int idx = tid; idx < nRep4; idx += kTier2FockThreads) {
+                            const int rab = idx / nCD;
+                            const int rcd = idx % nCD;
+                            const double vx = Ix[s_ket_x[rcd] + s_bra_x[rab]];
+                            const double vy = Iy[s_ket_y[rcd] + s_bra_y[rab]];
+                            const double vz = Iz[s_ket_z[rcd] + s_bra_z[rab]];
+                            cart_buf[idx] = std::fma(vx * vy, vz, cart_buf[idx]);
+                        }
                     }
                     __syncthreads();
                 }
             }
         }
 
-        const int i = bp_entry.i;
-        const int j = bp_entry.j;
-        const int k = kp_entry.i;
-        const int l = kp_entry.j;
-        const GpuShellData si = shells[i];
-        const GpuShellData sj = shells[j];
-        const GpuShellData sk = shells[k];
-        const GpuShellData sl = shells[l];
+        for (int idx = tid; idx < ncart_4; idx += kTier2FockThreads) {
+            const int ab = idx / nCD;
+            const int cd = idx % nCD;
+            xform_buf[idx] = cart_buf[
+                static_cast<int>(s_rep_of_ab[ab]) * nCD +
+                static_cast<int>(s_ket_perm[cd])];
+        }
+        __syncthreads();
 
-        const double* cur = block_transform_4axis_scaled_device(
-            la, lb, lc, ld,
+        const double* cur = block_ph_transform_4axis_scaled_device(
+            s_rot, la, lb, lc, ld,
             static_cast<GpuAxisMode>(si.axis_mode),
             static_cast<GpuAxisMode>(sj.axis_mode),
             static_cast<GpuAxisMode>(sk.axis_mode),
             static_cast<GpuAxisMode>(sl.axis_mode),
-            1.0, *tables.fused_xform, cart_buf, xform_buf);
+            1.0, *tables.fused_xform, s_vrr, xform_buf, cart_buf);
 
         // Parallel 8-fold Fock scatter (`s_vrr[0..783]` reused for `s_j_ab` coalescing)
         const double deg =
