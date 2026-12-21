@@ -15,6 +15,7 @@
 #include "driver_common.hpp"
 #include "fock_kernels.cuh"
 #include "general_2body_kernels.cuh"
+#include "md_block_kernels.cuh"
 #include "rys_device_drivers.hpp"
 #include "workspace_gpu.hpp"
 
@@ -231,6 +232,770 @@ void dispatch_fock_tier1_kernel(
     LIBAOINT_TRY_T1(1, 1, 1, 1);
 
 #undef LIBAOINT_TRY_T1
+}
+
+// ---------------------------------------------------------------------------
+// Step 2a-MD: On-Chip McMurchie-Davidson AO-Hermite Fock Kernels
+//   (`4 <= L_total <= 12`, `la, lb, lc, ld <= 4`, pre-cached `d_e_tilde`,
+//    `0 B` global DRAM scratch, factorized `J` & `K` with 0 intra-quartet
+//    atomic serialization!).
+//
+//   - `fock_hermite_4warp_kernel<512, 172>`: 4 warps = 4 quartets/block,
+//     `22.4 KB` shared -> **4 blocks/SM = 160 concurrent quartets on GTX 1060!**
+//   - `fock_hermite_4warp_kernel<1024, 292>`: 4 warps = 4 quartets/block,
+//     `42.6 KB` shared -> **2 blocks/SM = 80 concurrent quartets on GTX 1060!**
+//   - `fock_hermite_block_kernel`: 128 threads = 1 quartet/block (`<= (ff|ff)`),
+//     `43.6 KB` shared -> **2 blocks/SM = 20 concurrent quartets, 0 B DRAM!**
+// ---------------------------------------------------------------------------
+template <int MaxW, int MaxR>
+__global__ __launch_bounds__(128, (MaxW <= 512) ? 4 : 2)
+void fock_hermite_4warp_kernel(
+    int l_out,
+    int l_in,
+    bool outer_is_bra,
+    const QuartetTask* __restrict__ tasks,
+    const unsigned int* __restrict__ d_num_tasks,
+    const GpuShellPairEntry* __restrict__ shell_pairs,
+    const GpuShellData* __restrict__ shells,
+    const GpuRysPreparedPair* __restrict__ prim_pairs,
+    const std::int64_t* __restrict__ pair_e_offsets,
+    const double* __restrict__ d_e_tilde,
+    GpuRshParams rsh,
+    double prescale,
+    GpuMathTablesView tables,
+    std::size_t nbf,
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
+    double* __restrict__ J_batch,
+    double* __restrict__ K_batch)
+{
+    __shared__ double s_W_warp[4][MaxW];
+    __shared__ double s_R_warp[4][MaxR];
+    __shared__ std::uint8_t s_tuv[165][3];
+
+    const unsigned int n_tasks = *d_num_tasks;
+    if (n_tasks == 0) return;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const auto& H12 = *tables.hermite12;
+    const int L_tot = l_out + l_in;
+    const int nherm_out = gpu_num_hermite(l_out);
+    const int nherm_in = gpu_num_hermite(l_in);
+
+    if (tid == 0) {
+        const int max_pair_ord = (l_out > l_in) ? l_out : l_in;
+        for (int ord = 0; ord <= max_pair_ord; ++ord) {
+            for (int t = ord; t >= 0; --t) {
+                for (int u = ord - t; u >= 0; --u) {
+                    const int v = ord - t - u;
+                    const int h = H12.index[t][u][v];
+                    s_tuv[h][0] = static_cast<std::uint8_t>(t);
+                    s_tuv[h][1] = static_cast<std::uint8_t>(u);
+                    s_tuv[h][2] = static_cast<std::uint8_t>(v);
+                }
+            }
+        }
+    }
+    __syncthreads();
+
+    const int warp_id = tid >> 5;
+    const int lane = tid & 31;
+    const unsigned int global_warp = blockIdx.x * 4u + static_cast<unsigned int>(warp_id);
+    const unsigned int warp_step = gridDim.x * 4u;
+    const std::size_t mat_elems = nbf * nbf;
+    constexpr unsigned int kFullMask = 0xffffffffu;
+
+    double* s_W = s_W_warp[warp_id];
+    double* s_R = s_R_warp[warp_id];
+
+    for (unsigned int t_idx = global_warp; t_idx < n_tasks; t_idx += warp_step) {
+        const QuartetTask task = tasks[t_idx];
+        const unsigned int o_pair_idx = outer_is_bra ? task.bra_pair_idx : task.ket_pair_idx;
+        const unsigned int i_pair_idx = outer_is_bra ? task.ket_pair_idx : task.bra_pair_idx;
+        const GpuShellPairEntry op_entry = shell_pairs[o_pair_idx];
+        const GpuShellPairEntry ip_entry = shell_pairs[i_pair_idx];
+        if (op_entry.nprim_pairs <= 0 || ip_entry.nprim_pairs <= 0) continue;
+
+        const int o1 = op_entry.i;
+        const int o2 = op_entry.j;
+        const int i1 = ip_entry.i;
+        const int i2 = ip_entry.j;
+        const GpuShellData so1 = shells[o1];
+        const GpuShellData so2 = shells[o2];
+        const GpuShellData si1 = shells[i1];
+        const GpuShellData si2 = shells[i2];
+
+        const int do1 = so1.dim_out;
+        const int do2 = so2.dim_out;
+        const int dim_out = do1 * do2;
+        const int di1 = si1.dim_out;
+        const int di2 = si2.dim_out;
+        const int dim_in = di1 * di2;
+        const int w_total = dim_in * nherm_out;
+        const int e_out_sz = nherm_out * dim_out;
+        const int e_in_sz = nherm_in * dim_in;
+
+        const double deg =
+            ((o1 == o2) ? 0.5 : 1.0) *
+            ((i1 == i2) ? 0.5 : 1.0) *
+            ((o1 == i1 && o2 == i2) ? 0.5 : 1.0);
+        const double scale = deg * prescale;
+
+        const auto off_o1 = static_cast<std::size_t>(so1.bf_offset);
+        const auto off_o2 = static_cast<std::size_t>(so2.bf_offset);
+        const auto off_i1 = static_cast<std::size_t>(si1.bf_offset);
+        const auto off_i2 = static_cast<std::size_t>(si2.bf_offset);
+
+        const std::int64_t o_e_base = pair_e_offsets[o_pair_idx];
+        const std::int64_t i_e_base = pair_e_offsets[i_pair_idx];
+        const GpuRysPreparedPair* o_pp = prim_pairs + op_entry.prim_pair_offset;
+        const GpuRysPreparedPair* i_pp = prim_pairs + ip_entry.prim_pair_offset;
+
+        const int n_ai_blk = (dim_in + 3) >> 2;
+        const int stage1_jobs = n_ai_blk * nherm_out;
+        const int n_cb = di1 * do2;
+        const int n_ca = di1 * do1;
+        const int n_db = di2 * do2;
+        const int n_da = di2 * do1;
+        const int nK = n_cb + n_ca + n_db + n_da;
+
+        for (int io = 0; io < op_entry.nprim_pairs; ++io) {
+            const GpuRysPreparedPair op = o_pp[io];
+            for (int idx = lane; idx < w_total; idx += 32) s_W[idx] = 0.0;
+            __syncwarp(kFullMask);
+
+            // Stage-1: sum all `ii` inner primitives into `s_W[dim_in, nherm_out]`
+            for (int ii = 0; ii < ip_entry.nprim_pairs; ++ii) {
+                const GpuRysPreparedPair ip = i_pp[ii];
+                const double pq[3] = {
+                    op.center[0] - ip.center[0],
+                    op.center[1] - ip.center[1],
+                    op.center[2] - ip.center[2],
+                };
+                const double ex41 = 1.0 / (op.zeta + ip.zeta);
+                const double rho = op.zeta * ip.zeta * ex41;
+                const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+
+                eval_rsh_hermite_r12_warp_device(L_tot, rho, pq, base_pref, rsh, tables, s_R);
+
+                const double* g_e_in =
+                    d_e_tilde + i_e_base + static_cast<std::int64_t>(ii) * e_in_sz;
+                for (int job = lane; job < stage1_jobs; job += 32) {
+                    const int ai_blk = job / nherm_out;
+                    const int p = job % nherm_out;
+                    const int ai0 = ai_blk * 4;
+                    const int tp = static_cast<int>(s_tuv[p][0]);
+                    const int up = static_cast<int>(s_tuv[p][1]);
+                    const int vp = static_cast<int>(s_tuv[p][2]);
+                    const bool v1 = (ai0 + 1 < dim_in);
+                    const bool v2 = (ai0 + 2 < dim_in);
+                    const bool v3 = (ai0 + 3 < dim_in);
+                    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                    for (int q = 0; q < nherm_in; ++q) {
+                        const int tq = static_cast<int>(s_tuv[q][0]);
+                        const int uq = static_cast<int>(s_tuv[q][1]);
+                        const int vq = static_cast<int>(s_tuv[q][2]);
+                        const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
+                        const double rv =
+                            (((tq + uq + vq) & 1) != 0) ? -s_R[h_pq] : s_R[h_pq];
+                        const double* ge = g_e_in + q * dim_in + ai0;
+                        s0 = std::fma(gpu_ldg(ge), rv, s0);
+                        if (v1) s1 = std::fma(gpu_ldg(ge + 1), rv, s1);
+                        if (v2) s2 = std::fma(gpu_ldg(ge + 2), rv, s2);
+                        if (v3) s3 = std::fma(gpu_ldg(ge + 3), rv, s3);
+                    }
+                    s_W[(ai0 + 0) * nherm_out + p] += s0;
+                    if (v1) s_W[(ai0 + 1) * nherm_out + p] += s1;
+                    if (v2) s_W[(ai0 + 2) * nherm_out + p] += s2;
+                    if (v3) s_W[(ai0 + 3) * nherm_out + p] += s3;
+                }
+                __syncwarp(kFullMask);
+            }
+
+            const double* g_e_out =
+                d_e_tilde + o_e_base + static_cast<std::int64_t>(io) * e_out_sz;
+
+            for (std::size_t dm = 0; dm < ndens; ++dm) {
+                const double* D = D_batch + dm * mat_elems;
+                const bool d_is_sym =
+                    (d_sym_flags != nullptr) ? (gpu_ldg(d_sym_flags + dm) != 0u) : single_d_is_sym;
+                double* J = (J_batch != nullptr) ? (J_batch + dm * mat_elems) : nullptr;
+                double* K = (K_batch != nullptr) ? (K_batch + dm * mat_elems) : nullptr;
+
+                // Factorized O(dim * nherm) Coulomb J contraction (`s_R` holds v_out & u_in)
+                if (J != nullptr) {
+                    double* v_out = s_R;
+                    double* u_in = s_R + nherm_out;
+                    for (int p = lane; p < nherm_out; p += 32) {
+                        double sv = 0.0;
+                        for (int ai = 0; ai < dim_in; ++ai) {
+                            const std::size_t kap = off_i1 + static_cast<std::size_t>(ai / di2);
+                            const std::size_t lam = off_i2 + static_cast<std::size_t>(ai % di2);
+                            const double d_in_s = d_is_sym
+                                ? (2.0 * gpu_ldg(D + kap * nbf + lam))
+                                : (gpu_ldg(D + kap * nbf + lam) + gpu_ldg(D + lam * nbf + kap));
+                            sv = std::fma(s_W[ai * nherm_out + p], d_in_s, sv);
+                        }
+                        v_out[p] = sv;
+
+                        double su = 0.0;
+                        const double* e_p = g_e_out + p * dim_out;
+                        for (int ao = 0; ao < dim_out; ++ao) {
+                            const std::size_t mu = off_o1 + static_cast<std::size_t>(ao / do2);
+                            const std::size_t nu = off_o2 + static_cast<std::size_t>(ao % do2);
+                            const double d_out_s = d_is_sym
+                                ? (2.0 * gpu_ldg(D + mu * nbf + nu))
+                                : (gpu_ldg(D + mu * nbf + nu) + gpu_ldg(D + nu * nbf + mu));
+                            su = std::fma(gpu_ldg(e_p + ao), d_out_s, su);
+                        }
+                        u_in[p] = su;
+                    }
+                    __syncwarp(kFullMask);
+
+                    for (int ao = lane; ao < dim_out; ao += 32) {
+                        double sum = 0.0;
+                        for (int p = 0; p < nherm_out; ++p) {
+                            sum = std::fma(gpu_ldg(g_e_out + p * dim_out + ao), v_out[p], sum);
+                        }
+                        const double val = scale * sum;
+                        if (val != 0.0) {
+                            const std::size_t mu = off_o1 + static_cast<std::size_t>(ao / do2);
+                            const std::size_t nu = off_o2 + static_cast<std::size_t>(ao % do2);
+                            gpu_atomic_add_f64(J + mu * nbf + nu, val);
+                        }
+                    }
+                    for (int ai = lane; ai < dim_in; ai += 32) {
+                        double sum = 0.0;
+                        const double* w_ai = s_W + ai * nherm_out;
+                        for (int p = 0; p < nherm_out; ++p) {
+                            sum = std::fma(w_ai[p], u_in[p], sum);
+                        }
+                        const double val = scale * sum;
+                        if (val != 0.0) {
+                            const std::size_t kap = off_i1 + static_cast<std::size_t>(ai / di2);
+                            const std::size_t lam = off_i2 + static_cast<std::size_t>(ai % di2);
+                            gpu_atomic_add_f64(J + kap * nbf + lam, val);
+                        }
+                    }
+                    __syncwarp(kFullMask);
+                }
+
+                // Factorized zero-intra-atomic Exchange K contraction (`s_R` holds T & K_loc)
+                if (K != nullptr) {
+                    double* s_T = s_R;
+                    double* s_K = s_R + nK;
+                    const int k_passes = d_is_sym ? 1 : 2;
+                    for (int kp_pass = 0; kp_pass < k_passes; ++kp_pass) {
+                        const bool trD = (kp_pass != 0);
+                        for (int idx = lane; idx < nK; idx += 32) s_K[idx] = 0.0;
+                        __syncwarp(kFullMask);
+
+                        for (int p = 0; p < nherm_out; ++p) {
+                            // Step K1: contract `s_W[:, p]` with `D` into 4 tiny T blocks
+                            for (int idx = lane; idx < nK; idx += 32) {
+                                double tv = 0.0;
+                                if (idx < n_cb) {
+                                    const int c = idx / do2;
+                                    const int b = idx % do2;
+                                    const std::size_t nu = off_o2 + static_cast<std::size_t>(b);
+                                    for (int d = 0; d < di2; ++d) {
+                                        const std::size_t lam = off_i2 + static_cast<std::size_t>(d);
+                                        const double dv = trD ? gpu_ldg(D + lam * nbf + nu)
+                                                              : gpu_ldg(D + nu * nbf + lam);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else if (idx < n_cb + n_ca) {
+                                    const int loc = idx - n_cb;
+                                    const int c = loc / do1;
+                                    const int a = loc % do1;
+                                    const std::size_t mu = off_o1 + static_cast<std::size_t>(a);
+                                    for (int d = 0; d < di2; ++d) {
+                                        const std::size_t lam = off_i2 + static_cast<std::size_t>(d);
+                                        const double dv = trD ? gpu_ldg(D + lam * nbf + mu)
+                                                              : gpu_ldg(D + mu * nbf + lam);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else if (idx < n_cb + n_ca + n_db) {
+                                    const int loc = idx - (n_cb + n_ca);
+                                    const int d = loc / do2;
+                                    const int b = loc % do2;
+                                    const std::size_t nu = off_o2 + static_cast<std::size_t>(b);
+                                    for (int c = 0; c < di1; ++c) {
+                                        const std::size_t kap = off_i1 + static_cast<std::size_t>(c);
+                                        const double dv = trD ? gpu_ldg(D + kap * nbf + nu)
+                                                              : gpu_ldg(D + nu * nbf + kap);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else {
+                                    const int loc = idx - (n_cb + n_ca + n_db);
+                                    const int d = loc / do1;
+                                    const int a = loc % do1;
+                                    const std::size_t mu = off_o1 + static_cast<std::size_t>(a);
+                                    for (int c = 0; c < di1; ++c) {
+                                        const std::size_t kap = off_i1 + static_cast<std::size_t>(c);
+                                        const double dv = trD ? gpu_ldg(D + kap * nbf + mu)
+                                                              : gpu_ldg(D + mu * nbf + kap);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                }
+                                s_T[idx] = tv;
+                            }
+                            __syncwarp(kFullMask);
+
+                            // Step K2: contract `E_out[p, :]` with `s_T` into `s_K`
+                            const double* e_p = g_e_out + p * dim_out;
+                            for (int idx = lane; idx < nK; idx += 32) {
+                                double kv = 0.0;
+                                if (idx < n_ca) {
+                                    // k_ac[a * di1 + c]
+                                    const int a = idx / di1;
+                                    const int c = idx % di1;
+                                    const double* t_cb = s_T + c * do2;
+                                    const double* e_a = e_p + a * do2;
+                                    for (int b = 0; b < do2; ++b) {
+                                        kv = std::fma(gpu_ldg(e_a + b), t_cb[b], kv);
+                                    }
+                                } else if (idx < n_ca + n_cb) {
+                                    // k_bc[b * di1 + c]
+                                    const int loc = idx - n_ca;
+                                    const int b = loc / di1;
+                                    const int c = loc % di1;
+                                    const double* t_ca = s_T + n_cb + c * do1;
+                                    for (int a = 0; a < do1; ++a) {
+                                        kv = std::fma(gpu_ldg(e_p + a * do2 + b), t_ca[a], kv);
+                                    }
+                                } else if (idx < n_ca + n_cb + n_da) {
+                                    // k_ad[a * di2 + d]
+                                    const int loc = idx - (n_ca + n_cb);
+                                    const int a = loc / di2;
+                                    const int d = loc % di2;
+                                    const double* t_db = s_T + n_cb + n_ca + d * do2;
+                                    const double* e_a = e_p + a * do2;
+                                    for (int b = 0; b < do2; ++b) {
+                                        kv = std::fma(gpu_ldg(e_a + b), t_db[b], kv);
+                                    }
+                                } else {
+                                    // k_bd[b * di2 + d]
+                                    const int loc = idx - (n_ca + n_cb + n_da);
+                                    const int b = loc / di2;
+                                    const int d = loc % di2;
+                                    const double* t_da = s_T + n_cb + n_ca + n_db + d * do1;
+                                    for (int a = 0; a < do1; ++a) {
+                                        kv = std::fma(gpu_ldg(e_p + a * do2 + b), t_da[a], kv);
+                                    }
+                                }
+                                s_K[idx] += kv;
+                            }
+                            __syncwarp(kFullMask);
+                        }
+
+                        // Flush `s_K` ONCE per `io` (`nK` global atomics instead of `4 * dim_out * dim_in`!)
+                        for (int idx = lane; idx < nK; idx += 32) {
+                            const double val = scale * s_K[idx];
+                            if (val == 0.0) continue;
+                            std::size_t r_o = 0;
+                            std::size_t r_i = 0;
+                            if (idx < n_ca) {
+                                r_o = off_o1 + static_cast<std::size_t>(idx / di1);
+                                r_i = off_i1 + static_cast<std::size_t>(idx % di1);
+                            } else if (idx < n_ca + n_cb) {
+                                const int loc = idx - n_ca;
+                                r_o = off_o2 + static_cast<std::size_t>(loc / di1);
+                                r_i = off_i1 + static_cast<std::size_t>(loc % di1);
+                            } else if (idx < n_ca + n_cb + n_da) {
+                                const int loc = idx - (n_ca + n_cb);
+                                r_o = off_o1 + static_cast<std::size_t>(loc / di2);
+                                r_i = off_i2 + static_cast<std::size_t>(loc % di2);
+                            } else {
+                                const int loc = idx - (n_ca + n_cb + n_da);
+                                r_o = off_o2 + static_cast<std::size_t>(loc / di2);
+                                r_i = off_i2 + static_cast<std::size_t>(loc % di2);
+                            }
+                            if (!trD) {
+                                gpu_atomic_add_f64(K + r_o * nbf + r_i, val);
+                            } else {
+                                gpu_atomic_add_f64(K + r_i * nbf + r_o, val);
+                            }
+                        }
+                        __syncwarp(kFullMask);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 128-thread block-cooperative on-chip AO-Hermite Fock kernel for large quartets
+// (`1024 < w_per_q <= 4116`, `nK <= 400`, `L_tot <= 12`, e.g. `(fd|dd)`..`(ff|ff)`).
+// Static shared memory: `(4116 + 455 + 400 + 400 + 13) * 8 + 495 = 43,567 B < 49,152 B`!
+__global__ __launch_bounds__(128, 2) void fock_hermite_block_kernel(
+    int l_out,
+    int l_in,
+    bool outer_is_bra,
+    const QuartetTask* __restrict__ tasks,
+    const unsigned int* __restrict__ d_num_tasks,
+    const GpuShellPairEntry* __restrict__ shell_pairs,
+    const GpuShellData* __restrict__ shells,
+    const GpuRysPreparedPair* __restrict__ prim_pairs,
+    const std::int64_t* __restrict__ pair_e_offsets,
+    const double* __restrict__ d_e_tilde,
+    GpuRshParams rsh,
+    double prescale,
+    GpuMathTablesView tables,
+    std::size_t nbf,
+    std::size_t ndens,
+    const double* __restrict__ D_batch,
+    const std::uint8_t* __restrict__ d_sym_flags,
+    bool single_d_is_sym,
+    double* __restrict__ J_batch,
+    double* __restrict__ K_batch)
+{
+    __shared__ double s_W[4116];
+    __shared__ double s_R[455];
+    __shared__ double s_T[400];
+    __shared__ double s_K[400];
+    __shared__ double s_G[13];
+    __shared__ std::uint8_t s_tuv[165][3];
+
+    const unsigned int n_tasks = *d_num_tasks;
+    if (n_tasks == 0) return;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const auto& H12 = *tables.hermite12;
+    const int L_tot = l_out + l_in;
+    const int nherm_out = gpu_num_hermite(l_out);
+    const int nherm_in = gpu_num_hermite(l_in);
+
+    if (tid == 0) {
+        const int max_pair_ord = (l_out > l_in) ? l_out : l_in;
+        for (int ord = 0; ord <= max_pair_ord; ++ord) {
+            for (int t = ord; t >= 0; --t) {
+                for (int u = ord - t; u >= 0; --u) {
+                    const int v = ord - t - u;
+                    const int h = H12.index[t][u][v];
+                    s_tuv[h][0] = static_cast<std::uint8_t>(t);
+                    s_tuv[h][1] = static_cast<std::uint8_t>(u);
+                    s_tuv[h][2] = static_cast<std::uint8_t>(v);
+                }
+            }
+        }
+    }
+    __syncthreads();
+
+    const std::size_t mat_elems = nbf * nbf;
+
+    for (unsigned int t_idx = blockIdx.x; t_idx < n_tasks; t_idx += gridDim.x) {
+        const QuartetTask task = tasks[t_idx];
+        const unsigned int o_pair_idx = outer_is_bra ? task.bra_pair_idx : task.ket_pair_idx;
+        const unsigned int i_pair_idx = outer_is_bra ? task.ket_pair_idx : task.bra_pair_idx;
+        const GpuShellPairEntry op_entry = shell_pairs[o_pair_idx];
+        const GpuShellPairEntry ip_entry = shell_pairs[i_pair_idx];
+        if (op_entry.nprim_pairs <= 0 || ip_entry.nprim_pairs <= 0) continue;
+
+        const int o1 = op_entry.i;
+        const int o2 = op_entry.j;
+        const int i1 = ip_entry.i;
+        const int i2 = ip_entry.j;
+        const GpuShellData so1 = shells[o1];
+        const GpuShellData so2 = shells[o2];
+        const GpuShellData si1 = shells[i1];
+        const GpuShellData si2 = shells[i2];
+
+        const int do1 = so1.dim_out;
+        const int do2 = so2.dim_out;
+        const int dim_out = do1 * do2;
+        const int di1 = si1.dim_out;
+        const int di2 = si2.dim_out;
+        const int dim_in = di1 * di2;
+        const int w_total = dim_in * nherm_out;
+        const int e_out_sz = nherm_out * dim_out;
+        const int e_in_sz = nherm_in * dim_in;
+
+        const double deg =
+            ((o1 == o2) ? 0.5 : 1.0) *
+            ((i1 == i2) ? 0.5 : 1.0) *
+            ((o1 == i1 && o2 == i2) ? 0.5 : 1.0);
+        const double scale = deg * prescale;
+
+        const auto off_o1 = static_cast<std::size_t>(so1.bf_offset);
+        const auto off_o2 = static_cast<std::size_t>(so2.bf_offset);
+        const auto off_i1 = static_cast<std::size_t>(si1.bf_offset);
+        const auto off_i2 = static_cast<std::size_t>(si2.bf_offset);
+
+        const std::int64_t o_e_base = pair_e_offsets[o_pair_idx];
+        const std::int64_t i_e_base = pair_e_offsets[i_pair_idx];
+        const GpuRysPreparedPair* o_pp = prim_pairs + op_entry.prim_pair_offset;
+        const GpuRysPreparedPair* i_pp = prim_pairs + ip_entry.prim_pair_offset;
+
+        const int n_ai_blk = (dim_in + 3) >> 2;
+        const int stage1_jobs = n_ai_blk * nherm_out;
+        const int n_cb = di1 * do2;
+        const int n_ca = di1 * do1;
+        const int n_db = di2 * do2;
+        const int n_da = di2 * do1;
+        const int nK = n_cb + n_ca + n_db + n_da;
+
+        for (int io = 0; io < op_entry.nprim_pairs; ++io) {
+            const GpuRysPreparedPair op = o_pp[io];
+            for (int idx = tid; idx < w_total; idx += 128) s_W[idx] = 0.0;
+            __syncthreads();
+
+            for (int ii = 0; ii < ip_entry.nprim_pairs; ++ii) {
+                const GpuRysPreparedPair ip = i_pp[ii];
+                const double pq[3] = {
+                    op.center[0] - ip.center[0],
+                    op.center[1] - ip.center[1],
+                    op.center[2] - ip.center[2],
+                };
+                if (tid == 0) {
+                    const double ex41 = 1.0 / (op.zeta + ip.zeta);
+                    const double rho = op.zeta * ip.zeta * ex41;
+                    const double base_pref = kGpuTwoPi52 * std::sqrt(ex41);
+                    double g_loc[13];
+                    eval_rsh_r000_compact12_device(
+                        L_tot, rho, pq, base_pref, rsh, tables.boys_grid_cheb, g_loc);
+                    for (int m = 0; m <= L_tot; ++m) s_G[m] = g_loc[m];
+                }
+                __syncthreads();
+
+                eval_tetrahedral_hermite_r12_inplace_block_device(L_tot, H12, s_G, pq, s_R);
+
+                const double* g_e_in =
+                    d_e_tilde + i_e_base + static_cast<std::int64_t>(ii) * e_in_sz;
+                for (int job = tid; job < stage1_jobs; job += 128) {
+                    const int ai_blk = job / nherm_out;
+                    const int p = job % nherm_out;
+                    const int ai0 = ai_blk * 4;
+                    const int tp = static_cast<int>(s_tuv[p][0]);
+                    const int up = static_cast<int>(s_tuv[p][1]);
+                    const int vp = static_cast<int>(s_tuv[p][2]);
+                    const bool v1 = (ai0 + 1 < dim_in);
+                    const bool v2 = (ai0 + 2 < dim_in);
+                    const bool v3 = (ai0 + 3 < dim_in);
+                    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                    for (int q = 0; q < nherm_in; ++q) {
+                        const int tq = static_cast<int>(s_tuv[q][0]);
+                        const int uq = static_cast<int>(s_tuv[q][1]);
+                        const int vq = static_cast<int>(s_tuv[q][2]);
+                        const int h_pq = H12.index[tp + tq][up + uq][vp + vq];
+                        const double rv =
+                            (((tq + uq + vq) & 1) != 0) ? -s_R[h_pq] : s_R[h_pq];
+                        const double* ge = g_e_in + q * dim_in + ai0;
+                        s0 = std::fma(gpu_ldg(ge), rv, s0);
+                        if (v1) s1 = std::fma(gpu_ldg(ge + 1), rv, s1);
+                        if (v2) s2 = std::fma(gpu_ldg(ge + 2), rv, s2);
+                        if (v3) s3 = std::fma(gpu_ldg(ge + 3), rv, s3);
+                    }
+                    s_W[(ai0 + 0) * nherm_out + p] += s0;
+                    if (v1) s_W[(ai0 + 1) * nherm_out + p] += s1;
+                    if (v2) s_W[(ai0 + 2) * nherm_out + p] += s2;
+                    if (v3) s_W[(ai0 + 3) * nherm_out + p] += s3;
+                }
+                __syncthreads();
+            }
+
+            const double* g_e_out =
+                d_e_tilde + o_e_base + static_cast<std::int64_t>(io) * e_out_sz;
+
+            for (std::size_t dm = 0; dm < ndens; ++dm) {
+                const double* D = D_batch + dm * mat_elems;
+                const bool d_is_sym =
+                    (d_sym_flags != nullptr) ? (gpu_ldg(d_sym_flags + dm) != 0u) : single_d_is_sym;
+                double* J = (J_batch != nullptr) ? (J_batch + dm * mat_elems) : nullptr;
+                double* K = (K_batch != nullptr) ? (K_batch + dm * mat_elems) : nullptr;
+
+                if (J != nullptr) {
+                    double* v_out = s_R;
+                    double* u_in = s_R + nherm_out;
+                    for (int p = tid; p < nherm_out; p += 128) {
+                        double sv = 0.0;
+                        for (int ai = 0; ai < dim_in; ++ai) {
+                            const std::size_t kap = off_i1 + static_cast<std::size_t>(ai / di2);
+                            const std::size_t lam = off_i2 + static_cast<std::size_t>(ai % di2);
+                            const double d_in_s = d_is_sym
+                                ? (2.0 * gpu_ldg(D + kap * nbf + lam))
+                                : (gpu_ldg(D + kap * nbf + lam) + gpu_ldg(D + lam * nbf + kap));
+                            sv = std::fma(s_W[ai * nherm_out + p], d_in_s, sv);
+                        }
+                        v_out[p] = sv;
+
+                        double su = 0.0;
+                        const double* e_p = g_e_out + p * dim_out;
+                        for (int ao = 0; ao < dim_out; ++ao) {
+                            const std::size_t mu = off_o1 + static_cast<std::size_t>(ao / do2);
+                            const std::size_t nu = off_o2 + static_cast<std::size_t>(ao % do2);
+                            const double d_out_s = d_is_sym
+                                ? (2.0 * gpu_ldg(D + mu * nbf + nu))
+                                : (gpu_ldg(D + mu * nbf + nu) + gpu_ldg(D + nu * nbf + mu));
+                            su = std::fma(gpu_ldg(e_p + ao), d_out_s, su);
+                        }
+                        u_in[p] = su;
+                    }
+                    __syncthreads();
+
+                    for (int ao = tid; ao < dim_out; ao += 128) {
+                        double sum = 0.0;
+                        for (int p = 0; p < nherm_out; ++p) {
+                            sum = std::fma(gpu_ldg(g_e_out + p * dim_out + ao), v_out[p], sum);
+                        }
+                        const double val = scale * sum;
+                        if (val != 0.0) {
+                            const std::size_t mu = off_o1 + static_cast<std::size_t>(ao / do2);
+                            const std::size_t nu = off_o2 + static_cast<std::size_t>(ao % do2);
+                            gpu_atomic_add_f64(J + mu * nbf + nu, val);
+                        }
+                    }
+                    for (int ai = tid; ai < dim_in; ai += 128) {
+                        double sum = 0.0;
+                        const double* w_ai = s_W + ai * nherm_out;
+                        for (int p = 0; p < nherm_out; ++p) {
+                            sum = std::fma(w_ai[p], u_in[p], sum);
+                        }
+                        const double val = scale * sum;
+                        if (val != 0.0) {
+                            const std::size_t kap = off_i1 + static_cast<std::size_t>(ai / di2);
+                            const std::size_t lam = off_i2 + static_cast<std::size_t>(ai % di2);
+                            gpu_atomic_add_f64(J + kap * nbf + lam, val);
+                        }
+                    }
+                    __syncthreads();
+                }
+
+                if (K != nullptr) {
+                    const int k_passes = d_is_sym ? 1 : 2;
+                    for (int kp_pass = 0; kp_pass < k_passes; ++kp_pass) {
+                        const bool trD = (kp_pass != 0);
+                        for (int idx = tid; idx < nK; idx += 128) s_K[idx] = 0.0;
+                        __syncthreads();
+
+                        for (int p = 0; p < nherm_out; ++p) {
+                            for (int idx = tid; idx < nK; idx += 128) {
+                                double tv = 0.0;
+                                if (idx < n_cb) {
+                                    const int c = idx / do2;
+                                    const int b = idx % do2;
+                                    const std::size_t nu = off_o2 + static_cast<std::size_t>(b);
+                                    for (int d = 0; d < di2; ++d) {
+                                        const std::size_t lam = off_i2 + static_cast<std::size_t>(d);
+                                        const double dv = trD ? gpu_ldg(D + lam * nbf + nu)
+                                                              : gpu_ldg(D + nu * nbf + lam);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else if (idx < n_cb + n_ca) {
+                                    const int loc = idx - n_cb;
+                                    const int c = loc / do1;
+                                    const int a = loc % do1;
+                                    const std::size_t mu = off_o1 + static_cast<std::size_t>(a);
+                                    for (int d = 0; d < di2; ++d) {
+                                        const std::size_t lam = off_i2 + static_cast<std::size_t>(d);
+                                        const double dv = trD ? gpu_ldg(D + lam * nbf + mu)
+                                                              : gpu_ldg(D + mu * nbf + lam);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else if (idx < n_cb + n_ca + n_db) {
+                                    const int loc = idx - (n_cb + n_ca);
+                                    const int d = loc / do2;
+                                    const int b = loc % do2;
+                                    const std::size_t nu = off_o2 + static_cast<std::size_t>(b);
+                                    for (int c = 0; c < di1; ++c) {
+                                        const std::size_t kap = off_i1 + static_cast<std::size_t>(c);
+                                        const double dv = trD ? gpu_ldg(D + kap * nbf + nu)
+                                                              : gpu_ldg(D + nu * nbf + kap);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                } else {
+                                    const int loc = idx - (n_cb + n_ca + n_db);
+                                    const int d = loc / do1;
+                                    const int a = loc % do1;
+                                    const std::size_t mu = off_o1 + static_cast<std::size_t>(a);
+                                    for (int c = 0; c < di1; ++c) {
+                                        const std::size_t kap = off_i1 + static_cast<std::size_t>(c);
+                                        const double dv = trD ? gpu_ldg(D + kap * nbf + mu)
+                                                              : gpu_ldg(D + mu * nbf + kap);
+                                        tv = std::fma(s_W[(c * di2 + d) * nherm_out + p], dv, tv);
+                                    }
+                                }
+                                s_T[idx] = tv;
+                            }
+                            __syncthreads();
+
+                            const double* e_p = g_e_out + p * dim_out;
+                            for (int idx = tid; idx < nK; idx += 128) {
+                                double kv = 0.0;
+                                if (idx < n_ca) {
+                                    const int a = idx / di1;
+                                    const int c = idx % di1;
+                                    const double* t_cb = s_T + c * do2;
+                                    const double* e_a = e_p + a * do2;
+                                    for (int b = 0; b < do2; ++b) {
+                                        kv = std::fma(gpu_ldg(e_a + b), t_cb[b], kv);
+                                    }
+                                } else if (idx < n_ca + n_cb) {
+                                    const int loc = idx - n_ca;
+                                    const int b = loc / di1;
+                                    const int c = loc % di1;
+                                    const double* t_ca = s_T + n_cb + c * do1;
+                                    for (int a = 0; a < do1; ++a) {
+                                        kv = std::fma(gpu_ldg(e_p + a * do2 + b), t_ca[a], kv);
+                                    }
+                                } else if (idx < n_ca + n_cb + n_da) {
+                                    const int loc = idx - (n_ca + n_cb);
+                                    const int a = loc / di2;
+                                    const int d = loc % di2;
+                                    const double* t_db = s_T + n_cb + n_ca + d * do2;
+                                    const double* e_a = e_p + a * do2;
+                                    for (int b = 0; b < do2; ++b) {
+                                        kv = std::fma(gpu_ldg(e_a + b), t_db[b], kv);
+                                    }
+                                } else {
+                                    const int loc = idx - (n_ca + n_cb + n_da);
+                                    const int b = loc / di2;
+                                    const int d = loc % di2;
+                                    const double* t_da = s_T + n_cb + n_ca + n_db + d * do1;
+                                    for (int a = 0; a < do1; ++a) {
+                                        kv = std::fma(gpu_ldg(e_p + a * do2 + b), t_da[a], kv);
+                                    }
+                                }
+                                s_K[idx] += kv;
+                            }
+                            __syncthreads();
+                        }
+
+                        for (int idx = tid; idx < nK; idx += 128) {
+                            const double val = scale * s_K[idx];
+                            if (val == 0.0) continue;
+                            std::size_t r_o = 0;
+                            std::size_t r_i = 0;
+                            if (idx < n_ca) {
+                                r_o = off_o1 + static_cast<std::size_t>(idx / di1);
+                                r_i = off_i1 + static_cast<std::size_t>(idx % di1);
+                            } else if (idx < n_ca + n_cb) {
+                                const int loc = idx - n_ca;
+                                r_o = off_o2 + static_cast<std::size_t>(loc / di1);
+                                r_i = off_i1 + static_cast<std::size_t>(loc % di1);
+                            } else if (idx < n_ca + n_cb + n_da) {
+                                const int loc = idx - (n_ca + n_cb);
+                                r_o = off_o1 + static_cast<std::size_t>(loc / di2);
+                                r_i = off_i2 + static_cast<std::size_t>(loc % di2);
+                            } else {
+                                const int loc = idx - (n_ca + n_cb + n_da);
+                                r_o = off_o2 + static_cast<std::size_t>(loc / di2);
+                                r_i = off_i2 + static_cast<std::size_t>(loc % di2);
+                            }
+                            if (!trD) {
+                                gpu_atomic_add_f64(K + r_o * nbf + r_i, val);
+                            } else {
+                                gpu_atomic_add_f64(K + r_i * nbf + r_o, val);
+                            }
+                        }
+                        __syncthreads();
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -620,10 +1385,61 @@ void rys_or_general_contract_fock_batch_range_gpu(
 
     const unsigned int max_tier2_blocks =
         static_cast<unsigned int>(std::max(1, 2 * ws_impl.multi_processor_count));
+    const unsigned int max_md_4warp_blocks =
+        static_cast<unsigned int>(std::max(1, 64 * ws_impl.multi_processor_count));
+    const unsigned int max_md_block_blocks =
+        static_cast<unsigned int>(std::max(1, 32 * ws_impl.multi_processor_count));
+
+    const GpuMathTablesView tables_view = *ws_impl.tables;
+    const bool use_schwarz = bcache.cached_has_schwarz && (eff_cutoff > 0.0);
+
+    // Precompute per-bucket exact `max_dim1`, `max_dim2`, `min_tri_idx`, `max_tri_idx`
+    // so provably empty `(b_bra, b_ket)` pairs are skipped with 0 launches and MD tiers
+    // know exact output/work bounds even for mixed pure/Cartesian bases.
+    std::array<int, kNumAmBuckets> bkt_max_d1{};
+    std::array<int, kNumAmBuckets> bkt_max_d2{};
+    std::array<double, kNumAmBuckets> bkt_avg_nprim{};
+    std::array<std::size_t, kNumAmBuckets> bkt_min_tri{};
+    std::array<std::size_t, kNumAmBuckets> bkt_max_tri{};
+    bkt_min_tri.fill(std::numeric_limits<std::size_t>::max());
+    bkt_max_tri.fill(0u);
+    bool any_md_candidate = false;
+
+    for (int b = 0; b < kNumAmBuckets; ++b) {
+        const int cnt = bcache.bucket_counts[static_cast<std::size_t>(b)];
+        if (cnt <= 0) continue;
+        const int off = bcache.bucket_offsets[static_cast<std::size_t>(b)];
+        int md1 = 0, md2 = 0;
+        std::size_t prim_sum = 0u;
+        std::size_t mnt = std::numeric_limits<std::size_t>::max();
+        std::size_t mxt = 0u;
+        for (int k = 0; k < cnt; ++k) {
+            const auto& e = bcache.host_shell_pairs[static_cast<std::size_t>(off + k)];
+            md1 = std::max(md1, bcache.host_shells[static_cast<std::size_t>(e.i)].dim_out);
+            md2 = std::max(md2, bcache.host_shells[static_cast<std::size_t>(e.j)].dim_out);
+            prim_sum += static_cast<std::size_t>(e.nprim_pairs);
+            mnt = std::min(mnt, e.tri_idx);
+            mxt = std::max(mxt, e.tri_idx);
+        }
+        bkt_max_d1[static_cast<std::size_t>(b)] = md1;
+        bkt_max_d2[static_cast<std::size_t>(b)] = md2;
+        bkt_avg_nprim[static_cast<std::size_t>(b)] =
+            static_cast<double>(prim_sum) / static_cast<double>(cnt);
+        bkt_min_tri[static_cast<std::size_t>(b)] = mnt;
+        bkt_max_tri[static_cast<std::size_t>(b)] = mxt;
+        const int la = b / (kGpuMaxL + 1);
+        const int lb = b % (kGpuMaxL + 1);
+        if (la <= 4 && lb <= 4 && (la + lb) >= 3) any_md_candidate = true;
+    }
+
+    const bool have_e_cache =
+        any_md_candidate && bcache.ensure_e_tilde_cache(tables_view, stream);
 
     std::size_t tier2_cart_stride = 0;
+    bool tier2_scratch_ready = false;
     bool need_global_vrr = false;
-    if (bcache.max_l >= 2 && (4 * bcache.max_l) > 4) {
+    auto ensure_tier2_rys_scratch = [&]() {
+        if (tier2_scratch_ready) return;
         const int max_nc = gpu_ncart(bcache.max_l);
         tier2_cart_stride =
             static_cast<std::size_t>(max_nc) * max_nc * max_nc * max_nc;
@@ -634,10 +1450,8 @@ void rys_or_general_contract_fock_batch_range_gpu(
             need_global_vrr = true;
             ws_impl.d_block_vrr_scratch.ensure(max_tier2_blocks * 3u * 2401u, stream);
         }
-    }
-
-    const GpuMathTablesView tables_view = *ws_impl.tables;
-    const bool use_schwarz = bcache.cached_has_schwarz && (eff_cutoff > 0.0);
+        tier2_scratch_ready = true;
+    };
 
     constexpr std::size_t kMaxFockBatchChunk = 16u;
     constexpr std::size_t kMaxDeviceDoublesCap = 64u * 1024u * 1024u;  // 512 MB cap
@@ -753,6 +1567,10 @@ void rys_or_general_contract_fock_batch_range_gpu(
         for (int b_bra = 0; b_bra < kNumAmBuckets; ++b_bra) {
             const int n_bra = bcache.bucket_counts[static_cast<std::size_t>(b_bra)];
             if (n_bra <= 0) continue;
+            if (bkt_max_tri[static_cast<std::size_t>(b_bra)] < bra_pair_begin ||
+                bkt_min_tri[static_cast<std::size_t>(b_bra)] >= bra_pair_end) {
+                continue;
+            }
             const int la = b_bra / (kGpuMaxL + 1);
             const int lb = b_bra % (kGpuMaxL + 1);
             const double max_bra_norm = bcache.host_bucket_max_norm[static_cast<std::size_t>(b_bra)];
@@ -760,6 +1578,10 @@ void rys_or_general_contract_fock_batch_range_gpu(
             for (int b_ket = 0; b_ket < kNumAmBuckets; ++b_ket) {
                 const int n_ket = bcache.bucket_counts[static_cast<std::size_t>(b_ket)];
                 if (n_ket <= 0) continue;
+                if (bkt_min_tri[static_cast<std::size_t>(b_ket)] >
+                    bkt_max_tri[static_cast<std::size_t>(b_bra)]) {
+                    continue;
+                }
                 const double max_ket_norm =
                     bcache.host_bucket_max_norm[static_cast<std::size_t>(b_ket)];
                 const double bkt_prod_ps = max_bra_norm * max_ket_norm * abs_ps;
@@ -775,6 +1597,89 @@ void rys_or_general_contract_fock_batch_range_gpu(
 
                 const int bra_off = bcache.bucket_offsets[static_cast<std::size_t>(b_bra)];
                 const int ket_off = bcache.bucket_offsets[static_cast<std::size_t>(b_ket)];
+
+                const int max_dim_bra =
+                    bkt_max_d1[static_cast<std::size_t>(b_bra)] *
+                    bkt_max_d2[static_cast<std::size_t>(b_bra)];
+                const int max_dim_ket =
+                    bkt_max_d1[static_cast<std::size_t>(b_ket)] *
+                    bkt_max_d2[static_cast<std::size_t>(b_ket)];
+                const int max_nK =
+                    (bkt_max_d1[static_cast<std::size_t>(b_bra)] +
+                     bkt_max_d2[static_cast<std::size_t>(b_bra)]) *
+                    (bkt_max_d1[static_cast<std::size_t>(b_ket)] +
+                     bkt_max_d2[static_cast<std::size_t>(b_ket)]);
+                const int nherm_bra = gpu_num_hermite(la + lb);
+                const int nherm_ket = gpu_num_hermite(lc + ld);
+                const int w_bra_out = max_dim_ket * nherm_bra;
+                const int w_ket_out = max_dim_bra * nherm_ket;
+                const double avg_bra_nprim = bkt_avg_nprim[static_cast<std::size_t>(b_bra)];
+                const double avg_ket_nprim = bkt_avg_nprim[static_cast<std::size_t>(b_ket)];
+                const bool all_l_le_4 = (la <= 4 && lb <= 4 && lc <= 4 && ld <= 4);
+
+                // Prefer placing the LOWER-contraction (`avg_nprim`) side on `outer` so
+                // Stage-2 `J`/`K` contraction and global atomics run `min(K_bra, K_ket)`
+                // times instead of `max(K_bra, K_ket)` times!
+                const bool bra_fits_4wa =
+                    (l_total >= 5 && l_total <= 8) &&
+                    (w_bra_out <= 512) && (2 * max_nK <= 172) && (2 * nherm_bra <= 172);
+                const bool ket_fits_4wa =
+                    (l_total >= 5 && l_total <= 8) &&
+                    (w_ket_out <= 512) && (2 * max_nK <= 172) && (2 * nherm_ket <= 172);
+                const bool bra_fits_4wb =
+                    (l_total >= 5 && l_total <= 10) &&
+                    (w_bra_out <= 1024) && (2 * max_nK <= 292) && (2 * nherm_bra <= 292);
+                const bool ket_fits_4wb =
+                    (l_total >= 5 && l_total <= 10) &&
+                    (w_ket_out <= 1024) && (2 * max_nK <= 292) && (2 * nherm_ket <= 292);
+                const bool bra_fits_blk =
+                    (l_total >= 5 && l_total <= 12) &&
+                    (w_bra_out <= 4116) && (max_nK <= 400) && (2 * nherm_bra <= 455);
+                const bool ket_fits_blk =
+                    (l_total >= 5 && l_total <= 12) &&
+                    (w_ket_out <= 4116) && (max_nK <= 400) && (2 * nherm_ket <= 455);
+
+                auto pick_ori = [&](bool can_bra, bool can_ket) noexcept -> bool {
+                    if (can_bra && can_ket) {
+                        if (avg_bra_nprim != avg_ket_nprim) {
+                            return avg_bra_nprim < avg_ket_nprim;
+                        }
+                        return w_bra_out <= w_ket_out;
+                    }
+                    return can_bra;
+                };
+
+                bool outer_is_bra = true;
+                bool use_md_4warp_a = false;
+                bool use_md_4warp_b = false;
+                bool use_md_block = false;
+                if (have_e_cache && all_l_le_4 && l_total >= 5) {
+                    if (bra_fits_4wa || ket_fits_4wa) {
+                        // If one side has drastically lower contraction (e.g. uncontracted d/f
+                        // vs contracted s/p) and fits in 4-warp B, prefer 4-warp B with the
+                        // uncontracted outer over 4-warp A repeating Stage-2 4x+ times!
+                        const bool prefer_b_for_nprim =
+                            (bra_fits_4wb && !bra_fits_4wa && ket_fits_4wa &&
+                             avg_ket_nprim >= 3.0 * avg_bra_nprim) ||
+                            (ket_fits_4wb && !ket_fits_4wa && bra_fits_4wa &&
+                             avg_bra_nprim >= 3.0 * avg_ket_nprim);
+                        if (prefer_b_for_nprim) {
+                            use_md_4warp_b = true;
+                            outer_is_bra = pick_ori(bra_fits_4wb, ket_fits_4wb);
+                        } else {
+                            use_md_4warp_a = true;
+                            outer_is_bra = pick_ori(bra_fits_4wa, ket_fits_4wa);
+                        }
+                    } else if (bra_fits_4wb || ket_fits_4wb) {
+                        use_md_4warp_b = true;
+                        outer_is_bra = pick_ori(bra_fits_4wb, ket_fits_4wb);
+                    } else if (bra_fits_blk || ket_fits_blk) {
+                        use_md_block = true;
+                        outer_is_bra = pick_ori(bra_fits_blk, ket_fits_blk);
+                    }
+                }
+                const int l_out = outer_is_bra ? (la + lb) : (lc + ld);
+                const int l_in = outer_is_bra ? (lc + ld) : (la + lb);
 
                 const int ket_step = std::min(n_ket, kMaxTaskChunk);
                 for (int k_win = 0; k_win < n_ket; k_win += ket_step) {
@@ -809,7 +1714,64 @@ void rys_or_general_contract_fock_batch_range_gpu(
                             LIBAOINT_CUDA_CHECK(cudaGetLastError());
                         }
 
-                        if (l_total <= 4) {
+                        if (use_md_4warp_a) {
+                            const unsigned int blocks = std::min(
+                                (window_pairs + 3u) / 4u, max_md_4warp_blocks);
+                            if (blocks > 0) {
+                                fock_hermite_4warp_kernel<512, 172><<<blocks, 128u, 0, stream>>>(
+                                    l_out, l_in, outer_is_bra,
+                                    ws_impl.d_tasks.data(),
+                                    ws_impl.d_task_count.data(),
+                                    bcache.d_shell_pairs.data(),
+                                    bcache.d_shells.data(),
+                                    bcache.d_prim_pairs.data(),
+                                    bcache.d_pair_e_offsets.data(),
+                                    bcache.d_e_tilde.data(),
+                                    rsh, prescale, tables_view,
+                                    nbf, chunk_ndens, d_D_chunk,
+                                    d_sym_chunk, single_d_sym,
+                                    d_J_chunk, d_K_chunk);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        } else if (use_md_4warp_b) {
+                            const unsigned int blocks = std::min(
+                                (window_pairs + 3u) / 4u, max_md_4warp_blocks);
+                            if (blocks > 0) {
+                                fock_hermite_4warp_kernel<1024, 292><<<blocks, 128u, 0, stream>>>(
+                                    l_out, l_in, outer_is_bra,
+                                    ws_impl.d_tasks.data(),
+                                    ws_impl.d_task_count.data(),
+                                    bcache.d_shell_pairs.data(),
+                                    bcache.d_shells.data(),
+                                    bcache.d_prim_pairs.data(),
+                                    bcache.d_pair_e_offsets.data(),
+                                    bcache.d_e_tilde.data(),
+                                    rsh, prescale, tables_view,
+                                    nbf, chunk_ndens, d_D_chunk,
+                                    d_sym_chunk, single_d_sym,
+                                    d_J_chunk, d_K_chunk);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        } else if (use_md_block) {
+                            const unsigned int blocks = std::min(
+                                window_pairs, max_md_block_blocks);
+                            if (blocks > 0) {
+                                fock_hermite_block_kernel<<<blocks, 128u, 0, stream>>>(
+                                    l_out, l_in, outer_is_bra,
+                                    ws_impl.d_tasks.data(),
+                                    ws_impl.d_task_count.data(),
+                                    bcache.d_shell_pairs.data(),
+                                    bcache.d_shells.data(),
+                                    bcache.d_prim_pairs.data(),
+                                    bcache.d_pair_e_offsets.data(),
+                                    bcache.d_e_tilde.data(),
+                                    rsh, prescale, tables_view,
+                                    nbf, chunk_ndens, d_D_chunk,
+                                    d_sym_chunk, single_d_sym,
+                                    d_J_chunk, d_K_chunk);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        } else if (l_total <= 4) {
                             dispatch_fock_tier1_kernel(
                                 la, lb, lc, ld,
                                 window_pairs,
@@ -825,6 +1787,7 @@ void rys_or_general_contract_fock_batch_range_gpu(
                                 d_J_chunk, d_K_chunk);
                             LIBAOINT_CUDA_CHECK(cudaGetLastError());
                         } else {
+                            ensure_tier2_rys_scratch();
                             const unsigned int blocks = std::min(window_pairs, max_tier2_blocks);
                             if (blocks > 0) {
                                 fock_tier2_block_rys_kernel<<<

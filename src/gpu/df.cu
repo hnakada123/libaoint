@@ -8,6 +8,7 @@
 #include "libaoint/shellpair.h"
 
 #include "ao_transform.cuh"
+#include "df_batch_half_kernels.cuh"
 #include "df_kernels.cuh"
 #include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
@@ -24,6 +25,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace libaoint::gpu {
@@ -1026,6 +1028,22 @@ __global__ void df_2c_contract_d2_tier2_kernel(
     }
 }
 
+// Scales device orbital-pair screening values by `max(d_c_shell_l1[i], d_c_shell_l1[j])`
+// asynchronously on stream (used by zero-copy `*_device` RI-K / half-transform drivers).
+__global__ void df_3c_scale_obs_cands_by_mo_l1_kernel(
+    Df3cObsPairCandD0* __restrict__ obs_cands,
+    int num_obs,
+    const GpuShellPairEntry* __restrict__ obs_pairs,
+    const double* __restrict__ d_c_shell_l1)
+{
+    const int idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (idx >= num_obs) return;
+    const GpuShellPairEntry kp = obs_pairs[obs_cands[idx].obs_pair_idx];
+    const double ci = d_c_shell_l1[kp.i];
+    const double cj = d_c_shell_l1[kp.j];
+    obs_cands[idx].scr_val *= (ci > cj ? ci : cj);
+}
+
 // ---------------------------------------------------------------------------
 // 3c DF `d0` dedicated `(s | s s)` 2D kernel (`0 B` shared, `0 B` stack, full occupancy)
 // `blockDim = (16, 8)`: 16 `obs_pairs` along `x` x 8 `aux` shells along `y`.
@@ -1098,8 +1116,8 @@ __global__ __launch_bounds__(128, 8) void df_3c_d0_sss_2d_kernel(
 }
 
 // ---------------------------------------------------------------------------
-// 3c DF `d0` device-screened 2D low-L kernel (`1 <= l_P + l_hi + l_lo <= 4`, 0 B shared)
-// `ncart3 <= 54` (`(d|pp)`), `prod_l1 <= 12` (`VrrCap = 12`).
+// 3c DF `d0` device-screened 2D low-L kernel (`1 <= L <= 4`):
+// `ncart3 <= 54` (`(p|pp)`/`(s|dd)`/`(p|dp)`), `prod_l1 <= 12` (`VrrCap = 12`).
 // ---------------------------------------------------------------------------
 __global__ __launch_bounds__(128) void df_3c_d0_low_l_2d_kernel(
     const Df3cAuxCandD0* __restrict__ aux_cands,
@@ -1156,19 +1174,20 @@ __global__ __launch_bounds__(128) void df_3c_d0_low_l_2d_kernel(
 
 // ---------------------------------------------------------------------------
 // 3c DF `d0` 2D Aux-Tiled McMurchie-Davidson AO-Hermite Kernel
-// (`3 <= l_P + l_hi + l_lo <= 10`, `l_P, l_hi, l_lo <= 4`, `nherm_cd * dim_cd <= 4116`)
-//   - 1 threadblock (128 threads) = 1 ket pair `cd` (`blockIdx.x`) x `tile_p` (`<= 32`)
-//     auxiliary shells (`blockIdx.y`).
-//   - Builds AO-transformed `\tilde{E}^{cd}_{q, \mu\nu}` ONCE per ket primitive pair `ik`
-//     in shared memory and reuses it across all `tile_p` auxiliary shells!
-//   - Static shared memory: `48,503 B < 49,152 B` (48 KB Pascal sm_61 limit), 0 B spill.
+// (`2 <= L <= 10`, `l_P, l_hi, l_lo <= 4`, `nherm_cd * dim_cd <= 4116`, `dim_cd <= 64`)
+//   - Consumes pre-cached `DeviceBasisCache::d_e_tilde` when available (0 CSR rebuilds!)
+//   - Register-blocked `MaxRows x ColsPerThread` Stage-2 GEMM micro-kernel (0 inner divs)
+//   - 4-warp cooperative `eval_rsh_hermite_r12_warp_device` for `R` when worker count < 32
+//   - Compact (`PoolDoubles = 1800`, ~21 KB -> 4 blocks/SM) & Full (`5180`, ~48 KB -> 2 blocks/SM)
 // ---------------------------------------------------------------------------
 inline constexpr int kDfHermiteThreads = 128;
+inline constexpr int kDfHermiteCompactPoolDoubles = 1800;
 inline constexpr int kDfHermitePoolDoubles = 5180;
 inline constexpr int kDfHermiteMaxECdDoubles = 4116;  // 84 * 49 ((f,f) pure)
 
-template <int MaxAcc>
-__global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kernel(
+template <int PoolDoubles, int Ntx, int ColsPerThread, int MaxRows>
+__global__ __launch_bounds__(kDfHermiteThreads, (PoolDoubles <= 2000) ? 4 : 2)
+void df_3c_d0_hermite_tiled_kernel(
     const Df3cAuxCandD0* __restrict__ aux_cands,
     int num_aux,
     const Df3cObsPairCandD0* __restrict__ obs_cands,
@@ -1189,6 +1208,8 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
     const GpuShellData* __restrict__ obs_shells,
     const GpuShellPairEntry* __restrict__ obs_pairs,
     const GpuRysPreparedPair* __restrict__ obs_prim_pairs,
+    const std::int64_t* __restrict__ obs_e_offsets,
+    const double* __restrict__ obs_e_tilde,
     GpuRshParams rsh,
     double prescale,
     GpuMathTablesView tables,
@@ -1196,14 +1217,16 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
     std::size_t n3,
     double* __restrict__ d_out)
 {
-    __shared__ double s_pool[kDfHermitePoolDoubles];
+    constexpr int Nty = kDfHermiteThreads / Ntx;
+    constexpr int MaxAcc = MaxRows * ColsPerThread;
+
+    __shared__ double s_pool[PoolDoubles];
     __shared__ double s_W[36 * 16];
     __shared__ GpuSmallAxisCsr s_csr_hi;
     __shared__ GpuSmallAxisCsr s_csr_lo;
     __shared__ GpuAuxSparseEHat s_ehat_p;
     __shared__ std::uint8_t s_tuv_cd[165][3];
     __shared__ double s_ib_half_inv[8];
-    __shared__ std::int8_t s_lp_to_wave[32];
     __shared__ std::uint8_t s_active_list[32];
     __shared__ int s_n_active;
 
@@ -1215,7 +1238,15 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
     const GpuShellPairEntry kp_entry = obs_pairs[oc.obs_pair_idx];
     if (kp_entry.nprim_pairs <= 0) return;
 
+    const std::int64_t pair_e_base =
+        (obs_e_offsets != nullptr && obs_e_tilde != nullptr)
+            ? obs_e_offsets[oc.obs_pair_idx]
+            : -1;
+    const bool use_cached_e = (pair_e_base >= 0);
+
     const int tid = static_cast<int>(threadIdx.x);
+    const int tx = tid & (Ntx - 1);
+    const int ty = tid / Ntx;
     const auto& H12 = *tables.hermite12;
     const int l_cd = l_hi + l_lo;
     const int L = lp + l_cd;
@@ -1226,8 +1257,10 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
         const auto& ftab = *tables.fused_xform;
         init_small_axis_csr_serial_device(lp, mode_p, ftab, s_csr_hi);
         init_aux_sparse_ehat_serial_device(s_csr_hi, s_pool, s_ehat_p);
-        init_small_axis_csr_serial_device(l_hi, mode_hi, ftab, s_csr_hi);
-        init_small_axis_csr_serial_device(l_lo, mode_lo, ftab, s_csr_lo);
+        if (!use_cached_e) {
+            init_small_axis_csr_serial_device(l_hi, mode_hi, ftab, s_csr_hi);
+            init_small_axis_csr_serial_device(l_lo, mode_lo, ftab, s_csr_lo);
+        }
         for (int ord = 0; ord <= l_cd; ++ord) {
             for (int t = ord; t >= 0; --t) {
                 for (int u = ord - t; u >= 0; --u) {
@@ -1243,13 +1276,13 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
     __syncthreads();
 
     const int dim_p = s_ehat_p.dim_out;
-    const int dim_hi = s_csr_hi.dim_out;
-    const int dim_lo = s_csr_lo.dim_out;
+    const int dim_hi = gpu_axis_output_dim(l_hi, mode_hi);
+    const int dim_lo = gpu_axis_output_dim(l_lo, mode_lo);
     const int dim_cd = dim_hi * dim_lo;
     const int e_cd_size = nherm_cd * dim_cd;
     double* s_E_cd = s_pool;
     double* s_R = s_pool + e_cd_size;
-    const int r_pool_doubles = kDfHermitePoolDoubles - e_cd_size;
+    const int r_pool_doubles = PoolDoubles - e_cd_size;
     const int max_r_slots = r_pool_doubles / nherm_L;
     const int max_wave_by_w = 36 / dim_p;
     const GpuRysPreparedPair* k_pp = obs_prim_pairs + kp_entry.prim_pair_offset;
@@ -1278,16 +1311,22 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
         const int n_active = s_n_active;
         if (n_active == 0) continue;
 
-        const int total_tile_out = p_count * dim_p * dim_cd;
+        const int total_rows = n_active * dim_p;
         double acc[MaxAcc];
         LIBAOINT_GPU_UNROLL
         for (int k = 0; k < MaxAcc; ++k) acc[k] = 0.0;
 
         for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
             const GpuRysPreparedPair kp = k_pp[ik];
-            build_pair_ao_hermite_block_device(
-                s_csr_hi, s_csr_lo, kp, prescale, /*ket_sign=*/true,
-                s_tuv_cd, nherm_cd, /*e_ax_scratch=*/s_W, s_E_cd, kSmallHermiteEAxisStride4);
+            if (use_cached_e) {
+                load_cached_pair_ao_hermite_block_device(
+                    obs_e_tilde + pair_e_base + static_cast<std::int64_t>(ik) * e_cd_size,
+                    dim_cd, nherm_cd, prescale, /*ket_sign=*/true, s_tuv_cd, s_E_cd);
+            } else {
+                build_pair_ao_hermite_block_device(
+                    s_csr_hi, s_csr_lo, kp, prescale, /*ket_sign=*/true,
+                    s_tuv_cd, nherm_cd, /*e_ax_scratch=*/s_W, s_E_cd, kSmallHermiteEAxisStride4);
+            }
 
             int act_off = 0;
             while (act_off < n_active) {
@@ -1342,14 +1381,14 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                     if (total_r_workers <= 4) {
                         const int warp_id = tid >> 5;
                         const int lane = tid & 31;
-                        if (warp_id < total_r_workers) {
-                            const int w = warp_id / workers_per_w;
-                            const int sub = warp_id % workers_per_w;
+                        for (int job = warp_id; job < total_r_workers; job += 4) {
+                            const int w = job / workers_per_w;
+                            const int sub = job % workers_per_w;
                             const int lp_idx = static_cast<int>(s_active_list[act_off + w]);
                             const GpuAuxShellEntry sp =
                                 aux_shells[aux_cands[p_tile_base + lp_idx].aux_sh];
                             const GpuRysPreparedPair* b_pp = aux_prim_pairs + sp.prim_pair_offset;
-                            double* my_acc = s_R + (warp_id * slot_step) * nherm_L;
+                            double* my_acc = s_R + (job * slot_step) * nherm_L;
                             double* my_tmp = my_acc + nherm_L;
 
                             for (int ib = sub; ib < sp.nprim_pairs; ib += workers_per_w) {
@@ -1428,29 +1467,37 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                     }
 
                     if (lp == 0) {
-                        // Direct `lp == 0` (`s` aux shell, e.g. `(s|ff)`) contraction without `s_W`
-                        if (tid < 32) s_lp_to_wave[tid] = -1;
-                        __syncthreads();
-                        if (tid < n_r_wave) {
-                            s_lp_to_wave[s_active_list[act_off + tid]] =
-                                static_cast<std::int8_t>(tid);
-                        }
-                        __syncthreads();
+                        // Direct `lp == 0` (`s` aux shell) register-blocked Stage-2
+                        const int wave_row0 = act_off;
+                        const int wave_row1 = act_off + n_r_wave;
+                        const int r_beg =
+                            (wave_row0 > ty) ? ((wave_row0 - ty + Nty - 1) / Nty) : 0;
+                        int r_end =
+                            (wave_row1 > ty) ? ((wave_row1 - 1 - ty) / Nty + 1) : 0;
+                        if (r_end > MaxRows) r_end = MaxRows;
 
-                        LIBAOINT_GPU_UNROLL
-                        for (int k = 0; k < MaxAcc; ++k) {
-                            const int elem = k * kDfHermiteThreads + tid;
-                            if (elem >= total_tile_out) break;
-                            const int lp_idx = elem / dim_cd;
-                            const int w_pos = static_cast<int>(s_lp_to_wave[lp_idx]);
-                            if (w_pos >= 0) {
-                                const int mu_nu = elem % dim_cd;
-                                const double* R_w = s_R + (w_pos * stride_per_w) * nherm_L;
-                                double sum = acc[k];
-                                for (int q = 0; q < nherm_cd; ++q) {
-                                    sum = std::fma(R_w[q], s_E_cd[q * dim_cd + mu_nu], sum);
+                        if (r_beg < r_end) {
+                            for (int q = 0; q < nherm_cd; ++q) {
+                                const double* e_row = s_E_cd + q * dim_cd;
+                                double ev[ColsPerThread];
+                                LIBAOINT_GPU_UNROLL
+                                for (int c = 0; c < ColsPerThread; ++c) {
+                                    const int col_c = tx + c * Ntx;
+                                    ev[c] = (col_c < dim_cd) ? e_row[col_c] : 0.0;
                                 }
-                                acc[k] = sum;
+                                LIBAOINT_GPU_UNROLL
+                                for (int r = 0; r < MaxRows; ++r) {
+                                    if (r >= r_beg && r < r_end) {
+                                        const int w_pos = (ty + r * Nty) - wave_row0;
+                                        const double rv =
+                                            s_R[(w_pos * stride_per_w) * nherm_L + q];
+                                        LIBAOINT_GPU_UNROLL
+                                        for (int c = 0; c < ColsPerThread; ++c) {
+                                            acc[r * ColsPerThread + c] =
+                                                std::fma(rv, ev[c], acc[r * ColsPerThread + c]);
+                                        }
+                                    }
+                                }
                             }
                         }
                         __syncthreads();
@@ -1459,15 +1506,15 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                             const int sub_cnt = (sub_w0 + max_wave_by_w <= n_r_wave)
                                 ? max_wave_by_w
                                 : (n_r_wave - sub_w0);
-                            if (tid < 32) s_lp_to_wave[tid] = -1;
-                            __syncthreads();
-                            if (tid < sub_cnt) {
-                                s_lp_to_wave[s_active_list[act_off + sub_w0 + tid]] =
-                                    static_cast<std::int8_t>(tid);
-                            }
-                            __syncthreads();
-
                             const int wave_aos = sub_cnt * dim_p;
+                            const int wave_row0 = (act_off + sub_w0) * dim_p;
+                            const int wave_row1 = wave_row0 + wave_aos;
+                            const int r_beg =
+                                (wave_row0 > ty) ? ((wave_row0 - ty + Nty - 1) / Nty) : 0;
+                            int r_end =
+                                (wave_row1 > ty) ? ((wave_row1 - 1 - ty) / Nty + 1) : 0;
+                            if (r_end > MaxRows) r_end = MaxRows;
+
                             for (int q0 = 0; q0 < nherm_cd; q0 += 16) {
                                 const int q_cnt =
                                     (q0 + 16 <= nherm_cd) ? 16 : (nherm_cd - q0);
@@ -1497,25 +1544,27 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                                 }
                                 __syncthreads();
 
-                                LIBAOINT_GPU_UNROLL
-                                for (int k = 0; k < MaxAcc; ++k) {
-                                    const int elem = k * kDfHermiteThreads + tid;
-                                    if (elem >= total_tile_out) break;
-                                    const int ao_p_tile = elem / dim_cd;
-                                    const int lp_idx = ao_p_tile / dim_p;
-                                    const int w_pos = static_cast<int>(s_lp_to_wave[lp_idx]);
-                                    if (w_pos >= 0) {
-                                        const int a_p = ao_p_tile % dim_p;
-                                        const int mu_nu = elem % dim_cd;
-                                        const double* w_row = s_W + (w_pos * dim_p + a_p) * 16;
-                                        double sum = acc[k];
-                                        for (int dq = 0; dq < q_cnt; ++dq) {
-                                            sum = std::fma(
-                                                w_row[dq],
-                                                s_E_cd[(q0 + dq) * dim_cd + mu_nu],
-                                                sum);
+                                if (r_beg < r_end) {
+                                    for (int dq = 0; dq < q_cnt; ++dq) {
+                                        const double* e_row = s_E_cd + (q0 + dq) * dim_cd;
+                                        double ev[ColsPerThread];
+                                        LIBAOINT_GPU_UNROLL
+                                        for (int c = 0; c < ColsPerThread; ++c) {
+                                            const int col_c = tx + c * Ntx;
+                                            ev[c] = (col_c < dim_cd) ? e_row[col_c] : 0.0;
                                         }
-                                        acc[k] = sum;
+                                        LIBAOINT_GPU_UNROLL
+                                        for (int r = 0; r < MaxRows; ++r) {
+                                            if (r >= r_beg && r < r_end) {
+                                                const int w_row_idx = (ty + r * Nty) - wave_row0;
+                                                const double wv = s_W[w_row_idx * 16 + dq];
+                                                LIBAOINT_GPU_UNROLL
+                                                for (int c = 0; c < ColsPerThread; ++c) {
+                                                    acc[r * ColsPerThread + c] =
+                                                        std::fma(wv, ev[c], acc[r * ColsPerThread + c]);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 __syncthreads();
@@ -1528,12 +1577,14 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                     const int cand_cap =
                         (rem < 8 ? rem : 8) < max_wave_by_w ? (rem < 8 ? rem : 8) : max_wave_by_w;
                     const int n_wave = cand_cap < max_r_slots ? cand_cap : max_r_slots;
-                    if (tid < 32) s_lp_to_wave[tid] = -1;
-                    __syncthreads();
-                    if (tid < n_wave) {
-                        s_lp_to_wave[s_active_list[act_off + tid]] = static_cast<std::int8_t>(tid);
-                    }
-                    __syncthreads();
+                    const int wave_aos = n_wave * dim_p;
+                    const int wave_row0 = act_off * dim_p;
+                    const int wave_row1 = wave_row0 + wave_aos;
+                    const int r_beg =
+                        (wave_row0 > ty) ? ((wave_row0 - ty + Nty - 1) / Nty) : 0;
+                    int r_end =
+                        (wave_row1 > ty) ? ((wave_row1 - 1 - ty) / Nty + 1) : 0;
+                    if (r_end > MaxRows) r_end = MaxRows;
 
                     int max_kp_wave = 1;
                     for (int w = 0; w < n_wave; ++w) {
@@ -1543,10 +1594,10 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                         if (np_sh > max_kp_wave) max_kp_wave = np_sh;
                     }
 
-                    const int wave_aos = n_wave * dim_p;
                     for (int ib = 0; ib < max_kp_wave; ++ib) {
-                        if (tid < n_wave) {
-                            const int lp_idx = static_cast<int>(s_active_list[act_off + tid]);
+                        const int warp_id = tid >> 5;
+                        for (int w = warp_id; w < n_wave; w += 4) {
+                            const int lp_idx = static_cast<int>(s_active_list[act_off + w]);
                             const GpuAuxShellEntry sp =
                                 aux_shells[aux_cands[p_tile_base + lp_idx].aux_sh];
                             if (ib < sp.nprim_pairs) {
@@ -1561,11 +1612,11 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                                 const double rho = bp.zeta * kp.zeta * ex41;
                                 const double base_pref =
                                     kGpuTwoPi52 * bp.pref * std::sqrt(ex41);
-                                eval_rsh_hermite_r12_serial_device(
-                                    L, rho, pq, base_pref, rsh, tables, s_R + tid * nherm_L);
-                                s_ib_half_inv[tid] = bp.half_inv;
+                                eval_rsh_hermite_r12_warp_device(
+                                    L, rho, pq, base_pref, rsh, tables, s_R + w * nherm_L);
+                                if ((tid & 31) == 0) s_ib_half_inv[w] = bp.half_inv;
                             } else {
-                                s_ib_half_inv[tid] = -1.0;
+                                if ((tid & 31) == 0) s_ib_half_inv[w] = -1.0;
                             }
                         }
                         __syncthreads();
@@ -1603,25 +1654,27 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
                             }
                             __syncthreads();
 
-                            LIBAOINT_GPU_UNROLL
-                            for (int k = 0; k < MaxAcc; ++k) {
-                                const int elem = k * kDfHermiteThreads + tid;
-                                if (elem >= total_tile_out) break;
-                                const int ao_p_tile = elem / dim_cd;
-                                const int lp_idx = ao_p_tile / dim_p;
-                                const int w_pos = static_cast<int>(s_lp_to_wave[lp_idx]);
-                                if (w_pos >= 0 && s_ib_half_inv[w_pos] >= 0.0) {
-                                    const int a_p = ao_p_tile % dim_p;
-                                    const int mu_nu = elem % dim_cd;
-                                    const double* w_row = s_W + (w_pos * dim_p + a_p) * 16;
-                                    double sum = acc[k];
-                                    for (int dq = 0; dq < q_cnt; ++dq) {
-                                        sum = std::fma(
-                                            w_row[dq],
-                                            s_E_cd[(q0 + dq) * dim_cd + mu_nu],
-                                            sum);
+                            if (r_beg < r_end) {
+                                for (int dq = 0; dq < q_cnt; ++dq) {
+                                    const double* e_row = s_E_cd + (q0 + dq) * dim_cd;
+                                    double ev[ColsPerThread];
+                                    LIBAOINT_GPU_UNROLL
+                                    for (int c = 0; c < ColsPerThread; ++c) {
+                                        const int col_c = tx + c * Ntx;
+                                        ev[c] = (col_c < dim_cd) ? e_row[col_c] : 0.0;
                                     }
-                                    acc[k] = sum;
+                                    LIBAOINT_GPU_UNROLL
+                                    for (int r = 0; r < MaxRows; ++r) {
+                                        if (r >= r_beg && r < r_end) {
+                                            const int w_row_idx = (ty + r * Nty) - wave_row0;
+                                            const double wv = s_W[w_row_idx * 16 + dq];
+                                            LIBAOINT_GPU_UNROLL
+                                            for (int c = 0; c < ColsPerThread; ++c) {
+                                                acc[r * ColsPerThread + c] =
+                                                    std::fma(wv, ev[c], acc[r * ColsPerThread + c]);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             __syncthreads();
@@ -1633,29 +1686,28 @@ __global__ __launch_bounds__(kDfHermiteThreads) void df_3c_d0_hermite_tiled_kern
             }
         }
 
-        // Scatter active `(lp_idx, a_p, mu_nu)` accumulators directly to `d_out`
-        if (tid < 32) s_lp_to_wave[tid] = 0;
-        __syncthreads();
-        if (tid < n_active) s_lp_to_wave[s_active_list[tid]] = 1;
-        __syncthreads();
-
+        // Scatter compact active `(row, col)` accumulators directly to `d_out`
         const bool swapped = (oc.swapped_obs != 0u);
         LIBAOINT_GPU_UNROLL
-        for (int k = 0; k < MaxAcc; ++k) {
-            const int elem = k * kDfHermiteThreads + tid;
-            if (elem >= total_tile_out) break;
-            const int ao_p_tile = elem / dim_cd;
-            const int lp_idx = ao_p_tile / dim_p;
-            if (s_lp_to_wave[lp_idx] != 0) {
-                const Df3cAuxCandD0 ac = aux_cands[p_tile_base + lp_idx];
-                const int local_idx = (ao_p_tile % dim_p) * dim_cd + (elem % dim_cd);
-                const int r1 = aux_on_bra ? ac.r_aux : oc.r_o1;
-                const int r2 = aux_on_bra ? oc.r_o1 : oc.r_o2;
-                const int r3 = aux_on_bra ? oc.r_o2 : ac.r_aux;
+        for (int r = 0; r < MaxRows; ++r) {
+            const int row = ty + r * Nty;
+            if (row >= total_rows) break;
+            const int act_i = row / dim_p;
+            const int a_p = row % dim_p;
+            const int lp_idx = static_cast<int>(s_active_list[act_i]);
+            const Df3cAuxCandD0 ac = aux_cands[p_tile_base + lp_idx];
+            const int r1 = aux_on_bra ? ac.r_aux : oc.r_o1;
+            const int r2 = aux_on_bra ? oc.r_o1 : oc.r_o2;
+            const int r3 = aux_on_bra ? oc.r_o2 : ac.r_aux;
+            LIBAOINT_GPU_UNROLL
+            for (int c = 0; c < ColsPerThread; ++c) {
+                const int col_c = tx + c * Ntx;
+                if (col_c >= dim_cd) break;
+                const int local_idx = a_p * dim_cd + col_c;
                 scatter_3c_tile_element_device(
                     aux_on_bra, swapped, dim_p, dim_hi, dim_lo,
                     r1, r2, r3, oc.mirror_r_o1, oc.mirror_r_o2,
-                    n2, n3, local_idx, acc[k], d_out);
+                    n2, n3, local_idx, acc[r * ColsPerThread + c], d_out);
             }
         }
         __syncthreads();
@@ -3112,6 +3164,31 @@ void rys_or_general_compute3c_block_gpu(
                     double* d_high_xform = nullptr;
                     std::size_t alloc_high_elems = 0;
 
+                    bool need_obs_e_cache = false;
+                    for (const auto& ab : active_aux_bkts) {
+                        for (const auto& ob : active_obs_bkts) {
+                            if (!pass_d0_pair_screen_device(
+                                    scr_mode, ab.max_scr, ob.max_scr, abs_ps, scr_thresh)) {
+                                continue;
+                            }
+                            const int l_cd = ob.l_hi + ob.l_lo;
+                            const int L = ab.lp + l_cd;
+                            if (L >= 5 && l_cd >= 1 && ab.lp <= 4 && ob.l_hi <= 4 && ob.l_lo <= 4 &&
+                                L <= 10 && ob.dim_cd <= 64 &&
+                                gpu_num_hermite(l_cd) * ob.dim_cd <= kDfHermiteMaxECdDoubles) {
+                                need_obs_e_cache = true;
+                                break;
+                            }
+                        }
+                        if (need_obs_e_cache) break;
+                    }
+                    const bool have_obs_e_cache =
+                        need_obs_e_cache && obs_cache.ensure_e_tilde_cache(tables_view, stream);
+                    const std::int64_t* obs_e_offsets =
+                        have_obs_e_cache ? obs_cache.d_pair_e_offsets.data() : nullptr;
+                    const double* obs_e_tilde =
+                        have_obs_e_cache ? obs_cache.d_e_tilde.data() : nullptr;
+
                     for (const auto& ab : active_aux_bkts) {
                         for (const auto& ob : active_obs_bkts) {
                             if (!pass_d0_pair_screen_device(
@@ -3123,6 +3200,7 @@ void rys_or_general_compute3c_block_gpu(
                             const Df3cObsPairCandD0* d_ob = d_obs_cands + ob.offset;
                             const int l_cd = ob.l_hi + ob.l_lo;
                             const int L = ab.lp + l_cd;
+                            const int e_cd_sz = gpu_num_hermite(l_cd) * ob.dim_cd;
 
                             if (L == 0) {
                                 const dim3 block(16u, 8u);
@@ -3158,46 +3236,68 @@ void rys_or_general_compute3c_block_gpu(
                                     n2, n3, d_dst);
                                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
                             } else if (ab.lp <= 4 && ob.l_hi <= 4 && ob.l_lo <= 4 && L <= 10 &&
-                                       gpu_num_hermite(l_cd) * ob.dim_cd <=
-                                           kDfHermiteMaxECdDoubles) {
-                                const int elems_per_p = ab.dim_p * ob.dim_cd;
-                                const int tile_p =
-                                    std::clamp(3072 / std::max(1, elems_per_p), 1, 32);
-                                const int total_tile_elems = tile_p * elems_per_p;
-                                const unsigned int gx = static_cast<unsigned int>(ob.count);
-                                const unsigned int gy = std::min<unsigned int>(
-                                    65535u,
-                                    static_cast<unsigned int>(
-                                        (ab.count + tile_p - 1) / tile_p));
-
-                                if (total_tile_elems <= 12 * kDfHermiteThreads) {
-                                    df_3c_d0_hermite_tiled_kernel<12><<<
-                                        dim3(gx, gy), kDfHermiteThreads, 0, stream>>>(
-                                        d_ab, ab.count, d_ob, ob.count, tile_p, is_xs_xx,
-                                        ab.lp, ab.mode_p,
-                                        ob.l_hi, ob.mode_hi, ob.l_lo, ob.mode_lo,
-                                        scr_mode, abs_ps, scr_thresh,
-                                        aux_cache.d_shells.data(),
-                                        aux_cache.d_prim_pairs.data(),
-                                        obs_cache.d_shells.data(),
-                                        obs_cache.d_shell_pairs.data(),
-                                        obs_cache.d_prim_pairs.data(),
-                                        rsh, prescale, tables_view,
-                                        n2, n3, d_dst);
+                                       ob.dim_cd <= 64 &&
+                                       e_cd_sz <= kDfHermiteMaxECdDoubles) {
+                                const bool use_compact =
+                                    (e_cd_sz <= 512 && L <= 6 &&
+                                     e_cd_sz + 8 * gpu_num_hermite(L) <= kDfHermiteCompactPoolDoubles);
+                                auto launch_hermite = [&](auto pool_tag) {
+                                    constexpr int kPool = decltype(pool_tag)::value;
+                                    auto launch_cfg = [&](auto ntx_tag, auto cpt_tag, auto maxr_tag) {
+                                        constexpr int kNtx = decltype(ntx_tag)::value;
+                                        constexpr int kCpt = decltype(cpt_tag)::value;
+                                        constexpr int kMaxR = decltype(maxr_tag)::value;
+                                        constexpr int kMaxM = (kDfHermiteThreads / kNtx) * kMaxR;
+                                        const int tile_p =
+                                            std::clamp(kMaxM / std::max(1, ab.dim_p), 1, 32);
+                                        const unsigned int gx = static_cast<unsigned int>(ob.count);
+                                        const unsigned int gy = std::min<unsigned int>(
+                                            65535u,
+                                            static_cast<unsigned int>(
+                                                (ab.count + tile_p - 1) / tile_p));
+                                        df_3c_d0_hermite_tiled_kernel<kPool, kNtx, kCpt, kMaxR><<<
+                                            dim3(gx, gy), kDfHermiteThreads, 0, stream>>>(
+                                            d_ab, ab.count, d_ob, ob.count, tile_p, is_xs_xx,
+                                            ab.lp, ab.mode_p,
+                                            ob.l_hi, ob.mode_hi, ob.l_lo, ob.mode_lo,
+                                            scr_mode, abs_ps, scr_thresh,
+                                            aux_cache.d_shells.data(),
+                                            aux_cache.d_prim_pairs.data(),
+                                            obs_cache.d_shells.data(),
+                                            obs_cache.d_shell_pairs.data(),
+                                            obs_cache.d_prim_pairs.data(),
+                                            obs_e_offsets, obs_e_tilde,
+                                            rsh, prescale, tables_view,
+                                            n2, n3, d_dst);
+                                    };
+                                    if (ob.dim_cd <= 4) {
+                                        launch_cfg(
+                                            std::integral_constant<int, 4>{},
+                                            std::integral_constant<int, 1>{},
+                                            std::integral_constant<int, 8>{});
+                                    } else if (ob.dim_cd <= 16) {
+                                        launch_cfg(
+                                            std::integral_constant<int, 8>{},
+                                            std::integral_constant<int, 2>{},
+                                            std::integral_constant<int, 10>{});
+                                    } else if (ob.dim_cd <= 32) {
+                                        launch_cfg(
+                                            std::integral_constant<int, 16>{},
+                                            std::integral_constant<int, 2>{},
+                                            std::integral_constant<int, 10>{});
+                                    } else {
+                                        launch_cfg(
+                                            std::integral_constant<int, 16>{},
+                                            std::integral_constant<int, 4>{},
+                                            std::integral_constant<int, 6>{});
+                                    }
+                                };
+                                if (use_compact) {
+                                    launch_hermite(
+                                        std::integral_constant<int, kDfHermiteCompactPoolDoubles>{});
                                 } else {
-                                    df_3c_d0_hermite_tiled_kernel<24><<<
-                                        dim3(gx, gy), kDfHermiteThreads, 0, stream>>>(
-                                        d_ab, ab.count, d_ob, ob.count, tile_p, is_xs_xx,
-                                        ab.lp, ab.mode_p,
-                                        ob.l_hi, ob.mode_hi, ob.l_lo, ob.mode_lo,
-                                        scr_mode, abs_ps, scr_thresh,
-                                        aux_cache.d_shells.data(),
-                                        aux_cache.d_prim_pairs.data(),
-                                        obs_cache.d_shells.data(),
-                                        obs_cache.d_shell_pairs.data(),
-                                        obs_cache.d_prim_pairs.data(),
-                                        rsh, prescale, tables_view,
-                                        n2, n3, d_dst);
+                                    launch_hermite(
+                                        std::integral_constant<int, kDfHermitePoolDoubles>{});
                                 }
                                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
                             } else {
@@ -3468,6 +3568,391 @@ void rys_or_general_compute3c_block_gpu(
         }
 
         cur_s1 = next_s1;
+    }
+}
+
+void eval_df3c_block_d0_strip_to_device(
+    const BasisContext& aux_basis,
+    const BasisContext& obs_basis,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const SchwarzBounds* sb,
+    double sb_scale,
+    bool use_sb,
+    double eff_cutoff,
+    const double* host_c_shell_l1,
+    const double* dev_c_shell_l1,
+    const GpuRshParams& rsh,
+    double prescale,
+    double* d_3c_strip,
+    Workspace& ws)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    ScopedCudaDevice dev_guard(ws_impl.device_id);
+    cudaStream_t stream = ws_impl.stream;
+
+    const std::size_t strip_naux = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end);
+    const std::size_t nbf = obs_basis.nbf();
+    const std::size_t total_elems = strip_naux * nbf * nbf;
+    if (total_elems == 0) return;
+
+    LIBAOINT_CUDA_CHECK(cudaMemsetAsync(d_3c_strip, 0, total_elems * sizeof(double), stream));
+
+    auto& aux_cache = ws_impl.aux_cache_a;
+    auto& obs_cache = ws_impl.basis_cache;
+    if (obs_cache.host_shell_pairs.empty()) return;
+
+    const double abs_ps = std::abs(prescale);
+    if (rsh.is_zero() || !(abs_ps > 0.0)) return;
+
+    const bool has_sb_d0 =
+        use_sb && (eff_cutoff > 0.0) && (sb != nullptr) && sb->has_aux();
+    const bool have_dev_l1 = has_sb_d0 && (host_c_shell_l1 == nullptr) && (dev_c_shell_l1 != nullptr);
+    const GpuD0ScreenMode scr_mode =
+        has_sb_d0 ? GpuD0ScreenMode::schwarz : GpuD0ScreenMode::none;
+    const double scr_thresh = has_sb_d0 ? eff_cutoff : 0.0;
+
+    const auto& aux_sh2bf = aux_basis.shell2bf();
+    const auto& obs_sh2bf = obs_basis.shell2bf();
+    const std::size_t bf_aux_base = aux_sh2bf[static_cast<std::size_t>(aux_sh_begin)];
+
+    struct AuxBucketInfo {
+        int lp = 0;
+        GpuAxisMode mode_p = GpuAxisMode::xl_cartesian;
+        int dim_p = 1;
+        int offset = 0;
+        int count = 0;
+        double max_scr = 0.0;
+    };
+    std::array<std::vector<Df3cAuxCandD0>, 32> aux_bkt_vecs;
+    for (int sa = aux_sh_begin; sa < aux_sh_end; ++sa) {
+        const auto ia = static_cast<std::size_t>(sa);
+        const auto& sp = aux_cache.host_shells[ia];
+        if (sp.nprim_pairs <= 0) continue;
+
+        double sv = 0.0;
+        if (has_sb_d0) {
+            sv = sb->aux_schwarz_norm(sa);
+            if (!(sv * abs_ps > 0.0)) continue;
+        }
+        Df3cAuxCandD0 ac{};
+        ac.aux_sh = sa;
+        ac.r_aux = static_cast<int>(aux_sh2bf[ia] - bf_aux_base);
+        ac.scr_val = sv;
+        const int b_id = sp.l * 4 + static_cast<int>(sp.axis_mode);
+        aux_bkt_vecs[static_cast<std::size_t>(b_id)].push_back(ac);
+    }
+
+    std::vector<AuxBucketInfo> active_aux_bkts;
+    std::vector<Df3cAuxCandD0> flat_aux_cands;
+    flat_aux_cands.reserve(static_cast<std::size_t>(aux_sh_end - aux_sh_begin));
+    for (int b_id = 0; b_id < 32; ++b_id) {
+        auto& vec = aux_bkt_vecs[static_cast<std::size_t>(b_id)];
+        if (vec.empty()) continue;
+        if (has_sb_d0 && vec.size() > 1) {
+            std::stable_sort(
+                vec.begin(), vec.end(),
+                [](const Df3cAuxCandD0& a, const Df3cAuxCandD0& b) noexcept {
+                    return a.scr_val > b.scr_val;
+                });
+        }
+        const int lp = b_id / 4;
+        const auto mode_p = static_cast<GpuAxisMode>(b_id % 4);
+        AuxBucketInfo info{};
+        info.lp = lp;
+        info.mode_p = mode_p;
+        info.dim_p = gpu_axis_output_dim(lp, mode_p);
+        info.offset = static_cast<int>(flat_aux_cands.size());
+        info.count = static_cast<int>(vec.size());
+        info.max_scr = vec.front().scr_val;
+        flat_aux_cands.insert(flat_aux_cands.end(), vec.begin(), vec.end());
+        active_aux_bkts.push_back(info);
+    }
+    if (flat_aux_cands.empty()) return;
+
+    struct ObsBucketInfo {
+        int l_hi = 0;
+        GpuAxisMode mode_hi = GpuAxisMode::xl_cartesian;
+        int l_lo = 0;
+        GpuAxisMode mode_lo = GpuAxisMode::xl_cartesian;
+        int dim_cd = 1;
+        int ncart_cd = 1;
+        int offset = 0;
+        int count = 0;
+        double max_scr = 0.0;
+    };
+    std::vector<std::vector<Df3cObsPairCandD0>> obs_bkt_vecs(784);
+    std::vector<int> non_empty_obs_ids;
+    non_empty_obs_ids.reserve(32);
+
+    const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
+    for (int pair_idx = 0; pair_idx < num_obs_pairs; ++pair_idx) {
+        const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
+        if (kp.nprim_pairs <= 0) continue;
+        const int o1 = kp.i;
+        const int o2 = kp.j;
+        const auto io1 = static_cast<std::size_t>(o1);
+        const auto io2 = static_cast<std::size_t>(o2);
+
+        double c_fac = 1.0;
+        if (host_c_shell_l1 != nullptr) {
+            c_fac = std::max(host_c_shell_l1[io1], host_c_shell_l1[io2]);
+            if (!(c_fac > 0.0)) continue;
+        }
+        double sv = 0.0;
+        if (has_sb_d0) {
+            sv = sb->schwarz_norm(o1, o2) * sb_scale * c_fac;
+            if (!(sv > 0.0)) continue;
+        }
+
+        const auto& s_hi = obs_cache.host_shells[io1];
+        const auto& s_lo = obs_cache.host_shells[io2];
+        Df3cObsPairCandD0 oc{};
+        oc.obs_pair_idx = pair_idx;
+        oc.r_o1 = static_cast<int>(obs_sh2bf[io1]);
+        oc.r_o2 = static_cast<int>(obs_sh2bf[io2]);
+        oc.mirror_r_o1 = (o1 != o2) ? oc.r_o2 : -1;
+        oc.mirror_r_o2 = (o1 != o2) ? oc.r_o1 : -1;
+        oc.swapped_obs = 0u;
+        oc.scr_val = sv;
+
+        const int key_hi = s_hi.l * 4 + static_cast<int>(s_hi.axis_mode);
+        const int key_lo = s_lo.l * 4 + static_cast<int>(s_lo.axis_mode);
+        const int b_id = key_hi * 28 + key_lo;
+        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
+        if (vec.empty()) non_empty_obs_ids.push_back(b_id);
+        vec.push_back(oc);
+    }
+    if (non_empty_obs_ids.empty()) return;
+
+    std::sort(non_empty_obs_ids.begin(), non_empty_obs_ids.end());
+    std::vector<ObsBucketInfo> active_obs_bkts;
+    active_obs_bkts.reserve(non_empty_obs_ids.size());
+    std::vector<Df3cObsPairCandD0> flat_obs_cands;
+
+    for (const int b_id : non_empty_obs_ids) {
+        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
+        if (has_sb_d0 && !have_dev_l1 && vec.size() > 1) {
+            std::stable_sort(
+                vec.begin(), vec.end(),
+                [](const Df3cObsPairCandD0& a, const Df3cObsPairCandD0& b) noexcept {
+                    return a.scr_val > b.scr_val;
+                });
+        }
+        const int key_hi = b_id / 28;
+        const int key_lo = b_id % 28;
+        const int l_hi = key_hi / 4;
+        const auto mode_hi = static_cast<GpuAxisMode>(key_hi % 4);
+        const int l_lo = key_lo / 4;
+        const auto mode_lo = static_cast<GpuAxisMode>(key_lo % 4);
+
+        ObsBucketInfo info{};
+        info.l_hi = l_hi;
+        info.mode_hi = mode_hi;
+        info.l_lo = l_lo;
+        info.mode_lo = mode_lo;
+        info.dim_cd =
+            gpu_axis_output_dim(l_hi, mode_hi) * gpu_axis_output_dim(l_lo, mode_lo);
+        info.ncart_cd = gpu_ncart(l_hi) * gpu_ncart(l_lo);
+        info.offset = static_cast<int>(flat_obs_cands.size());
+        info.count = static_cast<int>(vec.size());
+        info.max_scr = have_dev_l1 ? std::numeric_limits<double>::infinity() : vec.front().scr_val;
+        flat_obs_cands.insert(flat_obs_cands.end(), vec.begin(), vec.end());
+        active_obs_bkts.push_back(info);
+    }
+
+    const GpuMathTablesView tables_view = *ws_impl.tables;
+    GpuScratchScope scratch(ws_impl.scratch_arena, stream);
+    Df3cAuxCandD0* d_aux_cands = scratch.alloc<Df3cAuxCandD0>(flat_aux_cands.size());
+    Df3cObsPairCandD0* d_obs_cands = scratch.alloc<Df3cObsPairCandD0>(flat_obs_cands.size());
+    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+        d_aux_cands, flat_aux_cands.data(),
+        flat_aux_cands.size() * sizeof(Df3cAuxCandD0),
+        cudaMemcpyHostToDevice, stream));
+    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+        d_obs_cands, flat_obs_cands.data(),
+        flat_obs_cands.size() * sizeof(Df3cObsPairCandD0),
+        cudaMemcpyHostToDevice, stream));
+
+    if (have_dev_l1) {
+        const unsigned int n_obs_u = static_cast<unsigned int>(flat_obs_cands.size());
+        const unsigned int grid = (n_obs_u + 127u) / 128u;
+        df_3c_scale_obs_cands_by_mo_l1_kernel<<<grid, 128u, 0, stream>>>(
+            d_obs_cands, static_cast<int>(n_obs_u),
+            obs_cache.d_shell_pairs.data(), dev_c_shell_l1);
+        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    }
+
+    bool need_obs_e_cache = false;
+    for (const auto& ab : active_aux_bkts) {
+        for (const auto& ob : active_obs_bkts) {
+            if (!have_dev_l1 &&
+                !pass_d0_pair_screen_device(scr_mode, ab.max_scr, ob.max_scr, abs_ps, scr_thresh)) {
+                continue;
+            }
+            const int l_cd = ob.l_hi + ob.l_lo;
+            const int L = ab.lp + l_cd;
+            if (L >= 5 && l_cd >= 1 && ab.lp <= 4 && ob.l_hi <= 4 && ob.l_lo <= 4 &&
+                L <= 10 && ob.dim_cd <= 64 &&
+                gpu_num_hermite(l_cd) * ob.dim_cd <= kDfHermiteMaxECdDoubles) {
+                need_obs_e_cache = true;
+                break;
+            }
+        }
+        if (need_obs_e_cache) break;
+    }
+    const bool have_obs_e_cache =
+        need_obs_e_cache && obs_cache.ensure_e_tilde_cache(tables_view, stream);
+    const std::int64_t* obs_e_offsets =
+        have_obs_e_cache ? obs_cache.d_pair_e_offsets.data() : nullptr;
+    const double* obs_e_tilde =
+        have_obs_e_cache ? obs_cache.d_e_tilde.data() : nullptr;
+
+    const unsigned int max_high_l_blocks = static_cast<unsigned int>(
+        std::max(1, 32 * ws_impl.multi_processor_count));
+    double* d_high_cart = nullptr;
+    double* d_high_xform = nullptr;
+    std::size_t alloc_high_elems = 0;
+
+    for (const auto& ab : active_aux_bkts) {
+        for (const auto& ob : active_obs_bkts) {
+            if (!have_dev_l1 &&
+                !pass_d0_pair_screen_device(scr_mode, ab.max_scr, ob.max_scr, abs_ps, scr_thresh)) {
+                continue;
+            }
+
+            const Df3cAuxCandD0* d_ab = d_aux_cands + ab.offset;
+            const Df3cObsPairCandD0* d_ob = d_obs_cands + ob.offset;
+            const int l_cd = ob.l_hi + ob.l_lo;
+            const int L = ab.lp + l_cd;
+            const int e_cd_sz = gpu_num_hermite(l_cd) * ob.dim_cd;
+
+            if (L == 0) {
+                const dim3 block(16u, 8u);
+                const unsigned int gx = static_cast<unsigned int>((ob.count + 15) / 16);
+                const unsigned int gy = std::min<unsigned int>(
+                    65535u, static_cast<unsigned int>((ab.count + 7) / 8));
+                df_3c_d0_sss_2d_kernel<<<dim3(gx, gy), block, 0, stream>>>(
+                    d_ab, ab.count, d_ob, ob.count, /*aux_on_bra=*/true,
+                    scr_mode, abs_ps, scr_thresh,
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    rsh, prescale, nbf, nbf, d_3c_strip);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            } else if (L <= 4) {
+                const dim3 block(16u, 8u);
+                const unsigned int gx = static_cast<unsigned int>((ob.count + 15) / 16);
+                const unsigned int gy = std::min<unsigned int>(
+                    65535u, static_cast<unsigned int>((ab.count + 7) / 8));
+                df_3c_d0_low_l_2d_kernel<<<dim3(gx, gy), block, 0, stream>>>(
+                    d_ab, ab.count, d_ob, ob.count, /*aux_on_bra=*/true,
+                    scr_mode, abs_ps, scr_thresh,
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shells.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    rsh, prescale, tables_view, nbf, nbf, d_3c_strip);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            } else if (ab.lp <= 4 && ob.l_hi <= 4 && ob.l_lo <= 4 && L <= 10 &&
+                       ob.dim_cd <= 64 && e_cd_sz <= kDfHermiteMaxECdDoubles) {
+                const bool use_compact =
+                    (e_cd_sz <= 512 && L <= 6 &&
+                     e_cd_sz + 8 * gpu_num_hermite(L) <= kDfHermiteCompactPoolDoubles);
+                auto launch_hermite = [&](auto pool_tag) {
+                    constexpr int kPool = decltype(pool_tag)::value;
+                    auto launch_cfg = [&](auto ntx_tag, auto cpt_tag, auto maxr_tag) {
+                        constexpr int kNtx = decltype(ntx_tag)::value;
+                        constexpr int kCpt = decltype(cpt_tag)::value;
+                        constexpr int kMaxR = decltype(maxr_tag)::value;
+                        constexpr int kMaxM = (kDfHermiteThreads / kNtx) * kMaxR;
+                        const int tile_p =
+                            std::clamp(kMaxM / std::max(1, ab.dim_p), 1, 32);
+                        const unsigned int gx = static_cast<unsigned int>(ob.count);
+                        const unsigned int gy = std::min<unsigned int>(
+                            65535u,
+                            static_cast<unsigned int>((ab.count + tile_p - 1) / tile_p));
+                        df_3c_d0_hermite_tiled_kernel<kPool, kNtx, kCpt, kMaxR><<<
+                            dim3(gx, gy), kDfHermiteThreads, 0, stream>>>(
+                            d_ab, ab.count, d_ob, ob.count, tile_p, /*aux_on_bra=*/true,
+                            ab.lp, ab.mode_p,
+                            ob.l_hi, ob.mode_hi, ob.l_lo, ob.mode_lo,
+                            scr_mode, abs_ps, scr_thresh,
+                            aux_cache.d_shells.data(),
+                            aux_cache.d_prim_pairs.data(),
+                            obs_cache.d_shells.data(),
+                            obs_cache.d_shell_pairs.data(),
+                            obs_cache.d_prim_pairs.data(),
+                            obs_e_offsets, obs_e_tilde,
+                            rsh, prescale, tables_view,
+                            nbf, nbf, d_3c_strip);
+                    };
+                    if (ob.dim_cd <= 4) {
+                        launch_cfg(
+                            std::integral_constant<int, 4>{},
+                            std::integral_constant<int, 1>{},
+                            std::integral_constant<int, 8>{});
+                    } else if (ob.dim_cd <= 16) {
+                        launch_cfg(
+                            std::integral_constant<int, 8>{},
+                            std::integral_constant<int, 2>{},
+                            std::integral_constant<int, 10>{});
+                    } else if (ob.dim_cd <= 32) {
+                        launch_cfg(
+                            std::integral_constant<int, 16>{},
+                            std::integral_constant<int, 2>{},
+                            std::integral_constant<int, 10>{});
+                    } else {
+                        launch_cfg(
+                            std::integral_constant<int, 16>{},
+                            std::integral_constant<int, 4>{},
+                            std::integral_constant<int, 6>{});
+                    }
+                };
+                if (use_compact) {
+                    launch_hermite(
+                        std::integral_constant<int, kDfHermiteCompactPoolDoubles>{});
+                } else {
+                    launch_hermite(
+                        std::integral_constant<int, kDfHermitePoolDoubles>{});
+                }
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            } else {
+                const std::size_t n_pairs =
+                    static_cast<std::size_t>(ob.count) * static_cast<std::size_t>(ab.count);
+                const int ncart3 = gpu_ncart(ab.lp) * ob.ncart_cd;
+                unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_pairs, max_high_l_blocks));
+                std::size_t stride = 0;
+                if (ncart3 > 1536) {
+                    stride = static_cast<std::size_t>(ncart3);
+                    const unsigned int mem_cap = static_cast<unsigned int>(
+                        std::max<std::size_t>(1u, kMaxDfDeviceDoubles / (2u * stride)));
+                    grid = std::min(grid, mem_cap);
+                    const std::size_t need = static_cast<std::size_t>(grid) * stride;
+                    if (need > alloc_high_elems) {
+                        d_high_cart = scratch.alloc<double>(need);
+                        d_high_xform = scratch.alloc<double>(need);
+                        alloc_high_elems = need;
+                    }
+                }
+                df_3c_d0_high_l_2d_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
+                    d_ab, ab.count, d_ob, ob.count, /*aux_on_bra=*/true,
+                    scr_mode, abs_ps, scr_thresh,
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shells.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    rsh, prescale, tables_view,
+                    nbf, nbf,
+                    d_high_cart, d_high_xform, stride,
+                    d_3c_strip);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
+        }
     }
 }
 

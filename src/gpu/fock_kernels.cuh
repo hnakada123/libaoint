@@ -317,34 +317,59 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
             const double ex41 = 1.0 / (bp.zeta + kp.zeta);
             const double rho = bp.zeta * kp.zeta * ex41;
             const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
 
-            const int total_roots = fill_rys_rsh_roots_device(
-                kNRoots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
+            if constexpr (La == 0 && Lb == 0 && Lc == 0 && Ld == 0) {
+                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+                auto boys_f0 = [](double t) noexcept -> double {
+                    if (t < 1e-4) {
+                        return std::fma(
+                            t,
+                            std::fma(t, std::fma(t, std::fma(t, 1.0 / 216.0, -1.0 / 42.0), 0.1), -1.0 / 3.0),
+                            1.0);
+                    }
+                    if (t >= kGpuBoysExactMidTMax) {
+                        return 0.5 * std::sqrt(kGpuPi / t);
+                    }
+                    const double st = std::sqrt(t);
+                    return (0.5 * kGpuSqrtPi / st) * std::erf(st);
+                };
+                if (rsh.has_full) {
+                    eri0[0] = std::fma(base_pref * rsh.full_scale, boys_f0(T), eri0[0]);
+                }
+                if (rsh.has_lr) {
+                    const double theta2 = rsh.omega2 / (rsh.omega2 + rho);
+                    if (theta2 > 0.0) {
+                        eri0[0] = std::fma(
+                            base_pref * (rsh.erf_scale * std::sqrt(theta2)),
+                            boys_f0(theta2 * T),
+                            eri0[0]);
+                    }
+                }
+            } else {
+                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
+                const int total_roots = fill_rys_rsh_roots_device(
+                    kNRoots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
 
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
+                const double ex41h = 0.5 * ex41;
+                const double b10t = bp.zeta * kp.half_inv * ex41;
+                const double bp01t = kp.zeta * bp.half_inv * ex41;
+                const double cx[3] = {
+                    bp.zeta * pqx * ex41,
+                    bp.zeta * pqy * ex41,
+                    bp.zeta * pqz * ex41,
+                };
+                const double cpx[3] = {
+                    kp.zeta * pqx * ex41,
+                    kp.zeta * pqy * ex41,
+                    kp.zeta * pqz * ex41,
+                };
 
-            for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
+                for (int r = 0; r < total_roots; ++r) {
+                    const double tr = t2_arr[r];
+                    const double b00 = ex41h * tr;
+                    const double b10 = std::fma(-b10t, tr, kp.half_inv);
+                    const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
 
-                if constexpr (La == 0 && Lb == 0 && Lc == 0 && Ld == 0) {
-                    eri0[0] += prefW_arr[r];
-                } else {
                     build_rys_vrr_1d_device(
                         La, Lb, Lc, Ld, 1.0,
                         std::fma(cx[0], tr, kp.minus_first[0]),
@@ -425,6 +450,14 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
     const auto off_l = static_cast<std::size_t>(sl.bf_offset);
     const std::size_t mat_elems = nbf * nbf;
 
+    const int d0 = si.dim_out;
+    const int d1 = sj.dim_out;
+    const int d2 = sk.dim_out;
+    const int d3 = sl.dim_out;
+    const int s_c = d3;
+    const int s_b = d2 * d3;
+    const int s_a = d1 * s_b;
+
     for (std::size_t dm = 0; dm < ndens; ++dm) {
         const double* D = D_batch + dm * mat_elems;
         const bool d_is_sym =
@@ -432,24 +465,207 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
         double* J = (J_batch != nullptr) ? (J_batch + dm * mat_elems) : nullptr;
         double* K = (K_batch != nullptr) ? (K_batch + dm * mat_elems) : nullptr;
 
-        int m = 0;
-        for (int a = 0; a < si.dim_out; ++a) {
-            const std::size_t mu = off_i + static_cast<std::size_t>(a);
-            for (int b = 0; b < sj.dim_out; ++b) {
-                const std::size_t nu = off_j + static_cast<std::size_t>(b);
-                double j_ij_acc = 0.0;
-                for (int c = 0; c < sk.dim_out; ++c) {
-                    const std::size_t kap = off_k + static_cast<std::size_t>(c);
-                    for (int d = 0; d < sl.dim_out; ++d, ++m) {
+        // Zero-extra-storage coalesced J & K scatter: reduces software 64-bit CAS
+        // atomicAdd count by 3x-7.7x vs element-by-element scatter on sm_61.
+        if (J != nullptr) {
+            for (int a = 0; a < d0; ++a) {
+                const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                for (int b = 0; b < d1; ++b) {
+                    const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                    const double* g_ab = eri_out + a * s_a + b * s_b;
+                    double acc = 0.0;
+                    for (int c = 0; c < d2; ++c) {
+                        const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                        for (int d = 0; d < d3; ++d) {
+                            const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                            const double d_kl = d_is_sym
+                                ? (2.0 * gpu_ldg(D + kap * nbf + lam))
+                                : (gpu_ldg(D + kap * nbf + lam) + gpu_ldg(D + lam * nbf + kap));
+                            acc = std::fma(g_ab[c * s_c + d], d_kl, acc);
+                        }
+                    }
+                    const double val = scale * acc;
+                    if (val != 0.0) gpu_atomic_add_f64(J + mu * nbf + nu, val);
+                }
+            }
+            for (int c = 0; c < d2; ++c) {
+                const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                for (int d = 0; d < d3; ++d) {
+                    const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                    const int cd_off = c * s_c + d;
+                    double acc = 0.0;
+                    for (int a = 0; a < d0; ++a) {
+                        const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                        for (int b = 0; b < d1; ++b) {
+                            const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                            const double d_ij = d_is_sym
+                                ? (2.0 * gpu_ldg(D + mu * nbf + nu))
+                                : (gpu_ldg(D + mu * nbf + nu) + gpu_ldg(D + nu * nbf + mu));
+                            acc = std::fma(eri_out[a * s_a + b * s_b + cd_off], d_ij, acc);
+                        }
+                    }
+                    const double val = scale * acc;
+                    if (val != 0.0) gpu_atomic_add_f64(J + kap * nbf + lam, val);
+                }
+            }
+        }
+
+        if (K != nullptr) {
+            if (d_is_sym) {
+                for (int a = 0; a < d0; ++a) {
+                    const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                    const int a_off = a * s_a;
+                    for (int c = 0; c < d2; ++c) {
+                        const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                        const int ac_off = a_off + c * s_c;
+                        double acc = 0.0;
+                        for (int b = 0; b < d1; ++b) {
+                            const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                            const double* g_abc = eri_out + ac_off + b * s_b;
+                            for (int d = 0; d < d3; ++d) {
+                                const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                                acc = std::fma(g_abc[d], gpu_ldg(D + nu * nbf + lam), acc);
+                            }
+                        }
+                        const double val = scale * acc;
+                        if (val != 0.0) gpu_atomic_add_f64(K + mu * nbf + kap, val);
+                    }
+                    for (int d = 0; d < d3; ++d) {
                         const std::size_t lam = off_l + static_cast<std::size_t>(d);
-                        scatter_fock_element_atomic_device(
-                            nbf, mu, nu, kap, lam,
-                            scale * eri_out[m], D, d_is_sym, J, K,
-                            (J != nullptr) ? &j_ij_acc : nullptr);
+                        const int ad_off = a_off + d;
+                        double acc = 0.0;
+                        for (int b = 0; b < d1; ++b) {
+                            const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                            const int abd_off = ad_off + b * s_b;
+                            for (int c = 0; c < d2; ++c) {
+                                const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                                acc = std::fma(
+                                    eri_out[abd_off + c * s_c], gpu_ldg(D + nu * nbf + kap), acc);
+                            }
+                        }
+                        const double val = scale * acc;
+                        if (val != 0.0) gpu_atomic_add_f64(K + mu * nbf + lam, val);
                     }
                 }
-                if (J != nullptr && j_ij_acc != 0.0) {
-                    gpu_atomic_add_f64(J + mu * nbf + nu, j_ij_acc);
+                for (int b = 0; b < d1; ++b) {
+                    const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                    const int b_off = b * s_b;
+                    for (int c = 0; c < d2; ++c) {
+                        const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                        const int bc_off = b_off + c * s_c;
+                        double acc = 0.0;
+                        for (int a = 0; a < d0; ++a) {
+                            const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                            const double* g_abc = eri_out + a * s_a + bc_off;
+                            for (int d = 0; d < d3; ++d) {
+                                const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                                acc = std::fma(g_abc[d], gpu_ldg(D + mu * nbf + lam), acc);
+                            }
+                        }
+                        const double val = scale * acc;
+                        if (val != 0.0) gpu_atomic_add_f64(K + nu * nbf + kap, val);
+                    }
+                    for (int d = 0; d < d3; ++d) {
+                        const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                        const int bd_off = b_off + d;
+                        double acc = 0.0;
+                        for (int a = 0; a < d0; ++a) {
+                            const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                            const int abd_off = a * s_a + bd_off;
+                            for (int c = 0; c < d2; ++c) {
+                                const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                                acc = std::fma(
+                                    eri_out[abd_off + c * s_c], gpu_ldg(D + mu * nbf + kap), acc);
+                            }
+                        }
+                        const double val = scale * acc;
+                        if (val != 0.0) gpu_atomic_add_f64(K + nu * nbf + lam, val);
+                    }
+                }
+            } else {
+                for (int a = 0; a < d0; ++a) {
+                    const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                    const int a_off = a * s_a;
+                    for (int c = 0; c < d2; ++c) {
+                        const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                        const int ac_off = a_off + c * s_c;
+                        double acc0 = 0.0, acc1 = 0.0;
+                        for (int b = 0; b < d1; ++b) {
+                            const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                            const double* g_abc = eri_out + ac_off + b * s_b;
+                            for (int d = 0; d < d3; ++d) {
+                                const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                                const double g = g_abc[d];
+                                acc0 = std::fma(g, gpu_ldg(D + nu * nbf + lam), acc0);
+                                acc1 = std::fma(g, gpu_ldg(D + lam * nbf + nu), acc1);
+                            }
+                        }
+                        const double v0 = scale * acc0;
+                        const double v1 = scale * acc1;
+                        if (v0 != 0.0) gpu_atomic_add_f64(K + mu * nbf + kap, v0);
+                        if (v1 != 0.0) gpu_atomic_add_f64(K + kap * nbf + mu, v1);
+                    }
+                    for (int d = 0; d < d3; ++d) {
+                        const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                        const int ad_off = a_off + d;
+                        double acc0 = 0.0, acc1 = 0.0;
+                        for (int b = 0; b < d1; ++b) {
+                            const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                            const int abd_off = ad_off + b * s_b;
+                            for (int c = 0; c < d2; ++c) {
+                                const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                                const double g = eri_out[abd_off + c * s_c];
+                                acc0 = std::fma(g, gpu_ldg(D + nu * nbf + kap), acc0);
+                                acc1 = std::fma(g, gpu_ldg(D + kap * nbf + nu), acc1);
+                            }
+                        }
+                        const double v0 = scale * acc0;
+                        const double v1 = scale * acc1;
+                        if (v0 != 0.0) gpu_atomic_add_f64(K + mu * nbf + lam, v0);
+                        if (v1 != 0.0) gpu_atomic_add_f64(K + lam * nbf + mu, v1);
+                    }
+                }
+                for (int b = 0; b < d1; ++b) {
+                    const std::size_t nu = off_j + static_cast<std::size_t>(b);
+                    const int b_off = b * s_b;
+                    for (int c = 0; c < d2; ++c) {
+                        const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                        const int bc_off = b_off + c * s_c;
+                        double acc0 = 0.0, acc1 = 0.0;
+                        for (int a = 0; a < d0; ++a) {
+                            const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                            const double* g_abc = eri_out + a * s_a + bc_off;
+                            for (int d = 0; d < d3; ++d) {
+                                const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                                const double g = g_abc[d];
+                                acc0 = std::fma(g, gpu_ldg(D + mu * nbf + lam), acc0);
+                                acc1 = std::fma(g, gpu_ldg(D + lam * nbf + mu), acc1);
+                            }
+                        }
+                        const double v0 = scale * acc0;
+                        const double v1 = scale * acc1;
+                        if (v0 != 0.0) gpu_atomic_add_f64(K + nu * nbf + kap, v0);
+                        if (v1 != 0.0) gpu_atomic_add_f64(K + kap * nbf + nu, v1);
+                    }
+                    for (int d = 0; d < d3; ++d) {
+                        const std::size_t lam = off_l + static_cast<std::size_t>(d);
+                        const int bd_off = b_off + d;
+                        double acc0 = 0.0, acc1 = 0.0;
+                        for (int a = 0; a < d0; ++a) {
+                            const std::size_t mu = off_i + static_cast<std::size_t>(a);
+                            const int abd_off = a * s_a + bd_off;
+                            for (int c = 0; c < d2; ++c) {
+                                const std::size_t kap = off_k + static_cast<std::size_t>(c);
+                                const double g = eri_out[abd_off + c * s_c];
+                                acc0 = std::fma(g, gpu_ldg(D + mu * nbf + kap), acc0);
+                                acc1 = std::fma(g, gpu_ldg(D + kap * nbf + mu), acc1);
+                            }
+                        }
+                        const double v0 = scale * acc0;
+                        const double v1 = scale * acc1;
+                        if (v0 != 0.0) gpu_atomic_add_f64(K + nu * nbf + lam, v0);
+                        if (v1 != 0.0) gpu_atomic_add_f64(K + lam * nbf + nu, v1);
+                    }
                 }
             }
         }

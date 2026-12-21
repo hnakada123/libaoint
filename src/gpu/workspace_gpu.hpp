@@ -25,7 +25,15 @@
 
 namespace libaoint::gpu::detail {
 
+struct GpuETildePrimTask {
+    std::int64_t dst_offset = 0;
+    int pair_idx = 0;
+    int prim_offset = 0;
+};
+
 struct DeviceBasisCache {
+    static constexpr std::size_t kMaxCachedETildeDoubles = 32u * 1024u * 1024u;  // 256 MB cap
+
     int device_id = 0;
     int multi_processor_count = 1;
     const GpuMathTablesView* tables = nullptr;
@@ -54,17 +62,29 @@ struct DeviceBasisCache {
     std::vector<double> host_bucket_max_d1_norm;  // [kNumAmBuckets]
     std::vector<double> host_bucket_max_d2_norm;  // [kNumAmBuckets]
     std::vector<int> host_tri_to_pair_idx;        // [nshells*(nshells+1)/2] -> flat index or -1
+    std::vector<GpuShellData> host_shells;
     std::vector<GpuShellPairEntry> host_shell_pairs;
 
     DeviceBuffer<GpuShellData> d_shells;
     DeviceBuffer<GpuRysPreparedPair> d_prim_pairs;
     DeviceBuffer<GpuShellPairEntry> d_shell_pairs;
 
+    // Lazy bounded-VRAM persistent unsigned AO-Hermite `\tilde{E}` cache for `li, lj <= 4`.
+    bool e_tilde_ready = false;
+    bool e_tilde_available = false;
+    std::vector<std::int64_t> host_pair_e_offsets;
+    DeviceBuffer<std::int64_t> d_pair_e_offsets;
+    DeviceBuffer<GpuETildePrimTask> d_e_tilde_tasks;
+    DeviceBuffer<double> d_e_tilde;
+
     explicit DeviceBasisCache(int dev_id) noexcept
         : device_id(dev_id),
           d_shells(dev_id),
           d_prim_pairs(dev_id),
-          d_shell_pairs(dev_id)
+          d_shell_pairs(dev_id),
+          d_pair_e_offsets(dev_id),
+          d_e_tilde_tasks(dev_id),
+          d_e_tilde(dev_id)
     {
     }
 
@@ -87,11 +107,22 @@ struct DeviceBasisCache {
         host_bucket_max_d1_norm.clear();
         host_bucket_max_d2_norm.clear();
         host_tri_to_pair_idx.clear();
+        host_shells.clear();
         host_shell_pairs.clear();
         d_shells.release();
         d_prim_pairs.release();
         d_shell_pairs.release();
+        e_tilde_ready = false;
+        e_tilde_available = false;
+        host_pair_e_offsets.clear();
+        d_pair_e_offsets.release();
+        d_e_tilde_tasks.release();
+        d_e_tilde.release();
     }
+
+    bool ensure_e_tilde_cache(
+        const GpuMathTablesView& tables_view,
+        cudaStream_t stream);
 
     void prepare(
         const BasisContext& basis,

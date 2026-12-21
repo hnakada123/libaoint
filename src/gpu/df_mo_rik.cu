@@ -39,7 +39,7 @@ namespace detail {
 
 namespace {
 
-inline constexpr std::size_t kMaxRiKHalfTransformDoubles = 16u << 20;  // 16M doubles (128 MB)
+inline constexpr std::size_t kMaxRiKHalfTransformDoubles = 64u << 20;  // 64M doubles (512 MB)
 inline constexpr std::size_t kRiKMetricTileRows = 128u;
 
 // ---------------------------------------------------------------------------
@@ -933,7 +933,7 @@ void rys_or_general_contract_3c_ri_exchange_batch_gpu(
     std::unique_ptr<SchwarzBounds> auto_sb;
     const SchwarzBounds* sb = ext_sb;
     double sb_scale = 1.0;
-    if (!io_is_device && sb == nullptr && eff_cutoff > 0.0 &&
+    if (sb == nullptr && eff_cutoff > 0.0 &&
         ev.screening_method() != ScreeningMethod::Invalid &&
         rsh_is_definite_sign(rsh)) {
         auto_sb = build_auto_3c_rsh_schwarz_bounds(
@@ -961,7 +961,7 @@ void rys_or_general_contract_3c_ri_exchange_batch_gpu(
         stream, /*required_schwarz_deriv_order=*/0);
     if (obs_cache.host_shell_pairs.empty()) return;
 
-    const bool use_sb = !io_is_device && (eff_cutoff > 0.0 && sb != nullptr && sb->has_aux());
+    const bool use_sb = (eff_cutoff > 0.0 && sb != nullptr && sb->has_aux());
     const int nsh_aux = aux_basis.nshells();
     const auto& aux_sh2bf = aux_basis.shell2bf();
 

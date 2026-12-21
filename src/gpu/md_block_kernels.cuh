@@ -23,6 +23,12 @@ namespace libaoint::gpu::detail {
 #define LIBAOINT_GPU_UNROLL
 #endif
 
+#if defined(__NVCC__) || defined(__CUDA_ARCH__)
+#define LIBAOINT_GPU_NOINLINE __noinline__
+#else
+#define LIBAOINT_GPU_NOINLINE
+#endif
+
 // For `0 <= i <= 4, 0 <= j <= 4, 0 <= t <= 8`, `gen_hermite_e_offset(4, 4, 8) == 188 < 192`.
 inline constexpr int kSmallHermiteEAxisStride4 = 192;
 
@@ -127,7 +133,7 @@ struct GpuAuxSparseEHat {
     double val[64]{};
 };
 
-LIBAOINT_GPU_HOST_DEVICE inline void init_small_axis_csr_serial_device(
+LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_NOINLINE inline void init_small_axis_csr_serial_device(
     int l,
     GpuAxisMode mode,
     const ::libaoint::detail::GpuFusedTransformTables& ftab,
@@ -185,7 +191,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void init_small_axis_csr_serial_device(
     }
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline void init_aux_sparse_ehat_serial_device(
+LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_NOINLINE inline void init_aux_sparse_ehat_serial_device(
     const GpuSmallAxisCsr& csr,
     double* __restrict__ e1d_scratch,
     GpuAuxSparseEHat& out) noexcept
@@ -370,6 +376,77 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_serial_device(
         L, *tables.hermite12, G, pq, R_out);
 }
 
+// Compact 5-element (`0 <= L <= 4`) Boys + serial tetrahedral Hermite `R` evaluator
+// with minimal register footprint (`0 B` local spills on `sm_61`) for 1-thread-per-pair
+// low-L RI-J J-Engine loops.
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r4_serial_device(
+    int L,
+    double rho,
+    const double pq[3],
+    double base_pref,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ R_out) noexcept
+{
+    const double T =
+        rho * std::fma(pq[0], pq[0], std::fma(pq[1], pq[1], pq[2] * pq[2]));
+    double F[5];
+    double G[5];
+
+    if (rsh.has_full) {
+        const double fac0 = base_pref * rsh.full_scale;
+        if (T >= kGpuBoysExactMidTMax) {
+            const double invT = 1.0 / T;
+            const double step = (-rho) * invT;
+            double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invT));
+            G[0] = rm;
+            for (int m = 0; m < L; ++m) {
+                rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                G[m + 1] = rm;
+            }
+        } else {
+            boys_func_exact_device(T, L, F, tables.boys_grid_cheb);
+            double fac = fac0;
+            const double neg2r = -2.0 * rho;
+            for (int m = 0; m <= L; ++m) {
+                G[m] = fac * F[m];
+                fac *= neg2r;
+            }
+        }
+    } else {
+        for (int m = 0; m <= L; ++m) G[m] = 0.0;
+    }
+
+    if (rsh.has_lr) {
+        const double theta2 = rsh.omega2 / (rsh.omega2 + rho);
+        if (theta2 > 0.0) {
+            const double Te = theta2 * T;
+            const double fac0 = base_pref * (rsh.erf_scale * std::sqrt(theta2));
+            if (Te >= kGpuBoysExactMidTMax) {
+                const double invTe = 1.0 / Te;
+                const double step = (-rho * theta2) * invTe;
+                double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invTe));
+                G[0] += rm;
+                for (int m = 0; m < L; ++m) {
+                    rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                    G[m + 1] += rm;
+                }
+            } else {
+                boys_func_exact_device(Te, L, F, tables.boys_grid_cheb);
+                double fac = fac0;
+                const double neg2r = -2.0 * rho * theta2;
+                for (int m = 0; m <= L; ++m) {
+                    G[m] = std::fma(fac, F[m], G[m]);
+                    fac *= neg2r;
+                }
+            }
+        }
+    }
+
+    ::libaoint::engine::scalar_math::eval_tetrahedral_hermite_r_inplace_scalar(
+        L, *tables.hermite12, G, pq, R_out);
+}
+
 #if defined(__CUDACC__) || defined(__CUDA__)
 
 // Block-cooperative in-place tetrahedral Hermite recurrence `s_R[0 .. nherm(L)-1]`
@@ -473,7 +550,7 @@ __device__ inline void eval_rsh_hermite_r12_warp_device(
 // Fills `s_E_pair[q * (dim1 * dim2) + a * dim2 + b]` (`0 <= q < nherm_pair`)
 // with `(ket_sign ? (-1)^{|q|} : 1) * extra_scale * pp.pref * (T_1 \otimes T_2) E^{12}_q`.
 // `e_ax_scratch` requires `3 * e_ax_stride` doubles (`e_ax_stride >= 192` for `l1,l2 <= 4`).
-__device__ inline void build_pair_ao_hermite_block_device(
+__device__ LIBAOINT_GPU_NOINLINE inline void build_pair_ao_hermite_block_device(
     const GpuSmallAxisCsr& csr1,
     const GpuSmallAxisCsr& csr2,
     const GpuRysPreparedPair& pp,
@@ -542,10 +619,92 @@ __device__ inline void build_pair_ao_hermite_block_device(
     __syncthreads();
 }
 
+// Loads pre-cached unsigned `\tilde{E}` (`[nherm_pair, dim12]`) from `g_e_prim`
+// into shared memory `s_E_pair`, applying `extra_scale` and optional `ket_sign`.
+__device__ inline void load_cached_pair_ao_hermite_block_device(
+    const double* __restrict__ g_e_prim,
+    int dim12,
+    int nherm_pair,
+    double extra_scale,
+    bool ket_sign,
+    const std::uint8_t s_tuv[][3],
+    double* __restrict__ s_E_pair) noexcept
+{
+    const int tid =
+        static_cast<int>(threadIdx.x) + static_cast<int>(threadIdx.y * blockDim.x);
+    const int nthreads = static_cast<int>(blockDim.x * blockDim.y);
+    const int total = nherm_pair * dim12;
+    if (!ket_sign) {
+        if (extra_scale == 1.0) {
+            for (int idx = tid; idx < total; idx += nthreads) {
+                s_E_pair[idx] = gpu_ldg(g_e_prim + idx);
+            }
+        } else {
+            for (int idx = tid; idx < total; idx += nthreads) {
+                s_E_pair[idx] = extra_scale * gpu_ldg(g_e_prim + idx);
+            }
+        }
+    } else {
+        for (int idx = tid; idx < total; idx += nthreads) {
+            const int q = idx / dim12;
+            const int parity = (static_cast<int>(s_tuv[q][0]) +
+                                static_cast<int>(s_tuv[q][1]) +
+                                static_cast<int>(s_tuv[q][2])) & 1;
+            const double sc = parity ? -extra_scale : extra_scale;
+            s_E_pair[idx] = sc * gpu_ldg(g_e_prim + idx);
+        }
+    }
+    __syncthreads();
+}
+
+// Loads a strip of `ao_cnt` AO columns `[ao_beg, ao_beg + ao_cnt)` from pre-cached
+// unsigned `g_e_prim` (`[nherm_pair, dim12]`) into `s_strip[q * ao_cnt + da]`.
+__device__ inline void load_cached_pair_ao_hermite_strip_block_device(
+    const double* __restrict__ g_e_prim,
+    int dim12,
+    int nherm_pair,
+    int ao_beg,
+    int ao_cnt,
+    double extra_scale,
+    bool ket_sign,
+    const std::uint8_t s_tuv[][3],
+    double* __restrict__ s_strip) noexcept
+{
+    const int tid = static_cast<int>(threadIdx.x);
+    const int bdim = static_cast<int>(blockDim.x);
+    const int total = nherm_pair * ao_cnt;
+    if (!ket_sign) {
+        if (extra_scale == 1.0) {
+            for (int idx = tid; idx < total; idx += bdim) {
+                const int q = idx / ao_cnt;
+                const int da = idx % ao_cnt;
+                s_strip[idx] = gpu_ldg(g_e_prim + q * dim12 + ao_beg + da);
+            }
+        } else {
+            for (int idx = tid; idx < total; idx += bdim) {
+                const int q = idx / ao_cnt;
+                const int da = idx % ao_cnt;
+                s_strip[idx] = extra_scale * gpu_ldg(g_e_prim + q * dim12 + ao_beg + da);
+            }
+        }
+    } else {
+        for (int idx = tid; idx < total; idx += bdim) {
+            const int q = idx / ao_cnt;
+            const int da = idx % ao_cnt;
+            const int parity = (static_cast<int>(s_tuv[q][0]) +
+                                static_cast<int>(s_tuv[q][1]) +
+                                static_cast<int>(s_tuv[q][2])) & 1;
+            const double sc = parity ? -extra_scale : extra_scale;
+            s_strip[idx] = sc * gpu_ldg(g_e_prim + q * dim12 + ao_beg + da);
+        }
+    }
+    __syncthreads();
+}
+
 // Builds a strip of `ao_cnt` AO columns `[ao_beg, ao_beg + ao_cnt)` of `\tilde{E}`
 // (`s_strip[q * ao_cnt + da]`, `0 <= q < nherm_pair, 0 <= da < ao_cnt`) from pre-built
 // 1D Hermite axes `e_ax[3 * e_ax_stride]`. Used by `eri4c_block_d0_hermite_large_quartet_kernel`.
-__device__ inline void build_pair_ao_hermite_strip7_from_eax_block_device(
+__device__ LIBAOINT_GPU_NOINLINE inline void build_pair_ao_hermite_strip7_from_eax_block_device(
     const GpuSmallAxisCsr& csr1,
     const GpuSmallAxisCsr& csr2,
     double scaled_pref,

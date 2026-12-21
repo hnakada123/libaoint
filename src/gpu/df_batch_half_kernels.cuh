@@ -108,6 +108,26 @@ __device__ inline void transform_df3c_half_axis_block_device(
 }
 #endif
 
+// Evaluates a symmetric 3-centre `d0` strip `(P | mu nu)` (`[strip_naux, nbf, nbf]`)
+// for `P in [aux_sh_begin, aux_sh_end)` directly into device buffer `d_3c_strip`
+// using the fast cached-`E_tilde` 2D tiled AO-Hermite kernels.
+// Precondition: `ws_impl.aux_cache_a` and `ws_impl.basis_cache` are already prepared.
+void eval_df3c_block_d0_strip_to_device(
+    const BasisContext& aux_basis,
+    const BasisContext& obs_basis,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const SchwarzBounds* sb,
+    double sb_scale,
+    bool use_sb,
+    double eff_cutoff,
+    const double* host_c_shell_l1,
+    const double* dev_c_shell_l1,
+    const GpuRshParams& rsh,
+    double prescale,
+    double* d_3c_strip,
+    Workspace& ws);
+
 // Evaluates `B_chunk[P_rel, mu, m] = sum_nu (P | mu nu) * d_C_sub[nu, m]` for
 // `P in [aux_sh_begin, aux_sh_end)` directly into device buffer `d_B_chunk_out`
 // (`chunk_naux * obs_basis.nbf() * sub_nmo` doubles, zero-initialized on stream).
