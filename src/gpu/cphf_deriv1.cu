@@ -16,6 +16,7 @@
 
 #include "ao_transform.cuh"
 #include "cphf_deriv1_kernels.cuh"
+#include "deriv_hermite_kernels.cuh"
 #include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
 #include "workspace_gpu.hpp"
@@ -1798,8 +1799,14 @@ void contract_fock_deriv1_batch_coord_range_common(
         static_cast<unsigned int>(std::max(1, 2 * ws_impl.multi_processor_count));
     constexpr std::size_t kMaxTier2CartScratchDoubles = 16u * 1024u * 1024u;
 
+    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+    const bool have_e_tilde = bcache.ensure_e_tilde_cache(tables_view, stream);
+    const unsigned int max_hermite_blocks =
+        static_cast<unsigned int>(std::max(1, 16 * ws_impl.multi_processor_count));
+
     bool need_global_vrr = false;
-    if (bcache.max_l >= 1 && (4 * bcache.max_l) > 2) {
+    const bool need_rys_scratch = (!have_e_tilde) || (bcache.max_l > 4);
+    if (need_rys_scratch && bcache.max_l >= 1 && (4 * bcache.max_l) > 2) {
         const int max_ext1 = bcache.max_l + 2;
         const int max_base1 = bcache.max_l + 1;
         if (max_ext1 * max_ext1 * max_ext1 * max_base1 > detail::kCphfFockSharedVrrMaxAxis) {
@@ -1809,7 +1816,6 @@ void contract_fock_deriv1_batch_coord_range_common(
         }
     }
 
-    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
     const bool use_schwarz_d1 =
         bcache.cached_has_schwarz && bcache.cached_has_deriv1_schwarz && (eff_cutoff > 0.0);
     const double third_eff_cutoff = eff_cutoff / 3.0;
@@ -1863,11 +1869,13 @@ void contract_fock_deriv1_batch_coord_range_common(
                     const int lc = b_ket / (detail::kGpuMaxL + 1);
                     const int ld = b_ket % (detail::kGpuMaxL + 1);
                     const int l_total = la + lb + lc + ld;
+                    const int max_l4 = std::max({la, lb, lc, ld});
+                    const bool use_hermite_bkt = have_e_tilde && (max_l4 <= 4) && (l_total > 2);
 
                     std::size_t bkt_cart_stride = 0;
                     std::size_t bkt_xform_stride = 0;
                     unsigned int max_bkt_blocks = max_sm_blocks;
-                    if (l_total > 2) {
+                    if (!use_hermite_bkt && l_total > 2) {
                         const std::size_t ncart_4 =
                             static_cast<std::size_t>(detail::gpu_ncart(la)) *
                             static_cast<std::size_t>(detail::gpu_ncart(lb)) *
@@ -1924,7 +1932,29 @@ void contract_fock_deriv1_batch_coord_range_common(
                                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
                             }
 
-                            if (l_total <= 2) {
+                            if (use_hermite_bkt) {
+                                const int max_pair_ord1 = std::max(la + lb, lc + ld) + 1;
+                                const unsigned int blocks =
+                                    std::min(window_pairs, max_hermite_blocks);
+                                if (blocks > 0) {
+                                    detail::fock_deriv1_hermite_block_kernel<<<
+                                        blocks, 128u, 0, stream>>>(
+                                        max_pair_ord1,
+                                        ws_impl.d_tasks.data(),
+                                        ws_impl.d_task_count.data(),
+                                        bcache.d_shell_pairs.data(),
+                                        bcache.d_shells.data(),
+                                        bcache.d_prim_pairs.data(),
+                                        bcache.d_pair_e_offsets.data(),
+                                        bcache.d_e_tilde.data(),
+                                        rsh, prescale, tables_view,
+                                        nbf, sub_c0, sub_c1,
+                                        cur_nd, ws_impl.d_D.data(), d_sym_ptr, single_sym,
+                                        want_J ? ws_impl.d_J.data() : nullptr,
+                                        want_K ? ws_impl.d_K.data() : nullptr);
+                                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                                }
+                            } else if (l_total <= 2) {
                                 constexpr unsigned int kT1Threads = 128u;
                                 const unsigned int t1_blocks =
                                     (window_pairs + kT1Threads - 1u) / kT1Threads;

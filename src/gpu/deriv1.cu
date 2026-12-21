@@ -13,6 +13,7 @@
 
 #include "ao_transform.cuh"
 #include "deriv1_kernels.cuh"
+#include "deriv_hermite_kernels.cuh"
 #include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
 #include "rys_device_drivers.hpp"
@@ -122,7 +123,25 @@ __global__ void deriv1_screen_bucket_window_kernel(
     };
 }
 
-__global__ void deriv1_tier1_kernel(
+template <int La, int Lb, int Lc, int Ld>
+struct Deriv1Tier1Config {
+    static constexpr int kNCart4 =
+        gpu_ncart(La) * gpu_ncart(Lb) * gpu_ncart(Lc) * gpu_ncart(Ld);
+    static constexpr int kVrrCap = deriv1_max_vrr_vol(La, Lb, Lc, Ld);
+    static constexpr bool kSharedW = (kNCart4 + 3 * kVrrCap <= 188);
+    static constexpr int kRawCols = 3 * kVrrCap + (kSharedW ? kNCart4 : 0);
+    static constexpr int kStride = kRawCols | 1;
+    static constexpr unsigned int kThreads = (kStride <= 95) ? 64u : 32u;
+    static constexpr int kMinBlocks = (kThreads * kStride * 8 <= 24576) ? 3 : 2;
+    static_assert(kThreads * kStride * sizeof(double) <= 49152u,
+                  "Tier-1 deriv1 static shared memory must stay <= 48 KB");
+};
+
+template <int La, int Lb, int Lc, int Ld>
+__global__ __launch_bounds__(
+    Deriv1Tier1Config<La, Lb, Lc, Ld>::kThreads,
+    Deriv1Tier1Config<La, Lb, Lc, Ld>::kMinBlocks)
+void deriv1_tier1_fast_kernel(
     const QuartetTask* __restrict__ tasks,
     const unsigned int* __restrict__ d_num_tasks,
     const GpuShellPairEntry* __restrict__ shell_pairs,
@@ -142,6 +161,9 @@ __global__ void deriv1_tier1_kernel(
     double k_scale,
     double* __restrict__ d_grad)
 {
+    using Cfg = Deriv1Tier1Config<La, Lb, Lc, Ld>;
+    __shared__ double s_pool[Cfg::kThreads][Cfg::kStride];
+
     const unsigned int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= *d_num_tasks) return;
 
@@ -152,17 +174,110 @@ __global__ void deriv1_tier1_kernel(
             ? true
             : ((d_sym_flags_opt != nullptr) ? (d_sym_flags_opt[1] != 0u) : host_db_sym);
 
-    const QuartetTask qt = tasks[tid];
-    double w_buf0[27];
-    double w_buf1[27];
-    double vrr_buf[3 * 36];
+    double* my_slot = s_pool[threadIdx.x];
+    double* my_w_opt = Cfg::kSharedW ? (my_slot + 3 * Cfg::kVrrCap) : nullptr;
 
-    evaluate_and_contract_deriv1_serial_device(
+    const QuartetTask qt = tasks[tid];
+    evaluate_and_contract_deriv1_tier1_static_device<La, Lb, Lc, Ld>(
         shell_pairs[qt.bra_pair_idx],
         shell_pairs[qt.ket_pair_idx],
         shells, prim_pairs, rsh, prescale, tables,
         nbf, natoms, D_alpha, da_is_sym, D_beta, db_is_sym, j_scale, k_scale,
-        w_buf0, w_buf1, vrr_buf, d_grad);
+        my_slot, my_w_opt, d_grad);
+}
+
+template <int La, int Lb, int Lc, int Ld>
+inline void launch_deriv1_tier1_if_match(
+    int la, int lb, int lc, int ld,
+    unsigned int max_tasks,
+    cudaStream_t stream,
+    const QuartetTask* d_tasks,
+    const unsigned int* d_num_tasks,
+    const GpuShellPairEntry* d_shell_pairs,
+    const GpuShellData* d_shells,
+    const GpuRysPreparedPair* d_prim_pairs,
+    const GpuRshParams& rsh,
+    double prescale,
+    const GpuMathTablesView& tables,
+    std::size_t nbf,
+    int natoms,
+    const double* d_Da,
+    const double* d_Db,
+    const std::uint8_t* d_sym,
+    bool host_da_sym,
+    bool host_db_sym,
+    double j_scale,
+    double k_scale,
+    double* d_grad)
+{
+    if (la != La || lb != Lb || lc != Lc || ld != Ld || max_tasks == 0u) return;
+    constexpr unsigned int kThreads = Deriv1Tier1Config<La, Lb, Lc, Ld>::kThreads;
+    const unsigned int blocks = (max_tasks + kThreads - 1u) / kThreads;
+    deriv1_tier1_fast_kernel<La, Lb, Lc, Ld><<<blocks, kThreads, 0, stream>>>(
+        d_tasks, d_num_tasks, d_shell_pairs, d_shells, d_prim_pairs,
+        rsh, prescale, tables, nbf, natoms,
+        d_Da, d_Db, d_sym, host_da_sym, host_db_sym, j_scale, k_scale, d_grad);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_deriv1_tier1_dispatch(
+    int la, int lb, int lc, int ld,
+    unsigned int max_tasks,
+    cudaStream_t stream,
+    const QuartetTask* d_tasks,
+    const unsigned int* d_num_tasks,
+    const GpuShellPairEntry* d_shell_pairs,
+    const GpuShellData* d_shells,
+    const GpuRysPreparedPair* d_prim_pairs,
+    const GpuRshParams& rsh,
+    double prescale,
+    const GpuMathTablesView& tables,
+    std::size_t nbf,
+    int natoms,
+    const double* d_Da,
+    const double* d_Db,
+    const std::uint8_t* d_sym,
+    bool host_da_sym,
+    bool host_db_sym,
+    double j_scale,
+    double k_scale,
+    double* d_grad)
+{
+#define LIBAOINT_TRY_D1_T1(A, B, C, D_AM) \
+    launch_deriv1_tier1_if_match<A, B, C, D_AM>( \
+        la, lb, lc, ld, max_tasks, stream, d_tasks, d_num_tasks, \
+        d_shell_pairs, d_shells, d_prim_pairs, rsh, prescale, tables, \
+        nbf, natoms, d_Da, d_Db, d_sym, host_da_sym, host_db_sym, j_scale, k_scale, d_grad)
+
+    LIBAOINT_TRY_D1_T1(1, 0, 0, 0); LIBAOINT_TRY_D1_T1(0, 1, 0, 0);
+    LIBAOINT_TRY_D1_T1(0, 0, 1, 0); LIBAOINT_TRY_D1_T1(0, 0, 0, 1);
+    LIBAOINT_TRY_D1_T1(2, 0, 0, 0); LIBAOINT_TRY_D1_T1(0, 2, 0, 0);
+    LIBAOINT_TRY_D1_T1(0, 0, 2, 0); LIBAOINT_TRY_D1_T1(0, 0, 0, 2);
+    LIBAOINT_TRY_D1_T1(1, 1, 0, 0); LIBAOINT_TRY_D1_T1(1, 0, 1, 0); LIBAOINT_TRY_D1_T1(1, 0, 0, 1);
+    LIBAOINT_TRY_D1_T1(0, 1, 1, 0); LIBAOINT_TRY_D1_T1(0, 1, 0, 1); LIBAOINT_TRY_D1_T1(0, 0, 1, 1);
+    LIBAOINT_TRY_D1_T1(3, 0, 0, 0); LIBAOINT_TRY_D1_T1(0, 3, 0, 0);
+    LIBAOINT_TRY_D1_T1(0, 0, 3, 0); LIBAOINT_TRY_D1_T1(0, 0, 0, 3);
+    LIBAOINT_TRY_D1_T1(2, 1, 0, 0); LIBAOINT_TRY_D1_T1(2, 0, 1, 0); LIBAOINT_TRY_D1_T1(2, 0, 0, 1);
+    LIBAOINT_TRY_D1_T1(1, 2, 0, 0); LIBAOINT_TRY_D1_T1(0, 2, 1, 0); LIBAOINT_TRY_D1_T1(0, 2, 0, 1);
+    LIBAOINT_TRY_D1_T1(1, 0, 2, 0); LIBAOINT_TRY_D1_T1(0, 1, 2, 0); LIBAOINT_TRY_D1_T1(0, 0, 2, 1);
+    LIBAOINT_TRY_D1_T1(1, 0, 0, 2); LIBAOINT_TRY_D1_T1(0, 1, 0, 2); LIBAOINT_TRY_D1_T1(0, 0, 1, 2);
+    LIBAOINT_TRY_D1_T1(1, 1, 1, 0); LIBAOINT_TRY_D1_T1(1, 1, 0, 1);
+    LIBAOINT_TRY_D1_T1(1, 0, 1, 1); LIBAOINT_TRY_D1_T1(0, 1, 1, 1);
+    LIBAOINT_TRY_D1_T1(4, 0, 0, 0); LIBAOINT_TRY_D1_T1(0, 4, 0, 0);
+    LIBAOINT_TRY_D1_T1(0, 0, 4, 0); LIBAOINT_TRY_D1_T1(0, 0, 0, 4);
+    LIBAOINT_TRY_D1_T1(3, 1, 0, 0); LIBAOINT_TRY_D1_T1(3, 0, 1, 0); LIBAOINT_TRY_D1_T1(3, 0, 0, 1);
+    LIBAOINT_TRY_D1_T1(1, 3, 0, 0); LIBAOINT_TRY_D1_T1(0, 3, 1, 0); LIBAOINT_TRY_D1_T1(0, 3, 0, 1);
+    LIBAOINT_TRY_D1_T1(1, 0, 3, 0); LIBAOINT_TRY_D1_T1(0, 1, 3, 0); LIBAOINT_TRY_D1_T1(0, 0, 3, 1);
+    LIBAOINT_TRY_D1_T1(1, 0, 0, 3); LIBAOINT_TRY_D1_T1(0, 1, 0, 3); LIBAOINT_TRY_D1_T1(0, 0, 1, 3);
+    LIBAOINT_TRY_D1_T1(2, 2, 0, 0); LIBAOINT_TRY_D1_T1(2, 0, 2, 0); LIBAOINT_TRY_D1_T1(2, 0, 0, 2);
+    LIBAOINT_TRY_D1_T1(0, 2, 2, 0); LIBAOINT_TRY_D1_T1(0, 2, 0, 2); LIBAOINT_TRY_D1_T1(0, 0, 2, 2);
+    LIBAOINT_TRY_D1_T1(2, 1, 1, 0); LIBAOINT_TRY_D1_T1(2, 1, 0, 1); LIBAOINT_TRY_D1_T1(2, 0, 1, 1);
+    LIBAOINT_TRY_D1_T1(1, 2, 1, 0); LIBAOINT_TRY_D1_T1(1, 2, 0, 1); LIBAOINT_TRY_D1_T1(0, 2, 1, 1);
+    LIBAOINT_TRY_D1_T1(1, 1, 2, 0); LIBAOINT_TRY_D1_T1(1, 0, 2, 1); LIBAOINT_TRY_D1_T1(0, 1, 2, 1);
+    LIBAOINT_TRY_D1_T1(1, 1, 0, 2); LIBAOINT_TRY_D1_T1(1, 0, 1, 2); LIBAOINT_TRY_D1_T1(0, 1, 1, 2);
+    LIBAOINT_TRY_D1_T1(1, 1, 1, 1);
+
+#undef LIBAOINT_TRY_D1_T1
 }
 
 __global__ void deriv1_tier2_block_rys_kernel(
@@ -741,12 +856,20 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     ws_impl.d_tasks.ensure(static_cast<std::size_t>(kMaxTaskChunk), stream);
     ws_impl.d_task_count.ensure(1u, stream);
 
+    const GpuMathTablesView tables_view = *ws_impl.tables;
+    const bool have_e_tilde = bcache.ensure_e_tilde_cache(tables_view, stream);
+
     const unsigned int max_tier2_blocks =
         static_cast<unsigned int>(std::max(1, 2 * ws_impl.multi_processor_count));
+    const unsigned int max_hermite_4warp_blocks =
+        static_cast<unsigned int>(std::max(1, 32 * ws_impl.multi_processor_count));
+    const unsigned int max_hermite_block_cta =
+        static_cast<unsigned int>(std::max(1, 16 * ws_impl.multi_processor_count));
 
     std::size_t tier2_cart_stride = 0;
     bool need_global_vrr = false;
-    if (bcache.max_l >= 1 && (4 * bcache.max_l) > 3) {
+    const bool need_rys_tier2_scratch = (!have_e_tilde) || (bcache.max_l > 4);
+    if (need_rys_tier2_scratch && bcache.max_l >= 1 && (4 * bcache.max_l) > 3) {
         const int max_nc = gpu_ncart(bcache.max_l);
         tier2_cart_stride =
             static_cast<std::size_t>(max_nc) * max_nc * max_nc * max_nc;
@@ -760,7 +883,36 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
         }
     }
 
-    const GpuMathTablesView tables_view = *ws_impl.tables;
+    std::array<double, kNumAmBuckets> bucket_avg_npp{};
+    std::array<int, kNumAmBuckets> bucket_max_dim{};
+    std::array<std::size_t, kNumAmBuckets> bkt_min_tri{};
+    std::array<std::size_t, kNumAmBuckets> bkt_max_tri{};
+    for (int b = 0; b < kNumAmBuckets; ++b) {
+        const int cnt = bcache.bucket_counts[static_cast<std::size_t>(b)];
+        if (cnt <= 0) continue;
+        const int off = bcache.bucket_offsets[static_cast<std::size_t>(b)];
+        std::size_t sum_npp = 0;
+        int mdim = 1;
+        std::size_t min_t = static_cast<std::size_t>(-1);
+        std::size_t max_t = 0;
+        for (int idx = 0; idx < cnt; ++idx) {
+            const auto& pe = bcache.host_shell_pairs[static_cast<std::size_t>(off + idx)];
+            sum_npp += static_cast<std::size_t>(pe.nprim_pairs);
+            const int d12 =
+                bcache.host_shells[static_cast<std::size_t>(pe.i)].dim_out *
+                bcache.host_shells[static_cast<std::size_t>(pe.j)].dim_out;
+            if (d12 > mdim) mdim = d12;
+            const auto tr = static_cast<std::size_t>(pe.tri_idx);
+            if (tr < min_t) min_t = tr;
+            if (tr > max_t) max_t = tr;
+        }
+        bucket_avg_npp[static_cast<std::size_t>(b)] =
+            static_cast<double>(sum_npp) / static_cast<double>(cnt);
+        bucket_max_dim[static_cast<std::size_t>(b)] = mdim;
+        bkt_min_tri[static_cast<std::size_t>(b)] = min_t;
+        bkt_max_tri[static_cast<std::size_t>(b)] = max_t;
+    }
+
     const bool use_schwarz_d1 =
         bcache.cached_has_schwarz && bcache.cached_has_deriv1_schwarz && (eff_cutoff > 0.0);
     const double half_eff_cutoff = 0.5 * eff_cutoff;
@@ -772,6 +924,10 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     for (int b_bra = 0; b_bra < kNumAmBuckets; ++b_bra) {
         const int n_bra = bcache.bucket_counts[static_cast<std::size_t>(b_bra)];
         if (n_bra <= 0) continue;
+        if (bkt_max_tri[static_cast<std::size_t>(b_bra)] < bra_pair_begin ||
+            bkt_min_tri[static_cast<std::size_t>(b_bra)] >= bra_pair_end) {
+            continue;
+        }
         const int la = b_bra / (kGpuMaxL + 1);
         const int lb = b_bra % (kGpuMaxL + 1);
         const double bra_s0 = bcache.host_bucket_max_norm[static_cast<std::size_t>(b_bra)];
@@ -780,6 +936,10 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
         for (int b_ket = 0; b_ket < kNumAmBuckets; ++b_ket) {
             const int n_ket = bcache.bucket_counts[static_cast<std::size_t>(b_ket)];
             if (n_ket <= 0) continue;
+            if (bkt_min_tri[static_cast<std::size_t>(b_ket)] >
+                bkt_max_tri[static_cast<std::size_t>(b_bra)]) {
+                continue;
+            }
             const double ket_s0 = bcache.host_bucket_max_norm[static_cast<std::size_t>(b_ket)];
             const double ket_s1 = bcache.host_bucket_max_d1_norm[static_cast<std::size_t>(b_ket)];
             const double bkt_max_d1 = std::max(bra_s1 * ket_s0, bra_s0 * ket_s1);
@@ -832,12 +992,13 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
                         LIBAOINT_CUDA_CHECK(cudaGetLastError());
                     }
 
-                    if (l_total <= 3) {
+                    const int max_l4 = std::max({la, lb, lc, ld});
+                    if (l_total == 0) {
                         constexpr unsigned int kT1Threads = 128u;
                         const unsigned int blocks =
                             (window_pairs + kT1Threads - 1u) / kT1Threads;
                         if (blocks > 0) {
-                            deriv1_tier1_kernel<<<blocks, kT1Threads, 0, stream>>>(
+                            deriv1_ssss_hermite_kernel<<<blocks, kT1Threads, 0, stream>>>(
                                 ws_impl.d_tasks.data(),
                                 ws_impl.d_task_count.data(),
                                 bcache.d_shell_pairs.data(),
@@ -850,6 +1011,99 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
                                 j_scale, k_scale,
                                 d_grad_dst);
                             LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                        }
+                    } else if (l_total <= 4) {
+                        launch_deriv1_tier1_dispatch(
+                            la, lb, lc, ld, window_pairs, stream,
+                            ws_impl.d_tasks.data(),
+                            ws_impl.d_task_count.data(),
+                            bcache.d_shell_pairs.data(),
+                            bcache.d_shells.data(),
+                            bcache.d_prim_pairs.data(),
+                            rsh, prescale, tables_view,
+                            nbf, natoms,
+                            d_Da_ptr, d_Db_ptr,
+                            d_sym_ptr, host_da_sym, host_db_sym,
+                            j_scale, k_scale,
+                            d_grad_dst);
+                    } else if (have_e_tilde && max_l4 <= 4) {
+                        const int l_bra = la + lb;
+                        const int l_ket = lc + ld;
+                        const int max_pair_ord1 = std::max(l_bra, l_ket) + 1;
+                        const int dim_bra = bucket_max_dim[static_cast<std::size_t>(b_bra)];
+                        const int dim_ket = bucket_max_dim[static_cast<std::size_t>(b_ket)];
+                        const int max_w_elems = dim_bra * dim_ket;
+                        const bool prefer_bra_outer =
+                            (bucket_avg_npp[static_cast<std::size_t>(b_bra)] <=
+                             bucket_avg_npp[static_cast<std::size_t>(b_ket)]);
+
+                        if (max_l4 <= 3 && l_total <= 11 && max_w_elems <= 225) {
+                            const unsigned int blocks_4w = std::min(
+                                (window_pairs + 3u) / 4u, max_hermite_4warp_blocks);
+                            if (blocks_4w > 0) {
+                                deriv1_hermite_mwarp_w_kernel<
+                                    4, 540, 225, 552, kDeriv1HermiteEAxisStride3, 120, 2>
+                                    <<<blocks_4w, 128u, 0, stream>>>(
+                                        max_pair_ord1, prefer_bra_outer,
+                                        ws_impl.d_tasks.data(),
+                                        ws_impl.d_task_count.data(),
+                                        bcache.d_shell_pairs.data(),
+                                        bcache.d_shells.data(),
+                                        bcache.d_prim_pairs.data(),
+                                        bcache.d_pair_e_offsets.data(),
+                                        bcache.d_e_tilde.data(),
+                                        rsh, prescale, tables_view,
+                                        nbf, natoms,
+                                        d_Da_ptr, d_Db_ptr,
+                                        d_sym_ptr, host_da_sym, host_db_sym,
+                                        j_scale, k_scale,
+                                        d_grad_dst);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        } else if (max_l4 <= 3 && l_total <= 11 && max_w_elems <= 625) {
+                            const unsigned int blocks_2w = std::min(
+                                (window_pairs + 1u) / 2u, max_hermite_4warp_blocks);
+                            if (blocks_2w > 0) {
+                                deriv1_hermite_mwarp_w_kernel<
+                                    2, 1024, 625, 552, kDeriv1HermiteEAxisStride3, 120, 2>
+                                    <<<blocks_2w, 64u, 0, stream>>>(
+                                        max_pair_ord1, prefer_bra_outer,
+                                        ws_impl.d_tasks.data(),
+                                        ws_impl.d_task_count.data(),
+                                        bcache.d_shell_pairs.data(),
+                                        bcache.d_shells.data(),
+                                        bcache.d_prim_pairs.data(),
+                                        bcache.d_pair_e_offsets.data(),
+                                        bcache.d_e_tilde.data(),
+                                        rsh, prescale, tables_view,
+                                        nbf, natoms,
+                                        d_Da_ptr, d_Db_ptr,
+                                        d_sym_ptr, host_da_sym, host_db_sym,
+                                        j_scale, k_scale,
+                                        d_grad_dst);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
+                        } else {
+                            const unsigned int blocks_blk =
+                                std::min(window_pairs, max_hermite_block_cta);
+                            if (blocks_blk > 0) {
+                                deriv1_hermite_block_kernel<<<blocks_blk, 128u, 0, stream>>>(
+                                    max_pair_ord1,
+                                    ws_impl.d_tasks.data(),
+                                    ws_impl.d_task_count.data(),
+                                    bcache.d_shell_pairs.data(),
+                                    bcache.d_shells.data(),
+                                    bcache.d_prim_pairs.data(),
+                                    bcache.d_pair_e_offsets.data(),
+                                    bcache.d_e_tilde.data(),
+                                    rsh, prescale, tables_view,
+                                    nbf, natoms,
+                                    d_Da_ptr, d_Db_ptr,
+                                    d_sym_ptr, host_da_sym, host_db_sym,
+                                    j_scale, k_scale,
+                                    d_grad_dst);
+                                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            }
                         }
                     } else {
                         const unsigned int blocks = std::min(window_pairs, max_tier2_blocks);

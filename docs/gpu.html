@@ -270,7 +270,7 @@
             <tr><th scope="row">CUDA Toolkit（<code>nvcc</code>）</th><td class="acc-nw">ビルド時</td><td>CMake が CUDA 言語を有効にし、<code>find_package(CUDAToolkit)</code> でツールキットを探します。<code>nvcc</code> に <code>PATH</code> を通しておくか、<code>CUDAToolkit_ROOT</code> で場所を指定します。</td></tr>
             <tr><th scope="row">C++20 コンパイラと CMake 3.20 以降</th><td class="acc-nw">ビルド時</td><td>CPU 版と同じです（<a href="build.html">ビルド方法とプログラムへのリンク</a>）。</td></tr>
             <tr><th scope="row">NVIDIA GPU とドライバ</th><td class="acc-nw">実行時</td><td>実行するマシンに、ビルドで指定した世代（<code>CMAKE_CUDA_ARCHITECTURES</code>）の GPU が必要です。GPU がないマシンでは <code class="libaoint-api">is_available</code>() が <code>false</code> を返します。</td></tr>
-            <tr><th scope="row">CUDA ランタイム（<code>cudart</code>）</th><td class="acc-nw">リンク時・実行時</td><td><code>libaoint_gpu</code> が使う CUDA のライブラリは <code>cudart</code> だけです。</td></tr>
+            <tr><th scope="row">CUDA ランタイム（<code>cudart</code>）</th><td class="acc-nw">リンク時・実行時</td><td><code>libaoint_gpu</code> が使う CUDA のライブラリは <code>cudart</code> だけです（内部の倍精度行列積カーネルを自前で持つため、<code>cuBLAS</code> などは不要です）。</td></tr>
           </tbody>
         </table>
       </div>
@@ -305,7 +305,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
           <li><code>nvidia-smi</code> が使えるときは、そのマシンに載っている GPU の Compute Capability を調べ、その値を使います（たとえば 8.6 なら <code>86</code>）。</li>
           <li>調べられなかったときは、<code>75;80;86;89;90</code> を使います。</li>
         </ol>
-        <p>ビルドするマシンと実行するマシンが違うときは、実行するマシンの GPU に合わせて明示的に指定してください。</p>
+        <p>ビルドするマシンと実行するマシンが違うときは、実行するマシンの GPU に合わせて明示的に指定してください。Pascal 世代（<code>60</code>・<code>61</code>）以降の GPU に対応しており（すべてのカーネルの静的共有メモリを 48 KB 以内に収めています）、Ampere 世代以降（<code>80</code>・<code>86</code>・<code>89</code>・<code>90</code> など、<code>sm_80+</code>）を対象に含めると、内部の Batched DGEMM カーネルで倍精度 Tensor Core（<code>mma.sync</code>）命令が自動的に使われます。</p>
         <pre><code># 実行する GPU の Compute Capability が 8.0 と 9.0 の場合
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
@@ -327,9 +327,10 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # libaoint::libaoint も�
         <p>テストを有効にしたビルドには、GPU 用のテストが 2 つ加わります。どちらも、実行時に使える CUDA デバイスがなければスキップされます（終了コード 77）。</p>
         <pre><code>ctest --test-dir build-cuda -R gpu --output-on-failure</code></pre>
         <ul>
-          <li><code>gpu</code>（<code>tests/test_gpu.cpp</code>）：C++ の API の結果を CPU 版の結果と照合します。</li>
+          <li><code>gpu</code>（<code>tests/test_gpu.cpp</code>）：C++ の API（統合 API <code>*_ex</code> を含む）の結果を CPU 版の結果と照合します。</li>
           <li><code>gpu_c_api</code>（<code>tests/test_gpu_c_api.c</code>）：C ABI の結果と引数の検査を確かめます。</li>
         </ul>
+        <p>あわせて、通常のヘッダー検査テスト <code>cxx17_headers</code>（<code>tests/test_cxx17_headers.cpp</code>）にも GPU の公開ヘッダー 8 本が加わり、<code>&lt;cuda_runtime.h&gt;</code> なしの厳密な ISO C++17 でコンパイルできることと全関数の型が検査されます。</p>
         <p>CUDA Toolkit のないマシンでは、<code>tools/verify_gpu_host.py</code> で GPU 用のソースがコンパイル・リンクできることを確かめられます。CUDA ランタイムを模したヘッダーを使ってホストのコンパイラでコンパイルするもので、カーネルは実行しません。</p>
         <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -370,7 +371,7 @@ python3 tools/verify_gpu_host.py --build-dir build</code></pre>
     <section class="wrap section" id="workspace" aria-labelledby="workspace-title">
       <h2 class="section-title" id="workspace-title"><span class="sec-num">03</span>gpu::Workspace：デバイス・ストリーム・作業領域</h2>
       <div class="prose acc-prose">
-        <p><code class="libaoint-api">gpu::Workspace</code> は、GPU の関数すべてに渡す作業領域です。使うデバイスの番号、処理を積む CUDA ストリーム、デバイス上の数表、転送済みの基底データ、スクラッチ領域を 1 つにまとめて持ちます。まず <code class="libaoint-api">is_available</code>() で GPU が使えるかを確かめ、使えるときに作ります。</p>
+        <p><code class="libaoint-api">gpu::Workspace</code> は、GPU の関数すべてに渡す作業領域です。使うデバイスの番号、処理を積む CUDA ストリーム、デバイス上の数表、転送済みの基底データ（Schwarz 上界順に並べたシェル対の表と、<code>ℓ ≤ 4</code> の軌道シェル対に対する上限 256 MB の AO-Hermite 展開係数キャッシュを含む）、スクラッチ領域を 1 つにまとめて持ちます。まず <code class="libaoint-api">is_available</code>() で GPU が使えるかを確かめ、使えるときに作ります。</p>
         <div class="code-key" role="group" aria-label="コードの凡例">
           <span class="libaoint-api">libaoint の API</span>
           <span class="sample-input">入力データ</span>
@@ -409,7 +410,7 @@ gws.<span class="libaoint-api">release</span>();        // デバイス上のス
             <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>呼び出し側が持つ <code>cudaStream_t</code>（<code>void*</code> として渡す）に結び付けた作業領域を作ります。ストリームの所有権は呼び出し側に残ります。ストリームは <code>device_id</code> のデバイスのもので、Workspace より長く生きている必要があります。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>デバイスの番号と、処理を積んでいるストリーム（<code>cudaStream_t</code> を <code>void*</code> にしたもの）を返します。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>ストリームに積まれた処理がすべて終わるまで、呼び出したスレッドを待たせます。</td></tr>
-            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>ストリームの完了を待ち、デバイス上に確保したスクラッチ領域と基底データのキャッシュを解放します。デバイスメモリをほかの処理に明け渡したいときに使います。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>ストリームの完了を待ち、デバイス上に確保したスクラッチ領域と基底データ・展開係数のキャッシュをすべて解放します。デバイスメモリをほかの処理に明け渡したいときに使います。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">set_fallback_policy</span>(policy)</code><br><code><span class="libaoint-api">fallback_policy</span>()</code></th><td>GPU のカーネルがない構成を渡したときの扱い（<a href="#fallback">3.2</a>）を設定・取得します。</td></tr>
           </tbody>
         </table>
@@ -1000,7 +1001,7 @@ int main()
         </table>
       </div>
       <div class="prose acc-prose">
-        <p><a href="#options-api">5.3</a> の統合 API では、オプション構造体の <code>memory_space</code> を <code>MemorySpace::device</code> にすると同じことができます。<code class="libaoint-api">ShellBlockNorms</code> を渡す引数（<code>dnorms</code>）は、デバイス配列を使う関数でもホスト側のオブジェクトです。</p>
+        <p><a href="#options-api">5.3</a> の統合 API では、オプション構造体の <code>memory_space</code> を <code>MemorySpace::device</code> にすると同じことができます。<code class="libaoint-api">ShellBlockNorms</code> を渡す引数（<code>dnorms</code>）は、デバイス配列を使う関数でもホスト側のオブジェクトです。<code>dnorms</code> に <code>nullptr</code> を渡したときは、デバイス上の配列をホストへ戻すことなく、<code>ws.cuda_stream()</code> 上で必要なシェルブロックノルムや分子軌道列ノルムを計算します。</p>
       </div>
     </section>
 
@@ -1024,13 +1025,13 @@ int main()
               <th scope="row"><code>_range</code></th>
               <td>bra 側のシェル対の番号 <code>[bra_pair_begin, bra_pair_end)</code>。全体は <code>[0, ev.num_bra_pairs())</code></td>
               <td>全体と同じ形の部分和。全範囲の分を足し合わせると全体になる</td>
-              <td><code class="libaoint-api">contract_fock_range</code>、<code class="libaoint-api">contract_fock_batch_range</code>、<code class="libaoint-api">contract_2body_deriv1_range</code>、<code class="libaoint-api">contract_2body_deriv2_range</code>、<code>_uhf_range</code></td>
+              <td><code class="libaoint-api">contract_fock_range</code>、<code class="libaoint-api">contract_fock_batch_range</code>、<code class="libaoint-api">contract_2body_deriv1_range</code>、<code class="libaoint-api">contract_2body_deriv2_range</code>、<code class="libaoint-api">contract_2body_deriv1_uhf_range</code>、<code class="libaoint-api">contract_2body_deriv2_uhf_range</code></td>
             </tr>
             <tr>
               <th scope="row"><code>_coord_range</code></th>
               <td>核座標の番号 <code>[coord_begin, coord_end)</code>。全体は <code>[0, 3 * natoms)</code></td>
               <td>先頭の添字がその範囲だけの配列</td>
-              <td><code class="libaoint-api">contract_fock_deriv1_coord_range</code>、<code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>、<code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code> など</td>
+              <td><code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>、<code class="libaoint-api">contract_fock_deriv1_coord_range</code>、<code class="libaoint-api">contract_fock_deriv1_batch_coord_range</code>、<code class="libaoint-api">contract_2c_deriv1_to_aux_coord_range</code>、<code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code>、<code class="libaoint-api">contract_3c_deriv1_from_aux_coord_range</code>、<code class="libaoint-api">contract_3c_half_transform_deriv1_coord_range</code>、<code class="libaoint-api">contract_3c_mo_transform_deriv1_coord_range</code>、<code class="libaoint-api">contract_3c_ri_exchange_deriv1_coord_range</code></td>
             </tr>
             <tr>
               <th scope="row"><code>_aux_range</code></th>
@@ -1285,10 +1286,19 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
         </ul>
 
         <h3>9.2 検証</h3>
-        <p>GPU 版の結果は、CPU 版の結果と照合するテストで確かめます。<code>tests/test_gpu.cpp</code> は、ホスト配列を受け渡す C++ の関数の出力を、CPU 版の同じ計算と要素ごとに比べます。許容誤差は計算の種類によって違い、絶対誤差・相対誤差とも 10<sup>−10</sup>〜10<sup>−14</sup> の範囲です。<code>tests/test_gpu_c_api.c</code> は C ABI について、CPU 版との照合と、不正な引数に対する戻り値を確かめます。どちらも CUDA デバイスのあるマシンで <a href="#gpu-tests">2.5</a> のとおり実行します。</p>
-        <p>デバイス配列を受け渡す <code>*_device</code> 関数について、現在のテストが確かめているのは、C ABI を通した引数の検査だけです。数値の照合は含まれていないので、これらの関数を使うときは、ホスト配列を使う同名の関数の結果と比べて確かめることを勧めます。</p>
+        <p>GPU 版の結果は、CPU 版の結果と照合するテストで確かめます。<code>tests/test_gpu.cpp</code> は、ホスト配列を受け渡す C++ の関数（統合 API <code>*_ex</code> を含む）の出力を、22 種の演算子と微分 0〜2 にわたって CPU 版の同じ計算と要素ごとに比べます。許容誤差は計算の種類によって違い、絶対誤差・相対誤差とも 10<sup>−10</sup>〜10<sup>−14</sup> の範囲です。<code>tests/test_gpu_c_api.c</code> は C ABI について、CPU 版との照合と、不正な引数に対する戻り値を確かめます。どちらも CUDA デバイスのあるマシンで <a href="#gpu-tests">2.5</a> のとおり実行します。</p>
+        <p>デバイス配列を受け渡す <code>*_device</code> 関数は、内部ではホスト配列版と同じ CUDA カーネル群（<code>rys_or_general_*_gpu</code> など）を共有し、ホストとの転送だけを省きます。<code>test_gpu.cpp</code> と <code>test_gpu_c_api.c</code> はどちらも <code>&lt;cuda_runtime.h&gt;</code> を使わない純粋な C++17 / C99 としてビルドされるため、実機 GPU 上での <code>*_device</code> のテストは C ABI を通した全 21 関数の引数と空範囲の検査を行い、<code>tools/verify_gpu_host.py</code> のホストエミュレーションでは全 21 関数の出力がホスト配列版と一致することを確かめています。</p>
         <p>範囲を分けて計算する関数（<code>_range</code> など）については、1 台のデバイスの 1 個の <code>gpu::Workspace</code> で、範囲ごとの結果の和が全体の結果と一致することを確かめています。複数のスレッドや複数の GPU から同時に呼び出すテストは含まれていません。</p>
-        <p>CUDA Toolkit のない環境（CI を含む）で行うのは、<code>tools/verify_gpu_host.py</code> によるコンパイルとリンクの検査です。これはカーネルを実行しないので、数値の確認にはなりません。GPU バックエンドに手を入れたときは、CUDA デバイスのあるマシンで上のテストを実行してください。</p>
+        <p>CUDA Toolkit のない環境（CI を含む）で行うのは、<code>tools/verify_gpu_host.py</code> によるコンパイル・リンクとホストエミュレーションの検査です（CUDA を有効にしたビルドでは <code>tests/test_cxx17_headers.cpp</code> が全公開ヘッダーの型と <code>&lt;cuda_runtime.h&gt;</code> 非依存性も検査します）。これらは実機の GPU カーネルを実行しないため、GPU バックエンドに手を入れたときは、CUDA デバイスのあるマシンで上のテストを実行してください。</p>
+
+        <h3 id="gpu-algorithms">9.3 計算アルゴリズムとカーネルの使い分け</h3>
+        <p>GPU バックエンドでは、スレッドあたりのレジスタ数とブロックあたりの静的共有メモリ（48 KB 以内）の制約に合わせ、角運動量・縮約度・出力の形に応じて <a href="mcmurchie-davidson.html">McMurchie–Davidson 法</a>、<a href="cylindrical-symmetry.html">Pople–Hehre 回転の軸対称性</a>を使った <a href="gauss-rys.html">Direct Rys 求積法</a>、および <code>cuBLAS</code> に依存しない自前の倍精度行列積カーネルを切り替えます。</p>
+        <ul>
+          <li><strong>シェル対バケットと AO-Hermite 展開係数キャッシュ</strong>：<code class="libaoint-api">gpu::Workspace</code> は軌道基底の有効なシェル対を角運動量の組 <span class="math">(ℓ<sub>a</sub>, ℓ<sub>b</sub>)</span> ごとのバケットに分け、<a href="schwarz-screening.html">Schwarz 上界</a>の降順に並べてデバイス上に保持します。さらに <code>ℓ ≤ 4</code> の軌道シェル対については、直交座標・実球面調和への変換まで折り込んだ Hermite 展開係数 <code>E_tilde</code> を基底あたり上限 256 MB の範囲でデバイス上にキャッシュし、これを超える大規模な基底では追加のデバイスメモリを使わないオンチップ評価に自動で切り替えます。</li>
+          <li><strong>クーロン・距離分離クーロンの 3・4 中心ブロック評価（微分 0）</strong>：<code class="libaoint-api">compute3c_block</code> と <code class="libaoint-api">compute4c_block</code> では、<code>ℓ ≤ 4</code>（4 中心は角運動量の和 <code>L ≤ 12</code>）の領域に AO-Hermite McMurchie–Davidson 法を使います。最高次の Hermite 係数が原始関数の指数によらない定数になる性質を利用した疎 CSR 分離により中間テンソルの次元を 33〜50% 圧縮し、小〜中角運動量はオンチップの 2 段縮約、出力ブロックが大きい領域は 2 パスの Batched DGEMM（<code>linalg.cuh</code>、<code>sm_80+</code> では倍精度 Tensor Core <code>mma.sync</code>）で計算します。対角ブロックの置換対称性は <code>32 × 32</code> 共有メモリ転置カーネルで展開します。<code>ℓ ≥ 5</code>（または 4 中心で <code>L &gt; 12</code>）の高角運動量域は Rys 求積法に切り替わり、4 中心では Pople–Hehre 回転後の軸対称代表成分と同一平面配置での <span class="math">y</span> パリティ半減を使う <strong>PH-CYL Direct Rys</strong> カーネルで評価します。</li>
+          <li><strong>4 中心 Fock 行列と密度フィッティングの直接縮約（微分 0）</strong>：<code class="libaoint-api">contract_fock</code> はデバイス上で密度重み付き Schwarz（DSchwarz）スクリーニングを行ったあと、<code>L ≤ 4</code> を 1 スレッド 1 四重項の Direct Rys と局所 CAS 集約、<code>ℓ ≤ 4</code> の中角運動量域（<code>L ≤ 12</code>）をスクラッチ領域不要のオンチップ 2 段 AO-Hermite MD による因子分解 J/K 縮約、<code>ℓ ≥ 5</code> または <code>L &gt; 12</code> を 256 スレッド協調の PH-CYL Direct Rys で計算します。密度フィッティングの RI-J（<code class="libaoint-api">contract_3c_to_aux</code>・<code class="libaoint-api">contract_3c_from_aux</code>）では、<code>ℓ ≤ 4</code>・<code>L ≤ 10</code> で密度行列や補助ベクトルを先に Hermite 基底へ折り込む <strong>AO-Hermite J-Engine</strong> を使い、より高い角運動量は Rys カーネルで処理します。半変換（<code class="libaoint-api">contract_3c_half_transform</code>）と RI-K（<code class="libaoint-api">contract_3c_ri_exchange</code>）は補助シェルのストリップごとにデバイス上の MO 列ノルム付き Schwarz スクリーニングと 3 中心評価・DGEMM 縮約（<code>sm_80+</code> では全タイル形状の Batched DGEMM と <code>64 × 64</code> 交換外積集約に倍精度 Tensor Core <code>mma.sync</code> を使用）を回し、3 次元中間テンソル全体を保持せずに計算します。</li>
+          <li><strong>1 次・2 次微分と一般二電子・一電子演算子</strong>：クーロン・距離分離クーロンの核座標 1 次・2 次微分の縮約（<code class="libaoint-api">contract_2body_deriv1</code> の勾配、<code class="libaoint-api">contract_2body_deriv2</code> のヘシアン、<code class="libaoint-api">contract_fock_deriv1</code> の 4 中心 CPHF 骨格項、および <code>ℓ<sub>aux</sub> ≤ 4</code>・<code>ℓ<sub>obs</sub> ≤ 3</code> の <code class="libaoint-api">contract_3c_deriv1</code>）では、低角運動量域（4 中心勾配の <code>L ≤ 4</code>・ヘシアンの <code>L ≤ 2</code>）に 1 スレッド 1 四重項のオンチップ共有メモリ VRR / 解析的 Hermite カーネル、中〜高角運動量の <code>ℓ ≤ 4</code> 領域にキャッシュ済み <code>E_tilde</code> と並進不変性・1 階／2 階 Hermite 微分漸化式を組み合わせたスクラッチ不要のオンチップ <strong>AO-Hermite MD</strong> 因子分解縮約を使い、<code>ℓ ≥ 5</code> の高角運動量域や微分ブロック評価などには水平漸化式（HRR）を使わない 1 パス Direct Rys 垂直漸化式を使います。接触・ガウス型ジェミナル・電子間距離・スレーター型ジェミナル・湯川ポテンシャルの各演算子は一般核の McMurchie–Davidson / Rys カーネルで、一電子演算子 11 種・グリッド静電ポテンシャル・3 中心重なりは Obara–Saika / Hermite カーネルで評価・縮約します。</li>
+        </ul>
       </div>
 
       <h3 class="acc-caption">表 9-1　GPU バックエンドの主な実装ファイル</h3>
@@ -1304,7 +1314,11 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
-              <td><code class="libaoint-api">gpu::Workspace</code> の実体、基底データのデバイス上のキャッシュ、デバイス上の数表</td>
+              <td><code class="libaoint-api">gpu::Workspace</code> の実体、Schwarz 上界順シェル対バケットと上限 256 MB の AO-Hermite <code>E_tilde</code> キャッシュ、Boys・Rys・疎 CSR 変換のデバイス数表</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/linalg.cuh"><code>linalg.cuh</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/md_block_kernels.cuh"><code>md_block_kernels.cuh</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv_hermite_kernels.cuh"><code>deriv_hermite_kernels.cuh</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/ao_transform.cuh"><code>ao_transform.cuh</code></a></th>
+              <td><code>cuBLAS</code> 非依存の倍精度 DGEMM / 全形状 Batched DGEMM / RI-K 外積集約（<code>sm_80+</code> 倍精度 Tensor Core <code>mma.sync</code> 対応）、3・4 中心 AO-Hermite MD（微分 0〜2）共通ビルディングブロック、直交↔実球面調和変換とデバイス上のシェルブロック・MO ノルム計算</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body.cu"><code>one_body.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body_deriv.cu"><code>one_body_deriv.cu</code></a></th>
@@ -1312,7 +1326,7 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/fock.cu"><code>fock.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv1.cu"><code>deriv1.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv2.cu"><code>deriv2.cu</code></a></th>
-              <td>4 中心の Fock 行列・勾配・ヘシアンの縮約。クーロンと距離分離クーロンは Rys 求積のカーネルで計算する</td>
+              <td>4 中心の Fock 行列（低 <code>L</code> Direct Rys・中 <code>L</code> オンチップ AO-Hermite MD・高 <code>L</code> PH-CYL Direct Rys の 3 領域ハイブリッド）と、オンチップ AO-Hermite MD（<code>ℓ ≤ 4</code>）・1 パス Direct Rys（<code>ℓ ≥ 5</code>）による勾配・ヘシアンの縮約</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_2c.cu"><code>general_2body_2c.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_3c.cu"><code>_3c.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_4c.cu"><code>_4c.cu</code></a></th>
@@ -1320,15 +1334,15 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df.cu"><code>df.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_contraction.cu"><code>df_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_batch_half.cu"><code>df_batch_half.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_rik.cu"><code>df_mo_rik.cu</code></a></th>
-              <td>密度フィッティングの 2・3 中心積分、RI-J、分子軌道への変換、RI-K</td>
+              <td>密度フィッティングの 2・3 中心積分（AO-Hermite MD + 2 パス Batched DGEMM / Rys）、AO-Hermite J-Engine による RI-J と 3 中心勾配縮約、ストリップ分割の分子軌道変換と RI-K</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/cphf_deriv1.cu"><code>cphf_deriv1.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_cphf_deriv1.cu"><code>df_cphf_deriv1.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_deriv.cu"><code>df_mo_deriv.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_rik_deriv1.cu"><code>df_rik_deriv1.cu</code></a></th>
-              <td>1 次微分の骨格項（CPHF・CPKS・解析的ヘシアン用）、分子軌道基底の微分の縮約、応答計算用の RI-K</td>
+              <td>1 次微分の骨格項（CPHF・CPKS・解析的ヘシアン用、4 中心 <code>ℓ ≤ 4</code> はオンチップ AO-Hermite MD）、分子軌道基底の微分の縮約、応答計算用の RI-K</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/eri4c_mo.cu"><code>eri4c_mo.cu</code></a></th>
-              <td>4 中心積分の分子軌道への 2 添字・4 添字変換</td>
+              <td>4 中心ブロック評価（<code class="libaoint-api">compute4c_block</code>、微分 0〜2：AO-Hermite MD・2 パス Batched DGEMM・PH-CYL Direct Rys）と、4 中心積分の分子軌道への 2 添字・4 添字変換</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential.cu"><code>grid_potential.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential_contraction.cu"><code>grid_potential_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_gpu.cu"><code>overlap_3c_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_contraction.cu"><code>overlap_3c_contraction.cu</code></a></th>

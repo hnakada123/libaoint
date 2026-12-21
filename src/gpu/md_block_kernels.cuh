@@ -499,6 +499,8 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_int_pow_small(double x, int p) noexce
     return r;
 }
 
+#ifndef LIBAOINT_GPU_RSQRT_DEFINED
+#define LIBAOINT_GPU_RSQRT_DEFINED
 LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE double gpu_rsqrt(double x) noexcept
 {
 #if defined(__CUDA_ARCH__)
@@ -507,6 +509,7 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE double gpu_rsqrt(double x) noe
     return 1.0 / std::sqrt(x);
 #endif
 }
+#endif
 
 // Closed-form `O(1)` 3D tetrahedral Hermite flat index matching `TetrahedralHermiteTables::index[t][u][v]`
 // (`0 <= t, u, v` with `s = t + u + v`) without touching global/L1 table memory.

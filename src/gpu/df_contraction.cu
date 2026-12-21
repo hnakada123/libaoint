@@ -12,6 +12,7 @@
 #include "libaoint/config.h"
 #include "libaoint/schwarz.h"
 
+#include "deriv_hermite_kernels.cuh"
 #include "df_contraction_kernels.cuh"
 #include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
@@ -707,32 +708,58 @@ void contract_3c_deriv_common(
     }
 
     const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+    const bool have_obs_e_tilde =
+        (required_deriv == 1) ? obs_cache.ensure_e_tilde_cache(tables_view, stream) : false;
     const unsigned int max_tier2_blocks =
         static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
+    const unsigned int max_hermite_4warp_blocks =
+        static_cast<unsigned int>(std::max(1, 32 * ws_impl.multi_processor_count));
     const int tier1_lsum_cap = (required_deriv == 1) ? 3 : 2;
 
+    std::vector<detail::Df3cContractTask> hermite_tasks;
     std::vector<detail::Df3cContractTask> tier1_tasks;
     std::vector<detail::Df3cContractTask> tier2_tasks;
     std::vector<detail::Df3cContractTask> upload_buf;
 
     auto flush_batch = [&]() {
+        const std::size_t n_hm = hermite_tasks.size();
         const std::size_t n_t1 = tier1_tasks.size();
         const std::size_t n_t2 = tier2_tasks.size();
-        if (n_t1 + n_t2 == 0) return;
+        if (n_hm + n_t1 + n_t2 == 0) return;
 
         upload_buf.clear();
-        upload_buf.reserve(n_t1 + n_t2);
+        upload_buf.reserve(n_hm + n_t1 + n_t2);
+        upload_buf.insert(upload_buf.end(), hermite_tasks.begin(), hermite_tasks.end());
         upload_buf.insert(upload_buf.end(), tier1_tasks.begin(), tier1_tasks.end());
         upload_buf.insert(upload_buf.end(), tier2_tasks.begin(), tier2_tasks.end());
         ws_impl.d_df_3c_contract_tasks.upload(upload_buf.data(), upload_buf.size(), stream);
 
         if (required_deriv == 1) {
+            if (n_hm > 0) {
+                const unsigned int grid = std::min(
+                    static_cast<unsigned int>((n_hm + 3u) / 4u), max_hermite_4warp_blocks);
+                detail::df_3c_contract_d1_hermite_4warp_kernel<<<grid, 128u, 0, stream>>>(
+                    ws_impl.d_df_3c_contract_tasks.data(),
+                    static_cast<int>(n_hm),
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shells.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    obs_cache.d_pair_e_offsets.data(),
+                    obs_cache.d_e_tilde.data(),
+                    ws_impl.d_aux_vec.data(),
+                    ws_impl.d_D.data(),
+                    nbf, natoms, rsh, prescale, tables_view,
+                    ws_impl.d_grad.data());
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
             if (n_t1 > 0) {
                 constexpr unsigned int kThreads = 128;
                 const unsigned int grid =
                     static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
                 detail::df_3c_contract_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                    ws_impl.d_df_3c_contract_tasks.data(),
+                    ws_impl.d_df_3c_contract_tasks.data() + n_hm,
                     static_cast<int>(n_t1),
                     aux_cache.d_shells.data(),
                     aux_cache.d_prim_pairs.data(),
@@ -750,7 +777,7 @@ void contract_3c_deriv_common(
                     static_cast<unsigned int>(n_t2), max_tier2_blocks);
                 detail::df_3c_contract_d1_tier2_kernel<<<
                     grid, detail::kDf3cContractThreads, 0, stream>>>(
-                    ws_impl.d_df_3c_contract_tasks.data() + n_t1,
+                    ws_impl.d_df_3c_contract_tasks.data() + n_hm + n_t1,
                     static_cast<int>(n_t2),
                     aux_cache.d_shells.data(),
                     aux_cache.d_prim_pairs.data(),
@@ -801,6 +828,7 @@ void contract_3c_deriv_common(
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
         }
+        hermite_tasks.clear();
         tier1_tasks.clear();
         tier2_tasks.clear();
     };
@@ -816,9 +844,12 @@ void contract_3c_deriv_common(
 
         const int ai = obs_basis.shell_atom(kp.i);
         const int aj = obs_basis.shell_atom(kp.j);
-        const int l_obs_sum =
-            obs_shells[static_cast<std::size_t>(kp.i)].contr[0].l +
-            obs_shells[static_cast<std::size_t>(kp.j)].contr[0].l;
+        const int li_obs = obs_shells[static_cast<std::size_t>(kp.i)].contr[0].l;
+        const int lj_obs = obs_shells[static_cast<std::size_t>(kp.j)].contr[0].l;
+        const int l_obs_sum = li_obs + lj_obs;
+        const bool obs_pair_hm_ok =
+            have_obs_e_tilde && (li_obs <= 3) && (lj_obs <= 3) &&
+            (obs_cache.host_pair_e_offsets[static_cast<std::size_t>(pair_idx)] >= 0);
         const double pair_fac = sb_scale * abs_ps * w_l1;
 
         for (const int p : active_aux) {
@@ -834,12 +865,14 @@ void contract_3c_deriv_common(
                 }
             }
             const detail::Df3cContractTask t{p, pair_idx};
-            if (sp.l + l_obs_sum <= tier1_lsum_cap) {
+            if (obs_pair_hm_ok && (sp.l <= 4) && (sp.l + l_obs_sum <= 11)) {
+                hermite_tasks.push_back(t);
+            } else if (sp.l + l_obs_sum <= tier1_lsum_cap) {
                 tier1_tasks.push_back(t);
             } else {
                 tier2_tasks.push_back(t);
             }
-            if (tier1_tasks.size() + tier2_tasks.size() >=
+            if (hermite_tasks.size() + tier1_tasks.size() + tier2_tasks.size() >=
                 detail::kMaxDf3cContractTasksPerBatch) {
                 flush_batch();
             }

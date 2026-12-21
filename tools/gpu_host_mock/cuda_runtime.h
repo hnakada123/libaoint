@@ -61,6 +61,9 @@ inline void __syncwarp(unsigned int = 0xffffffffu) noexcept {}
 template <typename T>
 inline T __ldg(const T* p) noexcept { return *p; }
 
+template <typename T>
+inline T __shfl_sync(unsigned int, T v, int, int = 32) noexcept { return v; }
+
 inline double __shfl_down_sync(unsigned int, double v, int, int = 32) noexcept { return v; }
 
 inline double atomicAdd(double* addr, double val) noexcept {

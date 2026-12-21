@@ -271,7 +271,7 @@
             <tr><th scope="row">CUDA Toolkit (<code>nvcc</code>)</th><td class="acc-nw">To build</td><td>CMake enables the CUDA language and looks for the toolkit with <code>find_package(CUDAToolkit)</code>. Put <code>nvcc</code> on <code>PATH</code>, or point <code>CUDAToolkit_ROOT</code> at the toolkit.</td></tr>
             <tr><th scope="row">A C++20 compiler and CMake 3.20 or later</th><td class="acc-nw">To build</td><td>The same as for the CPU library (<a href="build.html">Building libaoint and linking it to your program</a>).</td></tr>
             <tr><th scope="row">An NVIDIA GPU and its driver</th><td class="acc-nw">To run</td><td>The machine that runs the program needs a GPU of a generation selected at build time (<code>CMAKE_CUDA_ARCHITECTURES</code>). On a machine without a GPU, <code class="libaoint-api">is_available</code>() returns <code>false</code>.</td></tr>
-            <tr><th scope="row">The CUDA runtime (<code>cudart</code>)</th><td class="acc-nw">To link and run</td><td><code>cudart</code> is the only CUDA library that <code>libaoint_gpu</code> uses.</td></tr>
+            <tr><th scope="row">The CUDA runtime (<code>cudart</code>)</th><td class="acc-nw">To link and run</td><td><code>cudart</code> is the only CUDA library that <code>libaoint_gpu</code> uses (it carries its own double-precision matrix-multiplication kernels, so <code>cuBLAS</code> and similar libraries are not needed).</td></tr>
           </tbody>
         </table>
       </div>
@@ -306,7 +306,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
           <li>If <code>nvidia-smi</code> is available, the compute capability of the GPUs in the build machine is queried and used (for example, 8.6 gives <code>86</code>).</li>
           <li>Otherwise <code>75;80;86;89;90</code> is used.</li>
         </ol>
-        <p>When the build machine and the machine that runs the program differ, set the variable explicitly for the GPUs of the latter.</p>
+        <p>When the build machine and the machine that runs the program differ, set the variable explicitly for the GPUs of the latter. Pascal (<code>60</code>, <code>61</code>) and newer GPU generations are supported (all kernels keep static shared memory within 48 KB), and including Ampere or newer targets (<code>80</code>, <code>86</code>, <code>89</code>, <code>90</code>, and so on; <code>sm_80+</code>) automatically enables double-precision Tensor Core (<code>mma.sync</code>) instructions in the internal Batched DGEMM kernels.</p>
         <pre><code># the GPUs that run the program have compute capabilities 8.0 and 9.0
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
@@ -328,9 +328,10 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # also links libaoint::li
         <p>A build with tests enabled gains two GPU tests. Both are skipped (exit code 77) when no CUDA device is usable at run time.</p>
         <pre><code>ctest --test-dir build-cuda -R gpu --output-on-failure</code></pre>
         <ul>
-          <li><code>gpu</code> (<code>tests/test_gpu.cpp</code>) compares the results of the C++ API with those of the CPU functions.</li>
+          <li><code>gpu</code> (<code>tests/test_gpu.cpp</code>) compares the results of the C++ API (including the unified <code>*_ex</code> functions) with those of the CPU functions.</li>
           <li><code>gpu_c_api</code> (<code>tests/test_gpu_c_api.c</code>) checks the results and the argument validation of the C ABI.</li>
         </ul>
+        <p>In addition, the header conformance test <code>cxx17_headers</code> (<code>tests/test_cxx17_headers.cpp</code>) includes all eight public GPU headers when CUDA is enabled, checking at compile time that they compile under strict ISO C++17 without <code>&lt;cuda_runtime.h&gt;</code> and that every function signature matches.</p>
         <p>On a machine without the CUDA Toolkit, <code>tools/verify_gpu_host.py</code> checks that the GPU sources compile and link. It compiles them with the host compiler against a header that imitates the CUDA runtime, and it does not run the kernels.</p>
         <pre><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -371,7 +372,7 @@ python3 tools/verify_gpu_host.py --build-dir build</code></pre>
     <section class="wrap section" id="workspace" aria-labelledby="workspace-title">
       <h2 class="section-title" id="workspace-title"><span class="sec-num">03</span>gpu::Workspace: device, stream, and working memory</h2>
       <div class="prose acc-prose">
-        <p>A <code class="libaoint-api">gpu::Workspace</code> is the workspace passed to every GPU function. It bundles the device index, the CUDA stream the work is queued on, the device tables, the uploaded basis data, and the scratch buffers. First check with <code class="libaoint-api">is_available</code>() that a GPU can be used, and create a workspace if it can.</p>
+        <p>A <code class="libaoint-api">gpu::Workspace</code> is the workspace passed to every GPU function. It bundles the device index, the CUDA stream the work is queued on, the device tables, the uploaded basis data (including shell-pair tables sorted by Schwarz bound and a bounded ≤ 256 MB cache of AO-Hermite expansion coefficients for orbital shell pairs with <code>ℓ ≤ 4</code>), and the scratch buffers. First check with <code class="libaoint-api">is_available</code>() that a GPU can be used, and create a workspace if it can.</p>
         <div class="code-key" role="group" aria-label="Code legend">
           <span class="libaoint-api">libaoint API</span>
           <span class="sample-input">input data</span>
@@ -410,7 +411,7 @@ gws.<span class="libaoint-api">release</span>();        // free the device scrat
             <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>Creates a workspace bound to a <code>cudaStream_t</code> owned by the caller (passed as <code>void*</code>). Ownership of the stream stays with the caller. The stream must belong to device <code>device_id</code> and must outlive the workspace.</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>Return the device index and the stream the work is queued on (the <code>cudaStream_t</code> as a <code>void*</code>).</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>Blocks the calling thread until all work queued on the stream has finished.</td></tr>
-            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>Waits for the stream and frees the scratch buffers and the cached basis data allocated on the device. Use it to hand device memory back to other work.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>Waits for the stream and frees all scratch buffers and cached basis and expansion-coefficient data allocated on the device. Use it to hand device memory back to other work.</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">set_fallback_policy</span>(policy)</code><br><code><span class="libaoint-api">fallback_policy</span>()</code></th><td>Set and return how configurations without a GPU kernel are handled (<a href="#fallback">3.2</a>).</td></tr>
           </tbody>
         </table>
@@ -1001,7 +1002,7 @@ int main()
         </table>
       </div>
       <div class="prose acc-prose">
-        <p>With the unified API of <a href="#options-api">5.3</a>, setting <code>memory_space</code> of the option struct to <code>MemorySpace::device</code> does the same. Arguments that take a <code class="libaoint-api">ShellBlockNorms</code> (<code>dnorms</code>) remain host-side objects in the device-array functions too.</p>
+        <p>With the unified API of <a href="#options-api">5.3</a>, setting <code>memory_space</code> of the option struct to <code>MemorySpace::device</code> does the same. Arguments that take a <code class="libaoint-api">ShellBlockNorms</code> (<code>dnorms</code>) remain host-side objects in the device-array functions too; when <code>nullptr</code> is passed, the required shell-block or MO-column norms are computed directly on <code>ws.cuda_stream()</code> without copying the device arrays back to the host.</p>
       </div>
     </section>
 
@@ -1025,13 +1026,13 @@ int main()
               <th scope="row"><code>_range</code></th>
               <td>Bra shell-pair indices <code>[bra_pair_begin, bra_pair_end)</code>. The whole range is <code>[0, ev.num_bra_pairs())</code></td>
               <td>A partial sum with the shape of the full result. The parts over the whole range add up to the full result</td>
-              <td><code class="libaoint-api">contract_fock_range</code>, <code class="libaoint-api">contract_fock_batch_range</code>, <code class="libaoint-api">contract_2body_deriv1_range</code>, <code class="libaoint-api">contract_2body_deriv2_range</code>, <code>_uhf_range</code></td>
+              <td><code class="libaoint-api">contract_fock_range</code>, <code class="libaoint-api">contract_fock_batch_range</code>, <code class="libaoint-api">contract_2body_deriv1_range</code>, <code class="libaoint-api">contract_2body_deriv2_range</code>, <code class="libaoint-api">contract_2body_deriv1_uhf_range</code>, <code class="libaoint-api">contract_2body_deriv2_uhf_range</code></td>
             </tr>
             <tr>
               <th scope="row"><code>_coord_range</code></th>
               <td>Nuclear coordinate indices <code>[coord_begin, coord_end)</code>. The whole range is <code>[0, 3 * natoms)</code></td>
               <td>An array whose leading index covers only that range</td>
-              <td><code class="libaoint-api">contract_fock_deriv1_coord_range</code>, <code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>, <code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code>, and others</td>
+              <td><code class="libaoint-api">compute_1body_deriv1_matrices_coord_range</code>, <code class="libaoint-api">contract_fock_deriv1_coord_range</code>, <code class="libaoint-api">contract_fock_deriv1_batch_coord_range</code>, <code class="libaoint-api">contract_2c_deriv1_to_aux_coord_range</code>, <code class="libaoint-api">contract_3c_deriv1_to_aux_coord_range</code>, <code class="libaoint-api">contract_3c_deriv1_from_aux_coord_range</code>, <code class="libaoint-api">contract_3c_half_transform_deriv1_coord_range</code>, <code class="libaoint-api">contract_3c_mo_transform_deriv1_coord_range</code>, <code class="libaoint-api">contract_3c_ri_exchange_deriv1_coord_range</code></td>
             </tr>
             <tr>
               <th scope="row"><code>_aux_range</code></th>
@@ -1286,10 +1287,19 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
         </ul>
 
         <h3>9.2 Verification</h3>
-        <p>The GPU results are verified by tests that compare them with the CPU results. <code>tests/test_gpu.cpp</code> compares the outputs of the C++ functions that take and return host arrays with the same computation on the CPU, element by element. The tolerances depend on the kind of computation; both the absolute and the relative tolerances lie between 10<sup>−10</sup> and 10<sup>−14</sup>. <code>tests/test_gpu_c_api.c</code> does the comparison with the CPU for the C ABI and checks the return values for invalid arguments. Run both on a machine with a CUDA device as in <a href="#gpu-tests">2.5</a>.</p>
-        <p>For the <code>*_device</code> functions, which read and write device arrays, the current tests check only the argument validation, through the C ABI. They contain no numerical comparison, so when you use these functions we recommend checking their results against those of the functions of the same name that use host arrays.</p>
+        <p>The GPU results are verified by tests that compare them with the CPU results. <code>tests/test_gpu.cpp</code> compares the outputs of the C++ functions that take and return host arrays (including the unified <code>*_ex</code> functions) across all 22 operators and derivative orders 0 to 2 with the same computation on the CPU, element by element. The tolerances depend on the kind of computation; both the absolute and the relative tolerances lie between 10<sup>−10</sup> and 10<sup>−14</sup>. <code>tests/test_gpu_c_api.c</code> does the comparison with the CPU for the C ABI and checks the return values for invalid arguments. Run both on a machine with a CUDA device as in <a href="#gpu-tests">2.5</a>.</p>
+        <p>Internally, the <code>*_device</code> functions share the same CUDA kernel drivers (<code>rys_or_general_*_gpu</code> and its companions) as the host-array functions, omitting only the transfers between host and device. Because <code>test_gpu.cpp</code> and <code>test_gpu_c_api.c</code> are built as pure ISO C++17 and ISO C99 without <code>&lt;cuda_runtime.h&gt;</code>, on a real GPU <code>test_gpu_c_api.c</code> checks argument validation and empty-slice handling across all 21 <code>*_device</code> C ABI entry points, while the host emulation of <code>tools/verify_gpu_host.py</code> checks that the outputs of all 21 <code>*_device</code> entry points match those of the host-array functions.</p>
         <p>For the functions that compute a part of the range (<code>_range</code> and the like), the tests check, with a single <code>gpu::Workspace</code> on one device, that the results of the parts add up to the full result. They contain no test that calls the functions from several threads or several GPUs at the same time.</p>
-        <p>In environments without the CUDA Toolkit (including CI), what runs is the compile-and-link check of <code>tools/verify_gpu_host.py</code>. It does not run the kernels, so it does not confirm any numbers. After changing the GPU backend, run the tests above on a machine with a CUDA device.</p>
+        <p>In environments without the CUDA Toolkit (including CI), what runs is the compile, link, and host-emulation check of <code>tools/verify_gpu_host.py</code> (and in CUDA-enabled builds, <code>tests/test_cxx17_headers.cpp</code> also checks the signatures and <code>&lt;cuda_runtime.h&gt;</code> independence of every public GPU header). Because these checks do not execute the kernels on a GPU, run the tests above on a machine with a CUDA device whenever you modify the GPU backend.</p>
+
+        <h3 id="gpu-algorithms">9.3 Algorithms and kernel dispatch</h3>
+        <p>To respect per-thread register pressure and the 48 KB static shared-memory budget per block, the GPU backend dispatches across the <a href="mcmurchie-davidson.html">McMurchie–Davidson method</a>, <a href="gauss-rys.html">Direct Rys quadrature</a> with <a href="cylindrical-symmetry.html">Pople–Hehre cylindrical symmetry</a>, and self-contained double-precision matrix-multiplication kernels (independent of <code>cuBLAS</code>), according to the angular momentum, degree of contraction, and output shape.</p>
+        <ul>
+          <li><strong>Shell-pair buckets and cached AO-Hermite expansion coefficients</strong>: <code class="libaoint-api">gpu::Workspace</code> groups significant orbital shell pairs into <span class="math">(ℓ<sub>a</sub>, ℓ<sub>b</sub>)</span> angular-momentum buckets sorted in descending order of their <a href="schwarz-screening.html">Schwarz bounds</a>. For orbital shell pairs with <code>ℓ ≤ 4</code>, it also caches the Cartesian/spherical-transformed Hermite expansion coefficients <code>E_tilde</code> on the device within a 256 MB cap per basis, automatically switching to zero-extra-VRAM on-chip evaluation when a basis exceeds that cap.</li>
+          <li><strong>Three- and four-center block evaluation for Coulomb and range-separated Coulomb (order 0)</strong>: <code class="libaoint-api">compute3c_block</code> and <code class="libaoint-api">compute4c_block</code> use the AO-Hermite McMurchie–Davidson method when <code>ℓ ≤ 4</code> (and total angular momentum <code>L ≤ 12</code> in four-center blocks). Separating the exponent-independent top-order Hermite coefficients via sparse CSR tables shrinks the intermediate Hermite rank by 33–50%; small and medium angular momenta contract in two stages on chip, whereas large output blocks run a two-pass Batched DGEMM pipeline (<code>linalg.cuh</code>, using double-precision Tensor Core <code>mma.sync</code> instructions on <code>sm_80+</code>), followed by <code>32 × 32</code> shared-memory transpose symmetrization on diagonal blocks. At high angular momentum (<code>ℓ ≥ 5</code>, or <code>L &gt; 12</code> in four-center blocks), execution switches to Rys quadrature—specifically, for four-center blocks, a GPU <strong>PH-CYL Direct Rys</strong> kernel that exploits Pople–Hehre cylindrical representatives and coplanar <span class="math">y</span>-parity halving.</li>
+          <li><strong>Direct contraction for four-center Fock matrices and density fitting (order 0)</strong>: <code class="libaoint-api">contract_fock</code> performs density-weighted Schwarz (DSchwarz) screening on the device and dispatches across three regimes: one-thread-per-quartet Direct Rys with local CAS aggregation for <code>L ≤ 4</code>, zero-scratch on-chip two-stage AO-Hermite MD factorized <var>J</var>/<var>K</var> contraction for medium <code>L</code> (<code>ℓ ≤ 4</code>, <code>L ≤ 12</code>), and 256-thread block-cooperative PH-CYL Direct Rys for <code>ℓ ≥ 5</code> or <code>L &gt; 12</code>. In density fitting, RI-J (<code class="libaoint-api">contract_3c_to_aux</code> and <code class="libaoint-api">contract_3c_from_aux</code>) uses an <strong>AO-Hermite J-Engine</strong> that pre-folds the density matrix or auxiliary vector into the Hermite basis for <code>ℓ ≤ 4</code> and <code>L ≤ 10</code> (with Rys kernels for higher <code>ℓ</code>), while half-transforms (<code class="libaoint-api">contract_3c_half_transform</code>) and RI-K (<code class="libaoint-api">contract_3c_ri_exchange</code>) pipeline device-side MO-column Schwarz screening, strip-tiled three-center evaluation, and DGEMM contraction (using double-precision Tensor Core <code>mma.sync</code> instructions across all Batched DGEMM tile shapes and <code>64 × 64</code> RI-K outer-product exchange accumulation on <code>sm_80+</code>) without holding the full three-index intermediate tensor in memory.</li>
+          <li><strong>First and second derivatives and other operators</strong>: Nuclear first- and second-derivative contractions of Coulomb and range-separated Coulomb integrals (<code class="libaoint-api">contract_2body_deriv1</code> gradients, <code class="libaoint-api">contract_2body_deriv2</code> Hessians, <code class="libaoint-api">contract_fock_deriv1</code> four-center CPHF skeleton matrices, and <code class="libaoint-api">contract_3c_deriv1</code> with <code>ℓ<sub>aux</sub> ≤ 4</code>, <code>ℓ<sub>obs</sub> ≤ 3</code>) dispatch low angular momentum (<code>L ≤ 4</code> in four-center gradients and <code>L ≤ 2</code> in Hessians) to one-thread-per-quartet on-chip shared-memory VRR and analytic Hermite kernels, use zero-scratch on-chip <strong>AO-Hermite MD</strong> factorized contractions for medium and high <code>L</code> with <code>ℓ ≤ 4</code>—combining cached <code>E_tilde</code>, translational invariance, and first/second Hermite derivative recurrences—and switch to one-pass HRR-free Direct Rys vertical recurrence kernels at higher angular momentum (<code>ℓ ≥ 5</code>) and for uncontracted derivative block evaluations. The remaining two-electron operators (contact, Gaussian-type geminals, interelectronic distance, Slater-type geminal, and Yukawa potential) use general radial-moment McMurchie–Davidson and Rys kernels, while the 11 one-electron operators, grid electrostatic potential, and three-center overlaps use Obara–Saika and Hermite kernels.</li>
+        </ul>
       </div>
 
       <h3 class="acc-caption">Table 9-1. Main implementation files of the GPU backend</h3>
@@ -1305,7 +1315,11 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
-              <td>The implementation of <code class="libaoint-api">gpu::Workspace</code>, the device-side cache of basis data, and the device tables</td>
+              <td>The implementation of <code class="libaoint-api">gpu::Workspace</code>, Schwarz-sorted shell-pair buckets and the bounded ≤ 256 MB AO-Hermite <code>E_tilde</code> cache, and the Boys, Rys, and sparse CSR device tables</td>
+            </tr>
+            <tr>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/linalg.cuh"><code>linalg.cuh</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/md_block_kernels.cuh"><code>md_block_kernels.cuh</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv_hermite_kernels.cuh"><code>deriv_hermite_kernels.cuh</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/ao_transform.cuh"><code>ao_transform.cuh</code></a></th>
+              <td>Self-contained double-precision DGEMM, all-shape Batched DGEMM, and RI-K outer-product accumulation (with <code>sm_80+</code> FP64 Tensor Core <code>mma.sync</code> support, independent of <code>cuBLAS</code>), shared three- and four-center AO-Hermite MD building blocks (orders 0 to 2), Cartesian/spherical transformations, and device-side shell-block and MO norms</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body.cu"><code>one_body.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/one_body_deriv.cu"><code>one_body_deriv.cu</code></a></th>
@@ -1313,7 +1327,7 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/fock.cu"><code>fock.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv1.cu"><code>deriv1.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv2.cu"><code>deriv2.cu</code></a></th>
-              <td>Four-center contraction for Fock matrices, gradients, and Hessians. Coulomb and range-separated Coulomb are computed by Rys quadrature kernels</td>
+              <td>Four-center contraction for Fock matrices (three-regime hybrid of low-<code>L</code> Direct Rys, medium-<code>L</code> on-chip AO-Hermite MD, and high-<code>L</code> PH-CYL Direct Rys) and on-chip AO-Hermite MD (<code>ℓ ≤ 4</code>) / one-pass Direct Rys (<code>ℓ ≥ 5</code>) contraction for gradients and Hessians</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_2c.cu"><code>general_2body_2c.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_3c.cu"><code>_3c.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/general_2body_4c.cu"><code>_4c.cu</code></a></th>
@@ -1321,15 +1335,15 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df.cu"><code>df.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_contraction.cu"><code>df_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_batch_half.cu"><code>df_batch_half.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_rik.cu"><code>df_mo_rik.cu</code></a></th>
-              <td>Two- and three-center integrals of density fitting, RI-J, transformation to molecular orbitals, RI-K</td>
+              <td>Two- and three-center integrals of density fitting (AO-Hermite MD + two-pass Batched DGEMM and Rys), RI-J and three-center gradient contraction via the AO-Hermite J-Engine, and strip-tiled MO transformations and RI-K</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/cphf_deriv1.cu"><code>cphf_deriv1.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_cphf_deriv1.cu"><code>df_cphf_deriv1.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_mo_deriv.cu"><code>df_mo_deriv.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/df_rik_deriv1.cu"><code>df_rik_deriv1.cu</code></a></th>
-              <td>Skeleton terms from first derivatives (for CPHF, CPKS, and analytic Hessians), contraction of derivatives in the MO basis, and RI-K for response calculations</td>
+              <td>Skeleton terms from first derivatives (for CPHF, CPKS, and analytic Hessians; on-chip AO-Hermite MD for four-center <code>ℓ ≤ 4</code>), contraction of derivatives in the MO basis, and RI-K for response calculations</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/eri4c_mo.cu"><code>eri4c_mo.cu</code></a></th>
-              <td>Two-index and four-index transformation of four-center integrals to molecular orbitals</td>
+              <td>Four-center block evaluation (<code class="libaoint-api">compute4c_block</code>, orders 0 to 2: AO-Hermite MD, two-pass Batched DGEMM, and PH-CYL Direct Rys) and two-index and four-index transformations of four-center integrals to molecular orbitals</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential.cu"><code>grid_potential.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/grid_potential_contraction.cu"><code>grid_potential_contraction.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_gpu.cu"><code>overlap_3c_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/overlap_3c_contraction.cu"><code>overlap_3c_contraction.cu</code></a></th>

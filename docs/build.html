@@ -424,7 +424,7 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # libaoint::libaoint も�
             <tr>
               <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
               <td class="acc-mono">自動検出</td>
-              <td><code>LIBAOINT_ENABLE_CUDA=ON</code> のときに、対象とする GPU の世代を指定する CMake の標準変数（例：<code>"80;90"</code>）。指定しなければ、<code>nvidia-smi</code> で調べたそのマシンの GPU の世代を使い、調べられなければ <code>75;80;86;89;90</code> を使います。ビルドするマシンと実行するマシンが違うときは明示的に指定してください。</td>
+              <td><code>LIBAOINT_ENABLE_CUDA=ON</code> のときに、対象とする GPU の世代を指定する CMake の標準変数（例：<code>"80;90"</code>）。指定しなければ、<code>nvidia-smi</code> で調べたそのマシンの GPU の世代を使い、調べられなければ <code>75;80;86;89;90</code> を使います（<code>60</code> 以降の世代に対応し、<code>80</code> 以降を含めると内部の倍精度行列積で Tensor Core <code>mma.sync</code> が有効になります）。ビルドするマシンと実行するマシンが違うときは明示的に指定してください。</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>

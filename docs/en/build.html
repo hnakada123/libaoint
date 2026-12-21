@@ -424,7 +424,7 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # also links libaoint::li
             <tr>
               <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
               <td class="acc-mono">Auto-detected</td>
-              <td>The standard CMake variable that selects the target GPU generations when <code>LIBAOINT_ENABLE_CUDA=ON</code> (for example <code>"80;90"</code>). If it is not set, the generations of the GPUs in the build machine, as reported by <code>nvidia-smi</code>, are used; if they cannot be determined, <code>75;80;86;89;90</code> is used. Set it explicitly when you build on one machine and run on another.</td>
+              <td>The standard CMake variable that selects the target GPU generations when <code>LIBAOINT_ENABLE_CUDA=ON</code> (for example <code>"80;90"</code>). If it is not set, the generations of the GPUs in the build machine, as reported by <code>nvidia-smi</code>, are used; if they cannot be determined, <code>75;80;86;89;90</code> is used (generations <code>60</code> and newer are supported, and including <code>80</code> or newer enables double-precision Tensor Core <code>mma.sync</code> instructions in the internal matrix-multiplication kernels). Set it explicitly when you build on one machine and run on another.</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>

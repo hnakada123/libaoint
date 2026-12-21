@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Register-blocked shared-memory-tiled FP64 linear algebra kernels for
-// `libaoint_gpu` (zero `cuBLAS` dependency; `CUDA::cudart` only):
-//   1. `launch_gpu_dgemm_strided_batched` / `launch_gpu_dgemm`:
-//      64x64 output tile per 256-thread block (4x4 FP64 register tile/thread,
-//      `K_TILE = 16`, bank-conflict-free `s_A[16][65]` + `s_B[16][65]` = 16.25 KB
-//      < 48 KB Pascal `sm_61` limit), supporting `N`/`T` on both `A` and `B`,
-//      `alpha`, `beta` (`beta == 0` never reads `C`), arbitrary leading
-//      dimensions, and `0`-stride batch broadcasting with >65535 batch chunking.
+// Register-blocked & Ampere/Hopper/Blackwell (`sm_80+`) FP64 Tensor Core (DMMA
+// `mma.sync.aligned.m8n8k4.row.col.f64`) shared-memory-tiled FP64 linear algebra
+// kernels for `libaoint_gpu` (zero `cuBLAS` dependency; `CUDA::cudart` only):
+//   1. `launch_gpu_dgemm_strided_batched` / `launch_gpu_dgemm` /
+//      `launch_gpu_dgemm_indexed_e_tilde_batched`:
+//      Shape-adaptive `16x64`, `32x64`, `64x32` (128-thread) and `64x64`
+//      (256-thread) output tiles (`K_TILE = 16`, bank-conflict-free
+//      `s_A[16][BM+1]` + `s_B[16][BN+1]` <= 16.25 KB < 48 KB Pascal `sm_61`
+//      limit), executing hardware `mma.sync.aligned.m8n8k4.row.col.f64` across
+//      all 4 tile shapes on `sm_80+` and register-blocked FMA on `sm_60..sm_75`,
+//      supporting `N`/`T` on both `A` and `B`, `alpha`, `beta` (`beta == 0`
+//      never reads `C`), arbitrary leading dimensions, and `0`-stride batch
+//      broadcasting with >65535 batch chunking.
 //   2. `launch_gpu_rik_outer_accum`:
-//      64x64 register-blocked tiled RI-K outer-product exchange accumulation
+//      `64x64` tiled RI-K outer-product exchange accumulation
 //      `K[pl, mu, nu] += alpha * sum_{P, m} A[pl_a, P, mu, m] * B[pl_b, P, nu, m]`
-//      shared across all Rys and general-operator DF / RI-K / CPHF drivers.
+//      with `sm_80+` FP64 Tensor Core (`mma.sync.aligned.m8n8k4.row.col.f64`)
+//      acceleration and `sm_60+` 4x4 register-blocked FMA fallback, shared
+//      across all Rys and general-operator DF / RI-K / CPHF drivers.
 
 #pragma once
 
@@ -61,20 +68,37 @@ __device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
     const std::size_t col0 = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(BN);
 
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
-    if constexpr (BM == 64 && BN == 64 && Threads == 256) {
+    if constexpr ((BM % 16 == 0) && (BN % 16 == 0) && (Threads % 32 == 0) &&
+                  (((BM / 8) * (BN / 8)) % (Threads / 32) == 0)) {
         // Ampere / Hopper / Blackwell (`sm_80+`) FP64 Tensor Core (`mma.sync.aligned.m8n8k4`)
+        // across all shape-adaptive tiles:
+        //   - `<16, 64, 128>`: 4 warps (1x4), 2x2 `m8n8k4` tiles/warp
+        //   - `<32, 64, 128>`: 4 warps (2x2), 2x4 `m8n8k4` tiles/warp
+        //   - `<64, 32, 128>`: 4 warps (2x2), 4x2 `m8n8k4` tiles/warp
+        //   - `<64, 64, 256>`: 8 warps (4x2), 2x4 `m8n8k4` tiles/warp
+        constexpr int kNumWarps = Threads / 32;
+        constexpr int kWarpsN = (BN >= 64 && BM == 16 && kNumWarps == 4) ? 4 : 2;
+        constexpr int kWarpsM = kNumWarps / kWarpsN;
+        constexpr int kWarpBM = BM / kWarpsM;
+        constexpr int kWarpBN = BN / kWarpsN;
+        constexpr int kWM = kWarpBM / 8;
+        constexpr int kWN = kWarpBN / 8;
+        static_assert(kWarpsM > 0 && kWarpsM * kWarpsN == kNumWarps, "DMMA warp grid mismatch");
+        static_assert(kWM > 0 && kWM * 8 * kWarpsM == BM, "DMMA M tile mismatch");
+        static_assert(kWN > 0 && kWN * 8 * kWarpsN == BN, "DMMA N tile mismatch");
+
         const int warp_id = tid >> 5;
         const int lane = tid & 31;
-        const int warp_m0 = (warp_id >> 1) * 16;
-        const int warp_n0 = (warp_id & 1) * 32;
+        const int warp_m0 = (warp_id / kWarpsN) * kWarpBM;
+        const int warp_n0 = (warp_id % kWarpsN) * kWarpBN;
         const int group_id = lane >> 2;
         const int tid_in_grp = lane & 3;
 
-        double d_frag[2][4][2]{};
+        double d_frag[kWM][kWN][2]{};
 
         for (std::size_t k0 = 0; k0 < K; k0 += 16u) {
             if constexpr (!TransA) {
-                for (int i = tid; i < 64 * 16; i += 256) {
+                for (int i = tid; i < BM * 16; i += Threads) {
                     const int r = i >> 4;
                     const int kk = i & 15;
                     const std::size_t gr = row0 + static_cast<std::size_t>(r);
@@ -82,24 +106,24 @@ __device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
                     s_A[kk][r] = (gr < M && gk < K) ? A_b[gr * lda + gk] : 0.0;
                 }
             } else {
-                for (int i = tid; i < 16 * 64; i += 256) {
-                    const int kk = i >> 6;
-                    const int r = i & 63;
+                for (int i = tid; i < 16 * BM; i += Threads) {
+                    const int kk = i / BM;
+                    const int r = i % BM;
                     const std::size_t gk = k0 + static_cast<std::size_t>(kk);
                     const std::size_t gr = row0 + static_cast<std::size_t>(r);
                     s_A[kk][r] = (gk < K && gr < M) ? A_b[gk * lda + gr] : 0.0;
                 }
             }
             if constexpr (!TransB) {
-                for (int i = tid; i < 16 * 64; i += 256) {
-                    const int kk = i >> 6;
-                    const int c = i & 63;
+                for (int i = tid; i < 16 * BN; i += Threads) {
+                    const int kk = i / BN;
+                    const int c = i % BN;
                     const std::size_t gk = k0 + static_cast<std::size_t>(kk);
                     const std::size_t gc = col0 + static_cast<std::size_t>(c);
                     s_B[kk][c] = (gk < K && gc < N) ? B_b[gk * ldb + gc] : 0.0;
                 }
             } else {
-                for (int i = tid; i < 64 * 16; i += 256) {
+                for (int i = tid; i < BN * 16; i += Threads) {
                     const int c = i >> 4;
                     const int kk = i & 15;
                     const std::size_t gc = col0 + static_cast<std::size_t>(c);
@@ -111,20 +135,20 @@ __device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
 
             LIBAOINT_GPU_UNROLL
             for (int ks = 0; ks < 16; ks += 4) {
-                double a_frag[2];
-                double b_frag[4];
+                double a_frag[kWM];
+                double b_frag[kWN];
                 LIBAOINT_GPU_UNROLL
-                for (int wm = 0; wm < 2; ++wm) {
+                for (int wm = 0; wm < kWM; ++wm) {
                     a_frag[wm] = s_A[ks + tid_in_grp][warp_m0 + wm * 8 + group_id];
                 }
                 LIBAOINT_GPU_UNROLL
-                for (int wn = 0; wn < 4; ++wn) {
+                for (int wn = 0; wn < kWN; ++wn) {
                     b_frag[wn] = s_B[ks + tid_in_grp][warp_n0 + wn * 8 + group_id];
                 }
                 LIBAOINT_GPU_UNROLL
-                for (int wm = 0; wm < 2; ++wm) {
+                for (int wm = 0; wm < kWM; ++wm) {
                     LIBAOINT_GPU_UNROLL
-                    for (int wn = 0; wn < 4; ++wn) {
+                    for (int wn = 0; wn < kWN; ++wn) {
                         asm("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
                             "{%0, %1}, {%2}, {%3}, {%0, %1};"
                             : "+d"(d_frag[wm][wn][0]), "+d"(d_frag[wm][wn][1])
@@ -136,11 +160,11 @@ __device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
         }
 
         LIBAOINT_GPU_UNROLL
-        for (int wm = 0; wm < 2; ++wm) {
+        for (int wm = 0; wm < kWM; ++wm) {
             const std::size_t gr = row0 + static_cast<std::size_t>(warp_m0 + wm * 8 + group_id);
             if (gr >= M) continue;
             LIBAOINT_GPU_UNROLL
-            for (int wn = 0; wn < 4; ++wn) {
+            for (int wn = 0; wn < kWN; ++wn) {
                 const std::size_t gc0 =
                     col0 + static_cast<std::size_t>(warp_n0 + wn * 8 + 2 * tid_in_grp);
                 if (gc0 < N) {
@@ -566,8 +590,6 @@ __global__ __launch_bounds__(Threads) void gpu_rik_outer_accum_64x64_kernel(
     __shared__ double s_R[16][65];
 
     const int tid = static_cast<int>(threadIdx.x);
-    const int tx = tid & 15;
-    const int ty = tid >> 4;
     const std::size_t mu0 = static_cast<std::size_t>(blockIdx.y) * 64u;
     const std::size_t nu0 = static_cast<std::size_t>(blockIdx.x) * 64u;
     const std::size_t pl = plane_offset + static_cast<std::size_t>(blockIdx.z);
@@ -579,6 +601,91 @@ __global__ __launch_bounds__(Threads) void gpu_rik_outer_accum_64x64_kernel(
     double* K_pl = d_K + pl * (nbf * nbf);
 
     const std::size_t R = p_cnt * col_width;
+
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    if constexpr (Threads == 256) {
+        const int warp_id = tid >> 5;
+        const int lane = tid & 31;
+        const int warp_m0 = (warp_id >> 1) * 16;
+        const int warp_n0 = (warp_id & 1) * 32;
+        const int group_id = lane >> 2;
+        const int tid_in_grp = lane & 3;
+
+        double d_frag[2][4][2]{};
+
+        for (std::size_t r0 = 0; r0 < R; r0 += 16u) {
+            for (int i = tid; i < 16 * 64; i += 256) {
+                const int rr = i >> 6;
+                const int mm = i & 63;
+                const std::size_t gr = r0 + static_cast<std::size_t>(rr);
+                const std::size_t gmu = mu0 + static_cast<std::size_t>(mm);
+                const std::size_t gnu = nu0 + static_cast<std::size_t>(mm);
+                if (gr < R) {
+                    const std::size_t p = gr / col_width;
+                    const std::size_t m = gr % col_width;
+                    s_L[rr][mm] = (gmu < nbf)
+                        ? A_pl[p * p_stride_a + gmu * ld_mo_a + col_beg_a + m]
+                        : 0.0;
+                    s_R[rr][mm] = (gnu < nbf)
+                        ? B_pl[p * p_stride_b + gnu * ld_mo_b + col_beg_b + m]
+                        : 0.0;
+                } else {
+                    s_L[rr][mm] = 0.0;
+                    s_R[rr][mm] = 0.0;
+                }
+            }
+            __syncthreads();
+
+            LIBAOINT_GPU_UNROLL
+            for (int ks = 0; ks < 16; ks += 4) {
+                double a_frag[2];
+                double b_frag[4];
+                LIBAOINT_GPU_UNROLL
+                for (int wm = 0; wm < 2; ++wm) {
+                    a_frag[wm] = s_L[ks + tid_in_grp][warp_m0 + wm * 8 + group_id];
+                }
+                LIBAOINT_GPU_UNROLL
+                for (int wn = 0; wn < 4; ++wn) {
+                    b_frag[wn] = s_R[ks + tid_in_grp][warp_n0 + wn * 8 + group_id];
+                }
+                LIBAOINT_GPU_UNROLL
+                for (int wm = 0; wm < 2; ++wm) {
+                    LIBAOINT_GPU_UNROLL
+                    for (int wn = 0; wn < 4; ++wn) {
+                        asm("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
+                            "{%0, %1}, {%2}, {%3}, {%0, %1};"
+                            : "+d"(d_frag[wm][wn][0]), "+d"(d_frag[wm][wn][1])
+                            : "d"(a_frag[wm]), "d"(b_frag[wn]));
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        LIBAOINT_GPU_UNROLL
+        for (int wm = 0; wm < 2; ++wm) {
+            const std::size_t gmu = mu0 + static_cast<std::size_t>(warp_m0 + wm * 8 + group_id);
+            if (gmu >= nbf) continue;
+            LIBAOINT_GPU_UNROLL
+            for (int wn = 0; wn < 4; ++wn) {
+                const std::size_t gnu0 =
+                    nu0 + static_cast<std::size_t>(warp_n0 + wn * 8 + 2 * tid_in_grp);
+                if (gnu0 < nbf) {
+                    double* dst = K_pl + gmu * nbf + gnu0;
+                    *dst = std::fma(alpha, d_frag[wm][wn][0], *dst);
+                }
+                if (gnu0 + 1u < nbf) {
+                    double* dst = K_pl + gmu * nbf + gnu0 + 1u;
+                    *dst = std::fma(alpha, d_frag[wm][wn][1], *dst);
+                }
+            }
+        }
+        return;
+    }
+#endif
+
+    const int tx = tid & 15;
+    const int ty = tid >> 4;
     double acc[4][4]{};
 
     for (std::size_t r0 = 0; r0 < R; r0 += 16u) {
