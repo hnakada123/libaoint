@@ -23,12 +23,225 @@
 
 namespace libaoint::gpu::detail {
 
+#ifndef LIBAOINT_GPU_UNROLL
+#if defined(__NVCC__) || defined(__CUDA_ARCH__)
+#define LIBAOINT_GPU_UNROLL _Pragma("unroll")
+#else
+#define LIBAOINT_GPU_UNROLL
+#endif
+#endif
+
 #if defined(__CUDACC__) || defined(__CUDA__)
 
 inline constexpr int kGpuLinalgThreads = 256;
 
-template <bool TransA, bool TransB>
-__global__ __launch_bounds__(kGpuLinalgThreads) void gpu_dgemm_strided_batched_64x64_kernel(
+// Core device body for a single `(row0, col0)` output tile `C_b[M, N] = alpha * op(A_b) * op(B_b) + beta * C_b`
+// Shared by both strided-batched DGEMM and indexed `E_tilde` batched DGEMM.
+template <bool TransA, bool TransB, int BM, int BN, int Threads, int RM, int RN>
+__device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
+    std::size_t M,
+    std::size_t N,
+    std::size_t K,
+    double alpha,
+    const double* __restrict__ A_b,
+    std::size_t lda,
+    const double* __restrict__ B_b,
+    std::size_t ldb,
+    double beta,
+    double* __restrict__ C_b,
+    std::size_t ldc,
+    double (&s_A)[16][BM + 1],
+    double (&s_B)[16][BN + 1]) noexcept
+{
+    static_assert((BM / RM) * (BN / RN) == Threads, "Tile/thread decomposition mismatch");
+    constexpr int kNTX = BN / RN;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const std::size_t row0 = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
+    const std::size_t col0 = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(BN);
+
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    if constexpr (BM == 64 && BN == 64 && Threads == 256) {
+        // Ampere / Hopper / Blackwell (`sm_80+`) FP64 Tensor Core (`mma.sync.aligned.m8n8k4`)
+        const int warp_id = tid >> 5;
+        const int lane = tid & 31;
+        const int warp_m0 = (warp_id >> 1) * 16;
+        const int warp_n0 = (warp_id & 1) * 32;
+        const int group_id = lane >> 2;
+        const int tid_in_grp = lane & 3;
+
+        double d_frag[2][4][2]{};
+
+        for (std::size_t k0 = 0; k0 < K; k0 += 16u) {
+            if constexpr (!TransA) {
+                for (int i = tid; i < 64 * 16; i += 256) {
+                    const int r = i >> 4;
+                    const int kk = i & 15;
+                    const std::size_t gr = row0 + static_cast<std::size_t>(r);
+                    const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                    s_A[kk][r] = (gr < M && gk < K) ? A_b[gr * lda + gk] : 0.0;
+                }
+            } else {
+                for (int i = tid; i < 16 * 64; i += 256) {
+                    const int kk = i >> 6;
+                    const int r = i & 63;
+                    const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                    const std::size_t gr = row0 + static_cast<std::size_t>(r);
+                    s_A[kk][r] = (gk < K && gr < M) ? A_b[gk * lda + gr] : 0.0;
+                }
+            }
+            if constexpr (!TransB) {
+                for (int i = tid; i < 16 * 64; i += 256) {
+                    const int kk = i >> 6;
+                    const int c = i & 63;
+                    const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                    const std::size_t gc = col0 + static_cast<std::size_t>(c);
+                    s_B[kk][c] = (gk < K && gc < N) ? B_b[gk * ldb + gc] : 0.0;
+                }
+            } else {
+                for (int i = tid; i < 64 * 16; i += 256) {
+                    const int c = i >> 4;
+                    const int kk = i & 15;
+                    const std::size_t gc = col0 + static_cast<std::size_t>(c);
+                    const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                    s_B[kk][c] = (gc < N && gk < K) ? B_b[gc * ldb + gk] : 0.0;
+                }
+            }
+            __syncthreads();
+
+            LIBAOINT_GPU_UNROLL
+            for (int ks = 0; ks < 16; ks += 4) {
+                double a_frag[2];
+                double b_frag[4];
+                LIBAOINT_GPU_UNROLL
+                for (int wm = 0; wm < 2; ++wm) {
+                    a_frag[wm] = s_A[ks + tid_in_grp][warp_m0 + wm * 8 + group_id];
+                }
+                LIBAOINT_GPU_UNROLL
+                for (int wn = 0; wn < 4; ++wn) {
+                    b_frag[wn] = s_B[ks + tid_in_grp][warp_n0 + wn * 8 + group_id];
+                }
+                LIBAOINT_GPU_UNROLL
+                for (int wm = 0; wm < 2; ++wm) {
+                    LIBAOINT_GPU_UNROLL
+                    for (int wn = 0; wn < 4; ++wn) {
+                        asm("mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 "
+                            "{%0, %1}, {%2}, {%3}, {%0, %1};"
+                            : "+d"(d_frag[wm][wn][0]), "+d"(d_frag[wm][wn][1])
+                            : "d"(a_frag[wm]), "d"(b_frag[wn]));
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        LIBAOINT_GPU_UNROLL
+        for (int wm = 0; wm < 2; ++wm) {
+            const std::size_t gr = row0 + static_cast<std::size_t>(warp_m0 + wm * 8 + group_id);
+            if (gr >= M) continue;
+            LIBAOINT_GPU_UNROLL
+            for (int wn = 0; wn < 4; ++wn) {
+                const std::size_t gc0 =
+                    col0 + static_cast<std::size_t>(warp_n0 + wn * 8 + 2 * tid_in_grp);
+                if (gc0 < N) {
+                    double* dst = C_b + gr * ldc + gc0;
+                    *dst = (beta == 0.0) ? (alpha * d_frag[wm][wn][0])
+                                         : std::fma(alpha, d_frag[wm][wn][0], beta * (*dst));
+                }
+                if (gc0 + 1u < N) {
+                    double* dst = C_b + gr * ldc + gc0 + 1u;
+                    *dst = (beta == 0.0) ? (alpha * d_frag[wm][wn][1])
+                                         : std::fma(alpha, d_frag[wm][wn][1], beta * (*dst));
+                }
+            }
+        }
+        return;
+    }
+#endif
+
+    const int tx = tid % kNTX;
+    const int ty = tid / kNTX;
+    double acc[RM][RN]{};
+
+    for (std::size_t k0 = 0; k0 < K; k0 += 16u) {
+        if constexpr (!TransA) {
+            for (int i = tid; i < BM * 16; i += Threads) {
+                const int r = i >> 4;
+                const int kk = i & 15;
+                const std::size_t gr = row0 + static_cast<std::size_t>(r);
+                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                s_A[kk][r] = (gr < M && gk < K) ? A_b[gr * lda + gk] : 0.0;
+            }
+        } else {
+            for (int i = tid; i < 16 * BM; i += Threads) {
+                const int kk = i / BM;
+                const int r = i % BM;
+                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                const std::size_t gr = row0 + static_cast<std::size_t>(r);
+                s_A[kk][r] = (gk < K && gr < M) ? A_b[gk * lda + gr] : 0.0;
+            }
+        }
+
+        if constexpr (!TransB) {
+            for (int i = tid; i < 16 * BN; i += Threads) {
+                const int kk = i / BN;
+                const int c = i % BN;
+                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                const std::size_t gc = col0 + static_cast<std::size_t>(c);
+                s_B[kk][c] = (gk < K && gc < N) ? B_b[gk * ldb + gc] : 0.0;
+            }
+        } else {
+            for (int i = tid; i < BN * 16; i += Threads) {
+                const int c = i >> 4;
+                const int kk = i & 15;
+                const std::size_t gc = col0 + static_cast<std::size_t>(c);
+                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
+                s_B[kk][c] = (gc < N && gk < K) ? B_b[gc * ldb + gk] : 0.0;
+            }
+        }
+        __syncthreads();
+
+        LIBAOINT_GPU_UNROLL
+        for (int kk = 0; kk < 16; ++kk) {
+            double a_reg[RM];
+            double b_reg[RN];
+            LIBAOINT_GPU_UNROLL
+            for (int ir = 0; ir < RM; ++ir) a_reg[ir] = s_A[kk][ty * RM + ir];
+            LIBAOINT_GPU_UNROLL
+            for (int ic = 0; ic < RN; ++ic) b_reg[ic] = s_B[kk][tx * RN + ic];
+            LIBAOINT_GPU_UNROLL
+            for (int ir = 0; ir < RM; ++ir) {
+                LIBAOINT_GPU_UNROLL
+                for (int ic = 0; ic < RN; ++ic) {
+                    acc[ir][ic] = std::fma(a_reg[ir], b_reg[ic], acc[ir][ic]);
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    LIBAOINT_GPU_UNROLL
+    for (int ir = 0; ir < RM; ++ir) {
+        const std::size_t gr = row0 + static_cast<std::size_t>(ty * RM + ir);
+        if (gr >= M) continue;
+        LIBAOINT_GPU_UNROLL
+        for (int ic = 0; ic < RN; ++ic) {
+            const std::size_t gc = col0 + static_cast<std::size_t>(tx * RN + ic);
+            if (gc < N) {
+                double* dst = C_b + gr * ldc + gc;
+                if (beta == 0.0) {
+                    *dst = alpha * acc[ir][ic];
+                } else {
+                    *dst = std::fma(alpha, acc[ir][ic], beta * (*dst));
+                }
+            }
+        }
+    }
+}
+
+template <bool TransA, bool TransB, int BM, int BN, int Threads, int RM, int RN>
+__global__ __launch_bounds__(Threads, (Threads <= 128) ? 4 : 2)
+void gpu_dgemm_strided_batched_tiled_kernel(
     std::size_t M,
     std::size_t N,
     std::size_t K,
@@ -45,88 +258,151 @@ __global__ __launch_bounds__(kGpuLinalgThreads) void gpu_dgemm_strided_batched_6
     std::size_t stride_c,
     std::size_t batch_offset)
 {
-    __shared__ double s_A[16][65];
-    __shared__ double s_B[16][65];
+    __shared__ double s_A[16][BM + 1];
+    __shared__ double s_B[16][BN + 1];
 
-    const int tid = static_cast<int>(threadIdx.x);
-    const int tx = tid & 15;
-    const int ty = tid >> 4;
-    const std::size_t row0 = static_cast<std::size_t>(blockIdx.y) * 64u;
-    const std::size_t col0 = static_cast<std::size_t>(blockIdx.x) * 64u;
     const std::size_t b_idx = batch_offset + static_cast<std::size_t>(blockIdx.z);
+    eval_dgemm_tile_device<TransA, TransB, BM, BN, Threads, RM, RN>(
+        M, N, K, alpha,
+        A + b_idx * stride_a, lda,
+        B + b_idx * stride_b, ldb,
+        beta,
+        C + b_idx * stride_c, ldc,
+        s_A, s_B);
+}
 
-    const double* A_b = A + b_idx * stride_a;
-    const double* B_b = B + b_idx * stride_b;
+// Indexed `E_tilde` Batched DGEMM:
+//   - `EIsA == false` (3c Pass 2A):
+//       `C_b[M, dim_cd] = alpha * W_b[M, K_low] * E_cd_b[K_low, dim_cd] + beta * C_b`
+//   - `EIsA == true`  (4c Pass 2A):
+//       `C_b[dim_out, N] = alpha * (E_out_b)^T[dim_out, K_low] * W_b[K_low, N] + beta * C_b`
+template <bool EIsA, int BM, int BN, int Threads, int RM, int RN>
+__global__ __launch_bounds__(Threads, (Threads <= 128) ? 4 : 2)
+void gpu_dgemm_indexed_e_tilde_batched_kernel(
+    std::size_t M,
+    std::size_t N,
+    std::size_t K,
+    double alpha,
+    const char* __restrict__ cands_raw,
+    std::size_t cand_bytes,
+    std::size_t pair_idx_byte_off,
+    const char* __restrict__ shell_pairs_raw,
+    std::size_t sp_bytes,
+    std::size_t nprim_byte_off,
+    const std::int64_t* __restrict__ pair_e_offsets,
+    const double* __restrict__ e_tilde,
+    int k_prim,
+    std::size_t e_prim_stride,
+    const double* __restrict__ W,
+    std::size_t ldw,
+    std::size_t stride_w,
+    double beta,
+    double* __restrict__ C,
+    std::size_t ldc,
+    std::size_t stride_c,
+    std::size_t batch_offset)
+{
+    __shared__ double s_A[16][BM + 1];
+    __shared__ double s_B[16][BN + 1];
+
+    const std::size_t b_idx = batch_offset + static_cast<std::size_t>(blockIdx.z);
+    const int pair_idx = *reinterpret_cast<const int*>(
+        cands_raw + b_idx * cand_bytes + pair_idx_byte_off);
+    const int nprims = *reinterpret_cast<const int*>(
+        shell_pairs_raw + static_cast<std::size_t>(pair_idx) * sp_bytes + nprim_byte_off);
     double* C_b = C + b_idx * stride_c;
 
-    double acc[4][4]{};
-
-    for (std::size_t k0 = 0; k0 < K; k0 += 16u) {
-        if constexpr (!TransA) {
-            for (int i = tid; i < 64 * 16; i += kGpuLinalgThreads) {
-                const int r = i >> 4;
-                const int kk = i & 15;
-                const std::size_t gr = row0 + static_cast<std::size_t>(r);
-                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
-                s_A[kk][r] = (gr < M && gk < K) ? A_b[gr * lda + gk] : 0.0;
-            }
-        } else {
-            for (int i = tid; i < 16 * 64; i += kGpuLinalgThreads) {
-                const int kk = i >> 6;
-                const int r = i & 63;
-                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
-                const std::size_t gr = row0 + static_cast<std::size_t>(r);
-                s_A[kk][r] = (gk < K && gr < M) ? A_b[gk * lda + gr] : 0.0;
-            }
-        }
-
-        if constexpr (!TransB) {
-            for (int i = tid; i < 16 * 64; i += kGpuLinalgThreads) {
-                const int kk = i >> 6;
-                const int c = i & 63;
-                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
-                const std::size_t gc = col0 + static_cast<std::size_t>(c);
-                s_B[kk][c] = (gk < K && gc < N) ? B_b[gk * ldb + gc] : 0.0;
-            }
-        } else {
-            for (int i = tid; i < 64 * 16; i += kGpuLinalgThreads) {
-                const int c = i >> 4;
-                const int kk = i & 15;
-                const std::size_t gc = col0 + static_cast<std::size_t>(c);
-                const std::size_t gk = k0 + static_cast<std::size_t>(kk);
-                s_B[kk][c] = (gc < N && gk < K) ? B_b[gc * ldb + gk] : 0.0;
-            }
-        }
-        __syncthreads();
-
-        for (int kk = 0; kk < 16; ++kk) {
-            double a_reg[4];
-            double b_reg[4];
-            for (int ir = 0; ir < 4; ++ir) a_reg[ir] = s_A[kk][ty * 4 + ir];
-            for (int ic = 0; ic < 4; ++ic) b_reg[ic] = s_B[kk][tx * 4 + ic];
-            for (int ir = 0; ir < 4; ++ir) {
-                for (int ic = 0; ic < 4; ++ic) {
-                    acc[ir][ic] = std::fma(a_reg[ir], b_reg[ic], acc[ir][ic]);
+    if (k_prim >= nprims) {
+        if (beta == 0.0) {
+            constexpr int kNTX = BN / RN;
+            const int tid = static_cast<int>(threadIdx.x);
+            const int tx = tid % kNTX;
+            const int ty = tid / kNTX;
+            const std::size_t row0 =
+                static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
+            const std::size_t col0 =
+                static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(BN);
+            LIBAOINT_GPU_UNROLL
+            for (int ir = 0; ir < RM; ++ir) {
+                const std::size_t gr = row0 + static_cast<std::size_t>(ty * RM + ir);
+                if (gr >= M) continue;
+                LIBAOINT_GPU_UNROLL
+                for (int ic = 0; ic < RN; ++ic) {
+                    const std::size_t gc = col0 + static_cast<std::size_t>(tx * RN + ic);
+                    if (gc < N) C_b[gr * ldc + gc] = 0.0;
                 }
             }
         }
-        __syncthreads();
+        return;
     }
 
-    for (int ir = 0; ir < 4; ++ir) {
-        const std::size_t gr = row0 + static_cast<std::size_t>(ty * 4 + ir);
-        if (gr >= M) continue;
-        for (int ic = 0; ic < 4; ++ic) {
-            const std::size_t gc = col0 + static_cast<std::size_t>(tx * 4 + ic);
-            if (gc < N) {
-                double* dst = C_b + gr * ldc + gc;
-                if (beta == 0.0) {
-                    *dst = alpha * acc[ir][ic];
-                } else {
-                    *dst = std::fma(alpha, acc[ir][ic], beta * (*dst));
-                }
-            }
+    const double* E_b =
+        e_tilde + pair_e_offsets[pair_idx] +
+        static_cast<std::int64_t>(k_prim) * static_cast<std::int64_t>(e_prim_stride);
+    const double* W_b = W + b_idx * stride_w;
+
+    if constexpr (EIsA) {
+        eval_dgemm_tile_device<true, false, BM, BN, Threads, RM, RN>(
+            M, N, K, alpha, E_b, M, W_b, ldw, beta, C_b, ldc, s_A, s_B);
+    } else {
+        eval_dgemm_tile_device<false, false, BM, BN, Threads, RM, RN>(
+            M, N, K, alpha, W_b, ldw, E_b, N, beta, C_b, ldc, s_A, s_B);
+    }
+}
+
+template <int BM, int BN, int Threads, int RM, int RN>
+inline void launch_gpu_dgemm_strided_batched_shape(
+    bool trans_a,
+    bool trans_b,
+    std::size_t M,
+    std::size_t N,
+    std::size_t K,
+    double alpha,
+    const double* d_A,
+    std::size_t lda,
+    std::size_t stride_a,
+    const double* d_B,
+    std::size_t ldb,
+    std::size_t stride_b,
+    double beta,
+    double* d_C,
+    std::size_t ldc,
+    std::size_t stride_c,
+    std::size_t batch_count,
+    cudaStream_t stream)
+{
+    const unsigned int gx =
+        static_cast<unsigned int>((N + static_cast<std::size_t>(BN - 1)) / static_cast<std::size_t>(BN));
+    const unsigned int gy =
+        static_cast<unsigned int>((M + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+    constexpr std::size_t kMaxGridZ = 65535u;
+
+    for (std::size_t b0 = 0; b0 < batch_count; b0 += kMaxGridZ) {
+        const unsigned int gz =
+            static_cast<unsigned int>(std::min(kMaxGridZ, batch_count - b0));
+        const dim3 grid(gx, gy, gz);
+        if (!trans_a && !trans_b) {
+            gpu_dgemm_strided_batched_tiled_kernel<false, false, BM, BN, Threads, RM, RN>
+                <<<grid, Threads, 0, stream>>>(
+                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                    beta, d_C, ldc, stride_c, b0);
+        } else if (!trans_a && trans_b) {
+            gpu_dgemm_strided_batched_tiled_kernel<false, true, BM, BN, Threads, RM, RN>
+                <<<grid, Threads, 0, stream>>>(
+                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                    beta, d_C, ldc, stride_c, b0);
+        } else if (trans_a && !trans_b) {
+            gpu_dgemm_strided_batched_tiled_kernel<true, false, BM, BN, Threads, RM, RN>
+                <<<grid, Threads, 0, stream>>>(
+                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                    beta, d_C, ldc, stride_c, b0);
+        } else {
+            gpu_dgemm_strided_batched_tiled_kernel<true, true, BM, BN, Threads, RM, RN>
+                <<<grid, Threads, 0, stream>>>(
+                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                    beta, d_C, ldc, stride_c, b0);
         }
+        LIBAOINT_CUDA_CHECK(cudaGetLastError());
     }
 }
 
@@ -151,36 +427,92 @@ inline void launch_gpu_dgemm_strided_batched(
     cudaStream_t stream)
 {
     if (M == 0 || N == 0 || batch_count == 0 || d_C == nullptr) return;
-    const unsigned int gx = static_cast<unsigned int>((N + 63u) / 64u);
-    const unsigned int gy = static_cast<unsigned int>((M + 63u) / 64u);
-    constexpr std::size_t kMaxGridZ = 65535u;
+    if (M <= 20u) {
+        launch_gpu_dgemm_strided_batched_shape<16, 64, 128, 2, 4>(
+            trans_a, trans_b, M, N, K, alpha, d_A, lda, stride_a,
+            d_B, ldb, stride_b, beta, d_C, ldc, stride_c, batch_count, stream);
+    } else if (M <= 40u) {
+        launch_gpu_dgemm_strided_batched_shape<32, 64, 128, 4, 4>(
+            trans_a, trans_b, M, N, K, alpha, d_A, lda, stride_a,
+            d_B, ldb, stride_b, beta, d_C, ldc, stride_c, batch_count, stream);
+    } else if (N <= 36u) {
+        launch_gpu_dgemm_strided_batched_shape<64, 32, 128, 4, 4>(
+            trans_a, trans_b, M, N, K, alpha, d_A, lda, stride_a,
+            d_B, ldb, stride_b, beta, d_C, ldc, stride_c, batch_count, stream);
+    } else {
+        launch_gpu_dgemm_strided_batched_shape<64, 64, 256, 4, 4>(
+            trans_a, trans_b, M, N, K, alpha, d_A, lda, stride_a,
+            d_B, ldb, stride_b, beta, d_C, ldc, stride_c, batch_count, stream);
+    }
+}
 
-    for (std::size_t b0 = 0; b0 < batch_count; b0 += kMaxGridZ) {
-        const unsigned int gz =
-            static_cast<unsigned int>(std::min(kMaxGridZ, batch_count - b0));
-        const dim3 grid(gx, gy, gz);
-        if (!trans_a && !trans_b) {
-            gpu_dgemm_strided_batched_64x64_kernel<false, false>
-                <<<grid, kGpuLinalgThreads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else if (!trans_a && trans_b) {
-            gpu_dgemm_strided_batched_64x64_kernel<false, true>
-                <<<grid, kGpuLinalgThreads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else if (trans_a && !trans_b) {
-            gpu_dgemm_strided_batched_64x64_kernel<true, false>
-                <<<grid, kGpuLinalgThreads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else {
-            gpu_dgemm_strided_batched_64x64_kernel<true, true>
-                <<<grid, kGpuLinalgThreads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
+template <bool EIsA>
+inline void launch_gpu_dgemm_indexed_e_tilde_batched(
+    std::size_t M,
+    std::size_t N,
+    std::size_t K,
+    double alpha,
+    const void* d_cands,
+    std::size_t cand_bytes,
+    std::size_t pair_idx_byte_off,
+    const void* d_shell_pairs,
+    std::size_t sp_bytes,
+    std::size_t nprim_byte_off,
+    const std::int64_t* d_pair_e_offsets,
+    const double* d_e_tilde,
+    int k_prim,
+    std::size_t e_prim_stride,
+    const double* d_W,
+    std::size_t ldw,
+    std::size_t stride_w,
+    double beta,
+    double* d_C,
+    std::size_t ldc,
+    std::size_t stride_c,
+    std::size_t batch_count,
+    cudaStream_t stream)
+{
+    if (M == 0 || N == 0 || batch_count == 0 || d_C == nullptr) return;
+    auto launch_shape = [&](auto bm_tag, auto bn_tag, auto th_tag, auto rm_tag, auto rn_tag) {
+        constexpr int BM = decltype(bm_tag)::value;
+        constexpr int BN = decltype(bn_tag)::value;
+        constexpr int Threads = decltype(th_tag)::value;
+        constexpr int RM = decltype(rm_tag)::value;
+        constexpr int RN = decltype(rn_tag)::value;
+        const unsigned int gx =
+            static_cast<unsigned int>((N + static_cast<std::size_t>(BN - 1)) / static_cast<std::size_t>(BN));
+        const unsigned int gy =
+            static_cast<unsigned int>((M + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+        constexpr std::size_t kMaxGridZ = 65535u;
+        for (std::size_t b0 = 0; b0 < batch_count; b0 += kMaxGridZ) {
+            const unsigned int gz =
+                static_cast<unsigned int>(std::min(kMaxGridZ, batch_count - b0));
+            gpu_dgemm_indexed_e_tilde_batched_kernel<EIsA, BM, BN, Threads, RM, RN>
+                <<<dim3(gx, gy, gz), Threads, 0, stream>>>(
+                    M, N, K, alpha,
+                    static_cast<const char*>(d_cands), cand_bytes, pair_idx_byte_off,
+                    static_cast<const char*>(d_shell_pairs), sp_bytes, nprim_byte_off,
+                    d_pair_e_offsets, d_e_tilde, k_prim, e_prim_stride,
+                    d_W, ldw, stride_w, beta, d_C, ldc, stride_c, b0);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
-        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    };
+    if (M <= 20u) {
+        launch_shape(std::integral_constant<int, 16>{}, std::integral_constant<int, 64>{},
+                     std::integral_constant<int, 128>{}, std::integral_constant<int, 2>{},
+                     std::integral_constant<int, 4>{});
+    } else if (M <= 40u) {
+        launch_shape(std::integral_constant<int, 32>{}, std::integral_constant<int, 64>{},
+                     std::integral_constant<int, 128>{}, std::integral_constant<int, 4>{},
+                     std::integral_constant<int, 4>{});
+    } else if (N <= 36u) {
+        launch_shape(std::integral_constant<int, 64>{}, std::integral_constant<int, 32>{},
+                     std::integral_constant<int, 128>{}, std::integral_constant<int, 4>{},
+                     std::integral_constant<int, 4>{});
+    } else {
+        launch_shape(std::integral_constant<int, 64>{}, std::integral_constant<int, 64>{},
+                     std::integral_constant<int, 256>{}, std::integral_constant<int, 4>{},
+                     std::integral_constant<int, 4>{});
     }
 }
 

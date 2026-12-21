@@ -17,10 +17,12 @@
 
 namespace libaoint::gpu::detail {
 
+#ifndef LIBAOINT_GPU_UNROLL
 #if defined(__NVCC__) || defined(__CUDA_ARCH__)
 #define LIBAOINT_GPU_UNROLL _Pragma("unroll")
 #else
 #define LIBAOINT_GPU_UNROLL
+#endif
 #endif
 
 #if defined(__NVCC__) || defined(__CUDA_ARCH__)
@@ -116,6 +118,23 @@ LIBAOINT_GPU_HOST_DEVICE inline void scatter_4c_cand_elem_d0_device(
             const auto j2 = static_cast<std::size_t>(bc.r_second[1] + (swap_bra1 ? a : b));
             scatter_ket((j1 * n2 + j2) * n3);
         }
+    }
+}
+
+LIBAOINT_GPU_HOST_DEVICE inline void scatter_4c_cand_elem_d0_sym_device(
+    const Eri4cPairCandD0& bc,
+    const Eri4cPairCandD0& kc,
+    int a, int b, int c, int d,
+    double val,
+    bool mirror_braket,
+    std::size_t n2,
+    std::size_t n3,
+    std::size_t n4,
+    double* __restrict__ d_out) noexcept
+{
+    scatter_4c_cand_elem_d0_device(bc, kc, a, b, c, d, val, n2, n3, n4, d_out);
+    if (mirror_braket) {
+        scatter_4c_cand_elem_d0_device(kc, bc, c, d, a, b, val, n2, n3, n4, d_out);
     }
 }
 
@@ -253,6 +272,218 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_NOINLINE inline void init_aux_sparse_ehat_
     out.row_ptr[csr.dim_out] = static_cast<std::uint8_t>(pos);
     out.nnz = pos;
     out.pure_top_only = top_only;
+}
+
+// ---------------------------------------------------------------------------
+// Universal Top-Order Separation (`ord = l1 + l2`) Constant Sparse Matrix `C_top`
+// For ANY 2-centre shell pair `(l1, mode1, l2, mode2)` (`0 <= l1, l2 <= 4`,
+// `1 <= l_pair = l1 + l2 <= 8`), the top Hermite order `q = n_low + q_top`
+// (`n_low = nherm(l_pair - 1)`, `0 <= q_top < n_top = ncart(l_pair)`) satisfies:
+//   `\tilde{E}^{prim}_{n_low + q_top, ab} = (pp.pref * pp.half_inv^{l_pair}) * C_top[q_top, ab]`
+// independent of primitive exponents and shell centres!
+// Separating `C_top` shrinks streamed/cached `\tilde{E}` rows by 33%..75% and moves
+// top-order AO transformation outside primitive contraction loops.
+// ---------------------------------------------------------------------------
+inline constexpr int kMaxPairTopAOs = 225;
+inline constexpr int kMaxPairTopNnz = 784;
+inline constexpr int kMaxMedPairTopAOs = 64;
+inline constexpr int kMaxMedPairTopNnz = 448;
+inline constexpr int kMaxSmallPairTopAOs = 20;
+inline constexpr int kMaxSmallPairTopNnz = 32;
+
+template <int MaxAOs, int MaxNnz>
+struct GpuPairTopCsrT {
+    int l_pair = 0;
+    int dim12 = 1;
+    int n_low = 0;
+    int n_top = 1;
+    int nnz = 0;
+    int valid = 0;
+    std::uint16_t row_ptr[MaxAOs + 1]{};  // indexed by `ab = 0 .. dim12`
+    std::uint8_t q_top[MaxNnz]{};         // `0 .. n_top - 1` (`q_herm = n_low + q_top`)
+    double val[MaxNnz]{};
+};
+
+using GpuPairTopCsr = GpuPairTopCsrT<kMaxPairTopAOs, kMaxPairTopNnz>;
+using GpuMedPairTopCsr = GpuPairTopCsrT<kMaxMedPairTopAOs, kMaxMedPairTopNnz>;
+using GpuSmallPairTopCsr = GpuPairTopCsrT<kMaxSmallPairTopAOs, kMaxSmallPairTopNnz>;
+
+LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_pair_top_csr_table_index(
+    int l1, GpuAxisMode m1, int l2, GpuAxisMode m2) noexcept
+{
+    return (l1 * 4 + static_cast<int>(m1)) * 20 + (l2 * 4 + static_cast<int>(m2));
+}
+
+LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_aux_sparse_ehat_table_index(
+    int lp, GpuAxisMode mp) noexcept
+{
+    return lp * 4 + static_cast<int>(mp);
+}
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+template <int MaxAOs, int MaxNnz>
+__device__ inline void load_pair_top_csr_block_device(
+    const GpuMathTablesView& tables,
+    int l1,
+    GpuAxisMode m1,
+    int l2,
+    GpuAxisMode m2,
+    double extra_scale,
+    int tid,
+    int nthreads,
+    GpuPairTopCsrT<MaxAOs, MaxNnz>& s_out) noexcept
+{
+    const GpuPairTopCsr& g =
+        tables.pair_top_csr[gpu_pair_top_csr_table_index(l1, m1, l2, m2)];
+    const int dim12 = g.dim12;
+    const int nnz = g.nnz;
+    if (tid == 0) {
+        s_out.l_pair = g.l_pair;
+        s_out.dim12 = dim12;
+        s_out.n_low = g.n_low;
+        s_out.n_top = g.n_top;
+        s_out.nnz = nnz;
+        s_out.valid = (g.valid != 0 && dim12 <= MaxAOs && nnz <= MaxNnz) ? 1 : 0;
+    }
+    for (int i = tid; i <= dim12 && i <= MaxAOs; i += nthreads) {
+        s_out.row_ptr[i] = g.row_ptr[i];
+    }
+    if (extra_scale == 1.0) {
+        for (int i = tid; i < nnz && i < MaxNnz; i += nthreads) {
+            s_out.q_top[i] = g.q_top[i];
+            s_out.val[i] = gpu_ldg(&g.val[i]);
+        }
+    } else {
+        for (int i = tid; i < nnz && i < MaxNnz; i += nthreads) {
+            s_out.q_top[i] = g.q_top[i];
+            s_out.val[i] = extra_scale * gpu_ldg(&g.val[i]);
+        }
+    }
+}
+
+__device__ inline void load_aux_sparse_ehat_block_device(
+    const GpuMathTablesView& tables,
+    int lp,
+    GpuAxisMode mode_p,
+    bool apply_parity_sign,
+    int tid,
+    int nthreads,
+    GpuAuxSparseEHat& s_out) noexcept
+{
+    const GpuAuxSparseEHat& g =
+        tables.aux_sparse_ehat[gpu_aux_sparse_ehat_table_index(lp, mode_p)];
+    const int dim_out = g.dim_out;
+    const int nnz = g.nnz;
+    if (tid == 0) {
+        s_out.l = g.l;
+        s_out.dim_out = dim_out;
+        s_out.nnz = nnz;
+        s_out.pure_top_only = g.pure_top_only;
+    }
+    for (int i = tid; i <= dim_out && i <= 15; i += nthreads) {
+        s_out.row_ptr[i] = g.row_ptr[i];
+    }
+    for (int e = tid; e < nnz && e < 64; e += nthreads) {
+        const std::uint8_t t = g.t1[e];
+        const std::uint8_t u = g.u1[e];
+        const std::uint8_t v = g.v1[e];
+        s_out.t1[e] = t;
+        s_out.u1[e] = u;
+        s_out.v1[e] = v;
+        s_out.sigma_pow[e] = g.sigma_pow[e];
+        double val = gpu_ldg(&g.val[e]);
+        if (apply_parity_sign && (((static_cast<int>(t) + static_cast<int>(u) + static_cast<int>(v)) & 1) != 0)) {
+            val = -val;
+        }
+        s_out.val[e] = val;
+    }
+}
+
+__device__ inline void load_hermite_tuv_block_device(
+    const GpuMathTablesView& tables,
+    int nherm_count,
+    int tid,
+    int nthreads,
+    std::uint8_t s_tuv[][3]) noexcept
+{
+    const std::uint8_t* src = tables.hermite_tuv165;
+    for (int h = tid; h < nherm_count; h += nthreads) {
+        s_tuv[h][0] = src[3 * h + 0];
+        s_tuv[h][1] = src[3 * h + 1];
+        s_tuv[h][2] = src[3 * h + 2];
+    }
+}
+#endif
+
+// `top_acc_scratch` must point to at least `45` (`ncart(8)`) doubles (e.g. shared memory)
+// so this initializer uses `0 B` local stack!
+template <int MaxAOs, int MaxNnz>
+LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_NOINLINE inline void init_pair_top_csr_serial_device(
+    const GpuSmallAxisCsr& csr1,
+    const GpuSmallAxisCsr& csr2,
+    double extra_scale,
+    double* __restrict__ top_acc_scratch,
+    GpuPairTopCsrT<MaxAOs, MaxNnz>& out) noexcept
+{
+    const int l_pair = csr1.l + csr2.l;
+    const int dim1 = csr1.dim_out;
+    const int dim2 = csr2.dim_out;
+    const int dim12 = dim1 * dim2;
+    out.l_pair = l_pair;
+    out.dim12 = dim12;
+    out.n_low = (l_pair > 0) ? gpu_num_hermite(l_pair - 1) : 0;
+    out.n_top = gpu_ncart(l_pair);
+    out.nnz = 0;
+    out.valid = 0;
+
+    if (l_pair <= 0 || l_pair > 8 || dim12 > MaxAOs) {
+        return;
+    }
+
+    const int n_top = out.n_top;
+    // Closed-form base `((u+v)*(u+v+1))/2 + v` for `t + u + v == l_pair`
+    // equals `gpu_hermite_index(t, u, v) - n_low`!
+    int pos = 0;
+    for (int a = 0; a < dim1; ++a) {
+        const int p1_beg = csr1.row_ptr[a];
+        const int p1_end = csr1.row_ptr[a + 1];
+        for (int b = 0; b < dim2; ++b) {
+            const int ab = a * dim2 + b;
+            out.row_ptr[ab] = static_cast<std::uint16_t>(pos);
+            for (int qt = 0; qt < n_top; ++qt) {
+                top_acc_scratch[qt] = 0.0;
+            }
+            const int p2_beg = csr2.row_ptr[b];
+            const int p2_end = csr2.row_ptr[b + 1];
+            for (int p1 = p1_beg; p1 < p1_end; ++p1) {
+                const int iy = csr1.ly[p1];
+                const int iz = csr1.lz[p1];
+                const double v1 = csr1.val[p1];
+                for (int p2 = p2_beg; p2 < p2_end; ++p2) {
+                    const int u = iy + static_cast<int>(csr2.ly[p2]);
+                    const int v = iz + static_cast<int>(csr2.lz[p2]);
+                    const int qt = ((u + v) * (u + v + 1)) / 2 + v;
+                    top_acc_scratch[qt] = std::fma(v1, csr2.val[p2], top_acc_scratch[qt]);
+                }
+            }
+            for (int qt = 0; qt < n_top; ++qt) {
+                const double cv = top_acc_scratch[qt];
+                if (std::abs(cv) > 1e-15) {
+                    if (pos >= MaxNnz) {
+                        out.nnz = 0;
+                        out.valid = 0;
+                        return;
+                    }
+                    out.q_top[pos] = static_cast<std::uint8_t>(qt);
+                    out.val[pos] = extra_scale * cv;
+                    ++pos;
+                }
+            }
+        }
+    }
+    out.row_ptr[dim12] = static_cast<std::uint16_t>(pos);
+    out.nnz = pos;
+    out.valid = 1;
 }
 
 LIBAOINT_GPU_HOST_DEVICE inline double gpu_int_pow_small(double x, int p) noexcept
@@ -740,43 +971,78 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE double eval_rsh_boys_f0_device
     return out;
 }
 
-// Evaluates `R^m_{000}` (`0 <= m <= L <= 12`) using compact 13-element `F`/`G` buffers
-// instead of `F[kBoysMaxM + 1]` (`30` doubles), reducing stack usage on `sm_61`.
-LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_r000_compact12_device(
+// Evaluates `R^m_{000}` (`0 <= m <= L <= 12`) using division-free `gpu_rsqrt` + 7th-order
+// Chebyshev table lookup (`0 B` `F[]` array, zero `exp()` for `T < kGpuBoysTMax`).
+template <int GStride = 1>
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_r000_compact12_strided_device(
     int L,
     double rho,
     const double pq[3],
     double base_pref,
     const GpuRshParams& rsh,
     const double* __restrict__ boys_grid_flat,
-    double (&G)[13]) noexcept
+    double* __restrict__ G) noexcept
 {
     const double T =
         rho * std::fma(pq[0], pq[0], std::fma(pq[1], pq[1], pq[2] * pq[2]));
-    double F[13];
 
     if (rsh.has_full) {
         const double fac0 = base_pref * rsh.full_scale;
         if (T >= kGpuBoysExactMidTMax) {
-            const double invT = 1.0 / T;
+            const double rsqrtT = gpu_rsqrt(T);
+            const double invT = rsqrtT * rsqrtT;
             const double step = (-rho) * invT;
-            double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invT));
+            double rm = fac0 * ((0.5 * kGpuSqrtPi) * rsqrtT);
             G[0] = rm;
             for (int m = 0; m < L; ++m) {
                 rm = (rm * static_cast<double>(2 * m + 1)) * step;
-                G[m + 1] = rm;
+                G[(m + 1) * GStride] = rm;
             }
-        } else {
-            boys_func_exact_device(T, L, F, boys_grid_flat);
+        } else if (T >= kGpuBoysTMax) {
+            const double rsqrtT = gpu_rsqrt(T);
+            const double inv2T = 0.5 * (rsqrtT * rsqrtT);
+            const double exp_mT = std::exp(-T);
+            double fm = (0.5 * kGpuSqrtPi) * rsqrtT;
+            double fac = fac0;
+            const double neg2r = -2.0 * rho;
+            G[0] = fac * fm;
+            for (int m = 0; m < L; ++m) {
+                fm = std::fma(static_cast<double>(2 * m + 1), fm, -exp_mT) * inv2T;
+                fac *= neg2r;
+                G[(m + 1) * GStride] = fac * fm;
+            }
+        } else if (!(T >= 1.0e-15)) {
             double fac = fac0;
             const double neg2r = -2.0 * rho;
             for (int m = 0; m <= L; ++m) {
-                G[m] = fac * F[m];
+                G[m * GStride] = fac * (1.0 / static_cast<double>(2 * m + 1));
+                fac *= neg2r;
+            }
+        } else {
+            const double scaled = T * kGpuBoysInvDelta;
+            int ig = static_cast<int>(scaled);
+            if (ig >= kGpuBoysNGrid) ig = kGpuBoysNGrid - 1;
+            const double u = scaled - static_cast<double>(ig);
+            const double* row_base =
+                boys_grid_flat + ig * ((kGpuBoysMaxM + 1) * (kGpuBoysOrder + 1));
+            double fac = fac0;
+            const double neg2r = -2.0 * rho;
+            for (int m = 0; m <= L; ++m) {
+                const double* c = row_base + m * (kGpuBoysOrder + 1);
+                double s = gpu_ldg(c + 7);
+                s = std::fma(u, s, gpu_ldg(c + 6));
+                s = std::fma(u, s, gpu_ldg(c + 5));
+                s = std::fma(u, s, gpu_ldg(c + 4));
+                s = std::fma(u, s, gpu_ldg(c + 3));
+                s = std::fma(u, s, gpu_ldg(c + 2));
+                s = std::fma(u, s, gpu_ldg(c + 1));
+                s = std::fma(u, s, gpu_ldg(c + 0));
+                G[m * GStride] = fac * s;
                 fac *= neg2r;
             }
         }
     } else {
-        for (int m = 0; m <= L; ++m) G[m] = 0.0;
+        for (int m = 0; m <= L; ++m) G[m * GStride] = 0.0;
     }
 
     if (rsh.has_lr) {
@@ -785,20 +1051,55 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_r000_compact12_device(
             const double Te = theta2 * T;
             const double fac0 = base_pref * (rsh.erf_scale * std::sqrt(theta2));
             if (Te >= kGpuBoysExactMidTMax) {
-                const double invTe = 1.0 / Te;
+                const double rsqrtTe = gpu_rsqrt(Te);
+                const double invTe = rsqrtTe * rsqrtTe;
                 const double step = (-rho * theta2) * invTe;
-                double rm = fac0 * (0.5 * std::sqrt(kGpuPi * invTe));
+                double rm = fac0 * ((0.5 * kGpuSqrtPi) * rsqrtTe);
                 G[0] += rm;
                 for (int m = 0; m < L; ++m) {
                     rm = (rm * static_cast<double>(2 * m + 1)) * step;
-                    G[m + 1] += rm;
+                    G[(m + 1) * GStride] += rm;
                 }
-            } else {
-                boys_func_exact_device(Te, L, F, boys_grid_flat);
+            } else if (Te >= kGpuBoysTMax) {
+                const double rsqrtTe = gpu_rsqrt(Te);
+                const double inv2Te = 0.5 * (rsqrtTe * rsqrtTe);
+                const double exp_mTe = std::exp(-Te);
+                double fm = (0.5 * kGpuSqrtPi) * rsqrtTe;
+                double fac = fac0;
+                const double neg2r = -2.0 * rho * theta2;
+                G[0] = std::fma(fac, fm, G[0]);
+                for (int m = 0; m < L; ++m) {
+                    fm = std::fma(static_cast<double>(2 * m + 1), fm, -exp_mTe) * inv2Te;
+                    fac *= neg2r;
+                    G[(m + 1) * GStride] = std::fma(fac, fm, G[(m + 1) * GStride]);
+                }
+            } else if (!(Te >= 1.0e-15)) {
                 double fac = fac0;
                 const double neg2r = -2.0 * rho * theta2;
                 for (int m = 0; m <= L; ++m) {
-                    G[m] = std::fma(fac, F[m], G[m]);
+                    G[m * GStride] = std::fma(fac, 1.0 / static_cast<double>(2 * m + 1), G[m * GStride]);
+                    fac *= neg2r;
+                }
+            } else {
+                const double scaled = Te * kGpuBoysInvDelta;
+                int ig = static_cast<int>(scaled);
+                if (ig >= kGpuBoysNGrid) ig = kGpuBoysNGrid - 1;
+                const double u = scaled - static_cast<double>(ig);
+                const double* row_base =
+                    boys_grid_flat + ig * ((kGpuBoysMaxM + 1) * (kGpuBoysOrder + 1));
+                double fac = fac0;
+                const double neg2r = -2.0 * rho * theta2;
+                for (int m = 0; m <= L; ++m) {
+                    const double* c = row_base + m * (kGpuBoysOrder + 1);
+                    double s = gpu_ldg(c + 7);
+                    s = std::fma(u, s, gpu_ldg(c + 6));
+                    s = std::fma(u, s, gpu_ldg(c + 5));
+                    s = std::fma(u, s, gpu_ldg(c + 4));
+                    s = std::fma(u, s, gpu_ldg(c + 3));
+                    s = std::fma(u, s, gpu_ldg(c + 2));
+                    s = std::fma(u, s, gpu_ldg(c + 1));
+                    s = std::fma(u, s, gpu_ldg(c + 0));
+                    G[m * GStride] = std::fma(fac, s, G[m * GStride]);
                     fac *= neg2r;
                 }
             }
@@ -806,23 +1107,21 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_r000_compact12_device(
     }
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_serial_device(
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_r000_compact12_device(
     int L,
     double rho,
     const double pq[3],
     double base_pref,
     const GpuRshParams& rsh,
-    const GpuMathTablesView& tables,
-    double* __restrict__ R_out) noexcept
+    const double* __restrict__ boys_grid_flat,
+    double* __restrict__ G) noexcept
 {
-    double G[13];
-    eval_rsh_r000_compact12_device(L, rho, pq, base_pref, rsh, tables.boys_grid_cheb, G);
-    ::libaoint::engine::scalar_math::eval_tetrahedral_hermite_r_inplace_scalar(
-        L, *tables.hermite12, G, pq, R_out);
+    eval_rsh_r000_compact12_strided_device<1>(
+        L, rho, pq, base_pref, rsh, boys_grid_flat, G);
 }
 
-// Runtime-L (`0 <= L <= 12`) single-thread strided Hermite `R` evaluator (0 barriers;
-// used for `L = 9..12` in parallel strided shared memory without I-cache bloat).
+// Runtime-L (`0 <= L <= 12`) single-thread strided Hermite `R` evaluator with `0 B` local
+// stack (`G[0..L]` is staged in-place in the untouched top `L + 1` slots of `R_out`!).
 template <int Stride = 1>
 LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_runtime_strided_device(
     int L,
@@ -833,11 +1132,19 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_runtime_strided_device
     const GpuMathTablesView& tables,
     double* __restrict__ R_out) noexcept
 {
-    double G[13];
-    eval_rsh_r000_compact12_device(L, rho, pq, base_pref, rsh, tables.boys_grid_cheb, G);
+    if (L <= 0) {
+        R_out[0] = eval_rsh_boys_f0_fast_device<false>(
+            rho, pq, base_pref, rsh, tables.boys_grid_cheb);
+        return;
+    }
+    const int nherm_L = gpu_num_hermite(L);
+    double* g_stage = R_out + (nherm_L - 1 - L) * Stride;
+    eval_rsh_r000_compact12_strided_device<Stride>(
+        L, rho, pq, base_pref, rsh, tables.boys_grid_cheb, g_stage);
     const auto& H = *tables.hermite12;
-    R_out[0] = G[L];
+    R_out[0] = g_stage[L * Stride];
     for (int m = L - 1; m >= 0; --m) {
+        const double gm = g_stage[m * Stride];
         const int n = gpu_num_hermite(L - m);
         for (int h = n - 1; h >= 1; --h) {
             const int ax = static_cast<int>(H.axis[h]);
@@ -850,14 +1157,51 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_runtime_strided_device
                 R_out[h * Stride] = pq[ax] * R_out[l1];
             }
         }
-        R_out[0] = G[m];
+        R_out[0] = gm;
     }
 }
 
-// Dispatches `0 <= L <= 12` single-thread strided Hermite `R` to compile-time unrolled
-// static evaluators for `L <= 8` and compact strided loop for `9 <= L <= 12`.
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_serial_device(
+    int L,
+    double rho,
+    const double pq[3],
+    double base_pref,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ R_out) noexcept
+{
+    eval_rsh_hermite_r12_runtime_strided_device<1>(
+        L, rho, pq, base_pref, rsh, tables, R_out);
+}
+
+// Compile-time unrolled `0 <= L <= 6` strided Hermite `R` dispatcher (`0 B` stack,
+// fits in `<= 168` registers at 3 blocks/SM with `acc[]` live in registers!).
 template <bool IsPureUnitCoulomb, int Stride = 1>
-LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_fast_strided_device(
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r6_fast_strided_device(
+    int L,
+    double rho,
+    const double pq[3],
+    double base_pref,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ R_out) noexcept
+{
+    const double* bg = tables.boys_grid_cheb;
+    switch (L) {
+    case 0: eval_rsh_hermite_r_static_strided_device<0, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 1: eval_rsh_hermite_r_static_strided_device<1, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 2: eval_rsh_hermite_r_static_strided_device<2, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 3: eval_rsh_hermite_r_static_strided_device<3, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 4: eval_rsh_hermite_r_static_strided_device<4, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 5: eval_rsh_hermite_r_static_strided_device<5, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    default: eval_rsh_hermite_r_static_strided_device<6, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    }
+}
+
+// Full compile-time unrolled `0 <= L <= 8` strided Hermite `R` dispatcher (for 2-block/SM
+// `255`-register kernels such as `(g|dd)` where `L = 7..8` static unrolling is 1.8x faster!).
+template <bool IsPureUnitCoulomb, int Stride = 1>
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r8_static_all_strided_device(
     int L,
     double rho,
     const double pq[3],
@@ -876,12 +1220,50 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_fast_strided_device(
     case 5: eval_rsh_hermite_r_static_strided_device<5, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
     case 6: eval_rsh_hermite_r_static_strided_device<6, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
     case 7: eval_rsh_hermite_r_static_strided_device<7, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
-    case 8: eval_rsh_hermite_r_static_strided_device<8, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    default: eval_rsh_hermite_r_static_strided_device<8, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    }
+}
+
+// Register-friendly `0 <= L <= 8` strided Hermite `R` dispatcher (`0 B` local stack,
+// `<= 55` registers: static-unrolls `0 <= L <= 4` and uses zero-stack in-place recurrence
+// for `5 <= L <= 8` so 4-block/SM GEMM kernels keep `acc[]` 100% in registers!).
+template <bool IsPureUnitCoulomb, int Stride = 1>
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r8_fast_strided_device(
+    int L,
+    double rho,
+    const double pq[3],
+    double base_pref,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ R_out) noexcept
+{
+    const double* bg = tables.boys_grid_cheb;
+    switch (L) {
+    case 0: eval_rsh_hermite_r_static_strided_device<0, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 1: eval_rsh_hermite_r_static_strided_device<1, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 2: eval_rsh_hermite_r_static_strided_device<2, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 3: eval_rsh_hermite_r_static_strided_device<3, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
+    case 4: eval_rsh_hermite_r_static_strided_device<4, IsPureUnitCoulomb, Stride>(rho, pq, base_pref, rsh, bg, R_out); break;
     default:
         eval_rsh_hermite_r12_runtime_strided_device<Stride>(
             L, rho, pq, base_pref, rsh, tables, R_out);
         break;
     }
+}
+
+// Dispatches `0 <= L <= 12` single-thread strided Hermite `R` (`0 B` local stack).
+template <bool IsPureUnitCoulomb, int Stride = 1>
+LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r12_fast_strided_device(
+    int L,
+    double rho,
+    const double pq[3],
+    double base_pref,
+    const GpuRshParams& rsh,
+    const GpuMathTablesView& tables,
+    double* __restrict__ R_out) noexcept
+{
+    eval_rsh_hermite_r8_fast_strided_device<IsPureUnitCoulomb, Stride>(
+        L, rho, pq, base_pref, rsh, tables, R_out);
 }
 
 // Compact 5-element (`0 <= L <= 4`) Boys + serial tetrahedral Hermite `R` evaluator
@@ -896,7 +1278,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_rsh_hermite_r4_serial_device(
     const GpuMathTablesView& tables,
     double* __restrict__ R_out) noexcept
 {
-    eval_rsh_hermite_r12_fast_strided_device<false, 1>(
+    eval_rsh_hermite_r8_fast_strided_device<false, 1>(
         L, rho, pq, base_pref, rsh, tables, R_out);
 }
 
@@ -948,9 +1330,7 @@ __device__ inline void eval_tetrahedral_hermite_r12_inplace_block_device(
 }
 
 // Warp-cooperative (`32` lanes of one full warp) Boys + tetrahedral Hermite `R`
-// evaluator (`0 <= L <= 12`). Uses `0 B` extra shared memory (`G[13]` stays in
-// `lane == 0`'s registers), enabling all 4 warps of a 128-thread block to
-// compute 4 independent `R` vectors simultaneously without `__syncthreads()`!
+// evaluator (`0 <= L <= 12`) with `0 B` local stack across ALL callers!
 __device__ inline void eval_rsh_hermite_r12_warp_device(
     int L,
     double rho,
@@ -958,27 +1338,161 @@ __device__ inline void eval_rsh_hermite_r12_warp_device(
     double base_pref,
     const GpuRshParams& rsh,
     const GpuMathTablesView& tables,
-    double* __restrict__ s_R) noexcept
+    double* __restrict__ s_R,
+    double* __restrict__ s_G_warp = nullptr) noexcept
 {
     const int lane = static_cast<int>(threadIdx.x) & 31;
     constexpr unsigned int kFullMask = 0xffffffffu;
     const auto& H = *tables.hermite12;
 
-    double g_loc[13];
-    if (lane == 0) {
-        if (L <= 4) {
-            eval_rsh_hermite_r12_fast_strided_device<false, 1>(
+    double* g_buf = (s_G_warp != nullptr)
+        ? s_G_warp
+        : (s_R + (gpu_num_hermite(L) - 1 - L));
+
+    if (L <= 4) {
+        if (lane == 0) {
+            eval_rsh_hermite_r8_fast_strided_device<false, 1>(
                 L, rho, PQ, base_pref, rsh, tables, s_R);
-        } else {
-            eval_rsh_r000_compact12_device(
-                L, rho, PQ, base_pref, rsh, tables.boys_grid_cheb, g_loc);
-            s_R[0] = g_loc[L];
+        }
+        __syncwarp(kFullMask);
+        return;
+    }
+
+    const double T =
+        rho * std::fma(PQ[0], PQ[0], std::fma(PQ[1], PQ[1], PQ[2] * PQ[2]));
+    const double* boys_grid_flat = tables.boys_grid_cheb;
+
+    if (rsh.has_full) {
+        const double fac0 = base_pref * rsh.full_scale;
+        if (T >= 1.0e-15 && T < kGpuBoysTMax) {
+            if (lane <= L) {
+                const double scaled = T * kGpuBoysInvDelta;
+                int ig = static_cast<int>(scaled);
+                if (ig >= kGpuBoysNGrid) ig = kGpuBoysNGrid - 1;
+                const double u = scaled - static_cast<double>(ig);
+                const double* c =
+                    boys_grid_flat +
+                    (ig * (kGpuBoysMaxM + 1) + lane) * (kGpuBoysOrder + 1);
+                double s = gpu_ldg(c + 7);
+                s = std::fma(u, s, gpu_ldg(c + 6));
+                s = std::fma(u, s, gpu_ldg(c + 5));
+                s = std::fma(u, s, gpu_ldg(c + 4));
+                s = std::fma(u, s, gpu_ldg(c + 3));
+                s = std::fma(u, s, gpu_ldg(c + 2));
+                s = std::fma(u, s, gpu_ldg(c + 1));
+                s = std::fma(u, s, gpu_ldg(c + 0));
+                g_buf[lane] = (fac0 * gpu_int_pow_small(-2.0 * rho, lane)) * s;
+            }
+        } else if (lane == 0) {
+            if (T >= kGpuBoysExactMidTMax) {
+                const double rsqrtT = gpu_rsqrt(T);
+                const double invT = rsqrtT * rsqrtT;
+                const double step = (-rho) * invT;
+                double rm = fac0 * ((0.5 * kGpuSqrtPi) * rsqrtT);
+                g_buf[0] = rm;
+                for (int m = 0; m < L; ++m) {
+                    rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                    g_buf[m + 1] = rm;
+                }
+            } else if (T >= kGpuBoysTMax) {
+                const double rsqrtT = gpu_rsqrt(T);
+                const double inv2T = 0.5 * (rsqrtT * rsqrtT);
+                const double exp_mT = std::exp(-T);
+                double fm = (0.5 * kGpuSqrtPi) * rsqrtT;
+                double fac = fac0;
+                const double neg2r = -2.0 * rho;
+                g_buf[0] = fac * fm;
+                for (int m = 0; m < L; ++m) {
+                    fm = std::fma(static_cast<double>(2 * m + 1), fm, -exp_mT) * inv2T;
+                    fac *= neg2r;
+                    g_buf[m + 1] = fac * fm;
+                }
+            } else {
+                double fac = fac0;
+                const double neg2r = -2.0 * rho;
+                for (int m = 0; m <= L; ++m) {
+                    g_buf[m] = fac * (1.0 / static_cast<double>(2 * m + 1));
+                    fac *= neg2r;
+                }
+            }
+        }
+    } else if (lane <= L) {
+        g_buf[lane] = 0.0;
+    }
+
+    if (rsh.has_lr) {
+        const double theta2 = rsh.omega2 / (rsh.omega2 + rho);
+        if (theta2 > 0.0) {
+            __syncwarp(kFullMask);
+            const double Te = theta2 * T;
+            const double fac0 = base_pref * (rsh.erf_scale * std::sqrt(theta2));
+            if (Te >= 1.0e-15 && Te < kGpuBoysTMax) {
+                if (lane <= L) {
+                    const double scaled = Te * kGpuBoysInvDelta;
+                    int ig = static_cast<int>(scaled);
+                    if (ig >= kGpuBoysNGrid) ig = kGpuBoysNGrid - 1;
+                    const double u = scaled - static_cast<double>(ig);
+                    const double* c =
+                        boys_grid_flat +
+                        (ig * (kGpuBoysMaxM + 1) + lane) * (kGpuBoysOrder + 1);
+                    double s = gpu_ldg(c + 7);
+                    s = std::fma(u, s, gpu_ldg(c + 6));
+                    s = std::fma(u, s, gpu_ldg(c + 5));
+                    s = std::fma(u, s, gpu_ldg(c + 4));
+                    s = std::fma(u, s, gpu_ldg(c + 3));
+                    s = std::fma(u, s, gpu_ldg(c + 2));
+                    s = std::fma(u, s, gpu_ldg(c + 1));
+                    s = std::fma(u, s, gpu_ldg(c + 0));
+                    g_buf[lane] = std::fma(
+                        fac0 * gpu_int_pow_small(-2.0 * rho * theta2, lane),
+                        s,
+                        g_buf[lane]);
+                }
+            } else if (lane == 0) {
+                if (Te >= kGpuBoysExactMidTMax) {
+                    const double rsqrtTe = gpu_rsqrt(Te);
+                    const double invTe = rsqrtTe * rsqrtTe;
+                    const double step = (-rho * theta2) * invTe;
+                    double rm = fac0 * ((0.5 * kGpuSqrtPi) * rsqrtTe);
+                    g_buf[0] += rm;
+                    for (int m = 0; m < L; ++m) {
+                        rm = (rm * static_cast<double>(2 * m + 1)) * step;
+                        g_buf[m + 1] += rm;
+                    }
+                } else if (Te >= kGpuBoysTMax) {
+                    const double rsqrtTe = gpu_rsqrt(Te);
+                    const double inv2Te = 0.5 * (rsqrtTe * rsqrtTe);
+                    const double exp_mTe = std::exp(-Te);
+                    double fm = (0.5 * kGpuSqrtPi) * rsqrtTe;
+                    double fac = fac0;
+                    const double neg2r = -2.0 * rho * theta2;
+                    g_buf[0] = std::fma(fac, fm, g_buf[0]);
+                    for (int m = 0; m < L; ++m) {
+                        fm = std::fma(static_cast<double>(2 * m + 1), fm, -exp_mTe) * inv2Te;
+                        fac *= neg2r;
+                        g_buf[m + 1] = std::fma(fac, fm, g_buf[m + 1]);
+                    }
+                } else {
+                    double fac = fac0;
+                    const double neg2r = -2.0 * rho * theta2;
+                    for (int m = 0; m <= L; ++m) {
+                        g_buf[m] = std::fma(
+                            fac, 1.0 / static_cast<double>(2 * m + 1), g_buf[m]);
+                        fac *= neg2r;
+                    }
+                }
+            }
         }
     }
     __syncwarp(kFullMask);
-    if (L <= 4) return;
+    if (lane == 0) s_R[0] = g_buf[L];
+    __syncwarp(kFullMask);
 
     for (int m = L - 1; m >= 0; --m) {
+        const double gm = (lane == 0) ? g_buf[m] : 0.0;
+        if (s_G_warp == nullptr && m == 0) {
+            __syncwarp(kFullMask);
+        }
         const int s_max = L - m;
         for (int s = s_max; s >= 1; --s) {
             const int h_beg = gpu_num_hermite(s - 1);
@@ -994,7 +1508,7 @@ __device__ inline void eval_rsh_hermite_r12_warp_device(
             }
             __syncwarp(kFullMask);
         }
-        if (lane == 0) s_R[0] = g_loc[m];
+        if (lane == 0) s_R[0] = gm;
         __syncwarp(kFullMask);
     }
 }

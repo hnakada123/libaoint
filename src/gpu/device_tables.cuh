@@ -73,6 +73,10 @@ LIBAOINT_GPU_HOST_DEVICE constexpr GpuCcaComp gpu_cca_component(int l, int idx) 
     return ::libaoint::engine::cca_component(l, idx);
 }
 
+struct GpuAuxSparseEHat;
+template <int MaxAOs, int MaxNnz>
+struct GpuPairTopCsrT;
+
 // Lightweight value struct of device pointers passed to CUDA kernels.
 struct GpuMathTablesView {
     const double* boys_grid_cheb = nullptr;  // [320 * 16 * 8]
@@ -92,6 +96,9 @@ struct GpuMathTablesView {
     const double* erfcx_asymp_cheb = nullptr; // [9]
     const double* gl28_x = nullptr;           // [28]
     const double* gl28_w = nullptr;           // [28]
+    const GpuPairTopCsrT<225, 784>* pair_top_csr = nullptr; // [20 * 20 = 400], unit scale
+    const GpuAuxSparseEHat* aux_sparse_ehat = nullptr;      // [20], unsigned
+    const std::uint8_t* hermite_tuv165 = nullptr;           // [165 * 3]
 };
 
 #if defined(__CUDACC__) || defined(__CUDA__) || defined(LIBAOINT_USE_CUDA_RUNTIME)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "device_tables.cuh"
+#include "md_block_kernels.cuh"
 
 #include <mutex>
 #include <unordered_map>
@@ -28,6 +29,9 @@ struct OwnedDeviceMathTables {
     DeviceBuffer<double> erfcx_asymp_cheb;
     DeviceBuffer<double> gl28_x;
     DeviceBuffer<double> gl28_w;
+    DeviceBuffer<GpuPairTopCsr> pair_top_csr;
+    DeviceBuffer<GpuAuxSparseEHat> aux_sparse_ehat;
+    DeviceBuffer<std::uint8_t> hermite_tuv165;
     GpuMathTablesView view{};
 
     explicit OwnedDeviceMathTables(int device_id)
@@ -47,7 +51,10 @@ struct OwnedDeviceMathTables {
           erfcx_grid_cheb(device_id),
           erfcx_asymp_cheb(device_id),
           gl28_x(device_id),
-          gl28_w(device_id)
+          gl28_w(device_id),
+          pair_top_csr(device_id),
+          aux_sparse_ehat(device_id),
+          hermite_tuv165(device_id)
     {
         ScopedCudaDevice guard(device_id);
         const auto& src = ::libaoint::detail::builtin_gpu_table_views();
@@ -84,6 +91,56 @@ struct OwnedDeviceMathTables {
         upload_sync(gl28_x, src.gl28_x, src.gl28_count);
         upload_sync(gl28_w, src.gl28_w, src.gl28_count);
 
+        {
+            const auto& ftab = *src.fused_transform_tables;
+            std::vector<GpuSmallAxisCsr> host_csrs(20);
+            std::vector<GpuAuxSparseEHat> host_ehats(20);
+            double e1d_scratch[kGenHermiteEAxisSize]{};
+            for (int l = 0; l <= 4; ++l) {
+                for (int m = 0; m < 4; ++m) {
+                    const auto mode = static_cast<GpuAxisMode>(m);
+                    const auto idx = static_cast<std::size_t>(gpu_aux_sparse_ehat_table_index(l, mode));
+                    init_small_axis_csr_serial_device(l, mode, ftab, host_csrs[idx]);
+                    init_aux_sparse_ehat_serial_device(host_csrs[idx], e1d_scratch, host_ehats[idx]);
+                }
+            }
+            upload_sync(aux_sparse_ehat, host_ehats.data(), host_ehats.size());
+
+            std::vector<GpuPairTopCsr> host_top_csrs(400);
+            double top_scratch[64]{};
+            for (int l1 = 0; l1 <= 4; ++l1) {
+                for (int m1 = 0; m1 < 4; ++m1) {
+                    const auto mode1 = static_cast<GpuAxisMode>(m1);
+                    const auto idx1 = static_cast<std::size_t>(gpu_aux_sparse_ehat_table_index(l1, mode1));
+                    for (int l2 = 0; l2 <= 4; ++l2) {
+                        for (int m2 = 0; m2 < 4; ++m2) {
+                            const auto mode2 = static_cast<GpuAxisMode>(m2);
+                            const auto idx2 = static_cast<std::size_t>(gpu_aux_sparse_ehat_table_index(l2, mode2));
+                            const auto pair_idx = static_cast<std::size_t>(
+                                gpu_pair_top_csr_table_index(l1, mode1, l2, mode2));
+                            init_pair_top_csr_serial_device(
+                                host_csrs[idx1], host_csrs[idx2], 1.0, top_scratch, host_top_csrs[pair_idx]);
+                        }
+                    }
+                }
+            }
+            upload_sync(pair_top_csr, host_top_csrs.data(), host_top_csrs.size());
+
+            std::vector<std::uint8_t> host_tuv(165 * 3, 0u);
+            for (int ord = 0; ord <= 8; ++ord) {
+                for (int t = ord; t >= 0; --t) {
+                    for (int u = ord - t; u >= 0; --u) {
+                        const int v = ord - t - u;
+                        const int h = gpu_hermite_index(t, u, v);
+                        host_tuv[static_cast<std::size_t>(3 * h + 0)] = static_cast<std::uint8_t>(t);
+                        host_tuv[static_cast<std::size_t>(3 * h + 1)] = static_cast<std::uint8_t>(u);
+                        host_tuv[static_cast<std::size_t>(3 * h + 2)] = static_cast<std::uint8_t>(v);
+                    }
+                }
+            }
+            upload_sync(hermite_tuv165, host_tuv.data(), host_tuv.size());
+        }
+
         view.boys_grid_cheb = boys_grid.data();
         view.rys_tmax = rys_tmax.data();
         view.rys_m_over_tmax = rys_m_over_tmax.data();
@@ -101,6 +158,9 @@ struct OwnedDeviceMathTables {
         view.erfcx_asymp_cheb = erfcx_asymp_cheb.data();
         view.gl28_x = gl28_x.data();
         view.gl28_w = gl28_w.data();
+        view.pair_top_csr = pair_top_csr.data();
+        view.aux_sparse_ehat = aux_sparse_ehat.data();
+        view.hermite_tuv165 = hermite_tuv165.data();
     }
 };
 
