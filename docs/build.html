@@ -261,7 +261,7 @@
           <text x="494" y="248" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">#include &lt;libaoint/c_api.h&gt; / iso_c_binding</text>
           <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">C / Fortran / Python ctypes・pybind11 等から利用</text>
         </svg>
-        <figcaption><strong>図 1-1　インストールされるファイル構成と 3 系統の組み込み手段。</strong>出力ライブラリ名は Unix 慣例（<code>libaoint.a</code> / <code>.so</code> / <code>.dylib</code>、リンカフラグ <code>-laoint</code>）および Windows MSVC 慣例（<code>aoint.lib</code>）に従います。</figcaption>
+        <figcaption><strong>図 1-1　インストールされるファイル構成と 3 系統の組み込み手段。</strong>出力ライブラリ名は Unix 慣例（<code>libaoint.a</code> / <code>.so</code> / <code>.dylib</code>、リンカフラグ <code>-laoint</code>）および Windows MSVC 慣例（<code>aoint.lib</code>）に従います。<code>-DLIBAOINT_ENABLE_CUDA=ON</code> 指定時は、これらに加えて <code>include/libaoint/gpu.hpp</code>、<code>include/libaoint/gpu/*.h</code>、<code>libaoint_gpu.{a,so,dylib}</code>（Windows は <code>aoint_gpu.lib</code>）、<code>pkgconfig/libaoint_gpu.pc</code> がインストールされます（<a href="gpu.html#build">GPU バックエンド 02 節</a>）。</figcaption>
       </figure>
     </section>
 
@@ -424,7 +424,7 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # libaoint::libaoint も�
             <tr>
               <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
               <td class="acc-mono">自動検出</td>
-              <td><code>LIBAOINT_ENABLE_CUDA=ON</code> のときに、対象とする GPU の世代を指定する CMake の標準変数（例：<code>"80;90"</code>）。指定しなければ、<code>nvidia-smi</code> で調べたそのマシンの GPU の世代を使い、調べられなければ <code>75;80;86;89;90</code> を使います（<code>60</code> 以降の世代に対応し、<code>80</code> 以降を含めると内部の倍精度行列積で Tensor Core <code>mma.sync</code> が有効になります）。ビルドするマシンと実行するマシンが違うときは明示的に指定してください。</td>
+              <td><code>LIBAOINT_ENABLE_CUDA=ON</code> のときに、対象とする GPU の世代を指定する CMake の標準変数（例：<code>"80;90"</code>）。指定しなければ、<code>nvidia-smi</code> で調べたそのマシンの GPU の世代を使い、調べられなければ <code>75;80;86;89;90</code> を使います（<code>60</code> 以降の世代に対応し、<code>80</code> 以降を含めると内部の全形状 Batched DGEMM および RI-K 交換外積集約で倍精度 Tensor Core <code>mma.sync</code> が有効になります）。ビルドするマシンと実行するマシンが違うときは明示的に指定してください。</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -513,7 +513,7 @@ cmake --build build-cuda -j</code></pre>
       <h2 class="section-title" id="link-c-fortran-title"><span class="sec-num">04</span>C（C99 ABI）・Fortran・Python 等の他言語からの利用</h2>
       <div class="prose acc-prose">
         <h3>4.1 C 言語（<code>&lt;libaoint/c_api.h&gt;</code>）からリンクする</h3>
-        <p>C のプログラムからは C99 互換の <code>#include &lt;libaoint/c_api.h&gt;</code> をインクルードします。libaoint の内部実装は C++ で書かれており、C++ 例外はすべて C ABI の境界内で捕捉されてエラーコード（<code>libaoint_status_t</code>）に変換されます。</p>
+        <p>C のプログラムからは C99 互換の <code>#include &lt;libaoint/c_api.h&gt;</code> をインクルードします。libaoint の内部実装は C++ で書かれており、C++ 例外はすべて C ABI の境界内で捕捉されてエラーコード（<code>libaoint_status_t</code>）に変換されます。CUDA を有効にしてビルドした場合は、GPU バックエンドの C99 ABI（<code>#include &lt;libaoint/gpu/c_api.h&gt;</code>、<code>libaoint_gpu_*</code>；CMake では <code>libaoint::gpu</code>、コマンドラインでは <code>-laoint_gpu -laoint -lcudart</code>）も同じ要領で C・Fortran・Python 等から利用できます（<a href="gpu.html#c-api">GPU バックエンド 08 節</a>）。</p>
         <p>CMake では <code>project(... LANGUAGES C CXX)</code> のように <code>CXX</code> も有効にしておくと、Linux・macOS・Windows（MSVC）のどの環境でも CMake が自動的に C++ リンカドライバを選んで標準ライブラリを解決します。コマンドラインで C コンパイラ（<code>cc</code> / <code>gcc</code> / <code>clang</code>）から静的ライブラリ <code>libaoint.a</code> を直接リンクするときは、末尾に C++ 標準ライブラリ（GCC/Linux では <code>-lstdc++</code>、macOS/Clang libc++ 環境では <code>-lc++</code>）、数学ライブラリ <code>-lm</code>、および <code>-pthread</code> を付けます。</p>
         <div class="code-block">
           <div class="code-head"><span>CMake / Bash — C99 プログラムのリンク方法</span></div>

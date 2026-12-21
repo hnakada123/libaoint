@@ -302,6 +302,7 @@ const double value = buf[0][(i * nb + j) * nc + k];   // component i of a, j of 
           from the <code class="libaoint-api">BasisSet</code> of the auxiliary basis by the method of the <a href="overlap.html">overlap integral guide</a>.
           In overlap-metric density fitting, the expansion coefficients are obtained from this <var>S</var> and <var>T</var> (<a href="overlap-3c/h2-tensor.html#fitting">Example 2</a>).</li>
         <li>Three-center integrals over a two-electron operator, such as the three-center electron repulsion integral (P | 1/r₁₂ | μν), can be computed with <code class="libaoint-api">Evaluator</code> (<code class="libaoint-api">compute3c</code>, <code class="libaoint-api">compute3c_batch</code>, <code class="libaoint-api">compute3c_block</code>) as well as <code class="libaoint-api">Engine</code> (<a href="index.html#two-electron">list of two-electron integrals</a>).</li>
+        <li>For block evaluation and density-fitting-style contractions on NVIDIA GPUs, use <code>gpu::compute_overlap_3c_block</code>, <code>gpu::contract_overlap_3c_to_aux</code>, <code>gpu::contract_overlap_3c_from_aux</code>, and <code>gpu::contract_overlap_3c_deriv1</code> / <code>deriv2</code> in the optional CUDA backend (<a href="gpu.html#extensions">Section 4.2 of the GPU backend guide</a>).</li>
         <li>The other integrals that libaoint can compute are listed on the <a href="index.html#integrals">home page</a>.</li>
       </ul>
 

@@ -416,6 +416,7 @@ K.assign(nbf * nbf, 0.0);
         <li>スレッドごとの <var>J</var>、<var>K</var> は 2 nbf<sup>2</sup> 個の要素を使います。基底関数が多く記憶領域が足りないときは、行のブロックごとに足し込むなどの工夫が要ります。</li>
       </ul>
       <p>サンプルコードの <code>add_jk_quartet</code> と組み合わせると、1・4・16 スレッドのどれでも、<a href="#sample">05 節</a>の <code>build_jk</code> と 10<sup>−15</sup> 程度の差で同じ <var>J</var>、<var>K</var> になります。</p>
+      <p>NVIDIA GPU を使う場合は、オプションの CUDA バックエンド（<code>libaoint::gpu</code>）の <code>gpu::contract_fock</code>（複数密度は <code>gpu::contract_fock_batch</code>、複数 GPU への分割は <code>gpu::contract_fock_range</code>）に同じ <code class="libaoint-api">Evaluator</code> と <code>gpu::Workspace</code> を渡すだけで、デバイス上で直接 <var>J</var>・<var>K</var> を組み立てられます（<a href="../gpu.html#contraction">GPU バックエンドのガイド 05 節</a>）。</p>
       <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
       <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。<code class="libaoint-api">Operator::coulomb</code> の 4 中心積分は、シェルの 4 つ組ごとに、
         <strong>PH+MD 法</strong>（Pople–Hehre の座標回転と McMurchie–Davidson 法を組み合わせた Ishimura–Nagase の方法；K. Ishimura, S. Nagase, <em>Theor. Chem. Acc.</em> <strong>120</strong>, 185–189 (2008), DOI: <a href="https://doi.org/10.1007/s00214-007-0295-5">10.1007/s00214-007-0295-5</a>）と <strong>Rys 求積法</strong>のうち速いほうで計算します。

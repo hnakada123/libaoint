@@ -309,6 +309,7 @@ three.<span class="libaoint-api">compute3c_block</span>(0, aux.<span class="liba
           全体の配列を組み立てる例は <a href="../overlap-3c/h2-tensor.html">H₂ の 3 中心重なりテンソル</a>にあります。</li>
         <li><strong>グリッド点の静電ポテンシャル</strong>：<code class="libaoint-api">GridPotentialEngine</code> にシェルの組とグリッド点を渡して計算します（<a href="../esp/potential.html">グリッド点の静電ポテンシャルのガイド</a>）。</li>
         <li><strong>1 電子積分などの微分</strong>：1 電子積分などはシェルの組ごとに計算して密度行列などと縮約し、4 中心 2 電子積分の微分は <code class="libaoint-api">contract_2body_deriv1</code>・<code class="libaoint-api">contract_2body_deriv2</code> またはシェルの 4 つ組ごとの縮約で勾配・ヘシアンに足し込みます（<a href="gradient-hessian.html">ガイド 05</a>）。</li>
+        <li><strong>GPU（CUDA）での一括評価と直接縮約</strong>：オプションの GPU バックエンド（<code>libaoint::gpu</code>、<a href="../gpu.html">GPU バックエンドのガイド</a>）を有効にすると、同じ <code class="libaoint-api">BasisContext</code> と <code class="libaoint-api">Evaluator</code> を使って、行列・ブロック評価（<code>gpu::compute_matrix</code>、<code>gpu::compute3c_block</code>、<code>gpu::compute4c_block</code>、<code>gpu::compute_overlap_3c_block</code>）や密度行列との直接縮約（<code>gpu::contract_fock</code>、<code>gpu::contract_3c_to_aux</code>、<code>gpu::contract_grid_potential_to_grids</code> など）を GPU 上でまとめて実行できます。</li>
       </ul>
       <h2 id="algorithm"><span class="sec-num">08</span>計算アルゴリズム（仕組みを知りたい方へ）</h2>
       <p>libaoint を使うだけなら、この節は読み飛ばしてかまいません。ここでは、コアハミルトニアンの運動エネルギー積分と核引力積分の計算方法を説明します。

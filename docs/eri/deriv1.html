@@ -424,6 +424,7 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
       <p>省いた 4 つ組による勾配の誤差は <code>threshold</code> にほぼ比例します。H₂O 6 分子（STO-3G、シェル 30 個）では、<code>threshold</code> = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で、
         省略しない勾配との差の最大値はそれぞれ 1.1 × 10<sup>−11</sup>、1.1 × 10<sup>−9</sup>、1.0 × 10<sup>−7</sup> でした。<code>threshold</code> は、求める勾配の精度より 2 桁ほど小さく選びます。
         1・4・16 スレッドのどれでも結果は同じです。</p>
+      <p>NVIDIA GPU を使う場合は、オプションの CUDA バックエンド（<code>libaoint::gpu</code>）に閉殻・ハイブリッド用の <code>gpu::contract_2body_deriv1</code>、開殻の <var>D</var><sup>α</sup>・<var>D</var><sup>β</sup> を 1 パスで縮約する <code>gpu::contract_2body_deriv1_uhf</code>、および複数 GPU 分割用の <code>_range</code> 版があります（<a href="../gpu.html#contraction">GPU バックエンドのガイド 05 節</a>）。</p>
 
       <h2 id="scf"><span class="sec-num">06</span>SCF の勾配</h2>
       <p>閉殻の Hartree–Fock（RHF）のエネルギー勾配は、<a href="../guide/gradient-hessian.html">ガイド 05</a> の 1 電子積分の項と、このページの 2 電子の項と、原子核間の反発エネルギー <var>V</var><sub>nn</sub> の微分の和です。</p>

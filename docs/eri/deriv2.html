@@ -470,6 +470,7 @@ hess.assign(ncoord * ncoord, 0.0);
 }</code></pre>
       <p>H₂O 6 分子（STO-3G）では、<code>threshold</code> = 10<sup>−12</sup>、10<sup>−10</sup>、10<sup>−8</sup> で、省略しないヘシアンとの差の最大値はそれぞれ 2.2 × 10<sup>−11</sup>、3.4 × 10<sup>−9</sup>、1.4 × 10<sup>−7</sup> でした。
         誤差は threshold の 15〜35 倍程度なので、<code>threshold</code> は求めるヘシアンの精度より 2〜3 桁小さく選びます。1・4・16 スレッドのどれでも結果は同じです。</p>
+      <p>NVIDIA GPU を使う場合は、オプションの CUDA バックエンド（<code>libaoint::gpu</code>）に <code>gpu::contract_2body_deriv2</code>・<code>gpu::contract_2body_deriv2_uhf</code>（および複数 GPU 分割用の <code>_range</code> 版）があります（<a href="../gpu.html#contraction">GPU バックエンドのガイド 05 節</a>）。</p>
 
       <h2 id="scf"><span class="sec-num">06</span>SCF のヘシアン</h2>
       <p>SCF のエネルギーのヘシアンは、積分の 2 次微分を密度行列で縮約した項と、分子軌道の応答の項に分かれます。閉殻の Hartree–Fock（RHF）では、積分の 2 次微分の項は次の和です。</p>
@@ -478,7 +479,7 @@ hess.assign(ncoord * ncoord, 0.0);
       <ul>
         <li><strong>応答の項</strong>：密度行列が座標によって変わる分は、結合摂動 Hartree–Fock（CPHF）方程式を解いて求めます。その右辺には、密度行列を固定した Fock 行列の座標ごとの微分
           ∂<var>F</var><sub>μν</sub>/∂X = ∂<var>h</var><sub>μν</sub>/∂X + Σ<sub>λσ</sub> [∂(μν|λσ)/∂X − ½ ∂(μλ|νσ)/∂X] <var>D</var><sub>λσ</sub> が要ります。
-          これは<a href="jk.html">積分値のページ</a>の <var>J</var>・<var>K</var> を、<a href="deriv1.html">1 次微分</a>の積分で作ったものです。</li>
+          これは<a href="jk.html">積分値のページ</a>の <var>J</var>・<var>K</var> を、<a href="deriv1.html">1 次微分</a>の積分で作ったものです（GPU バックエンドでは <code>gpu::contract_fock_deriv1</code> と <code>gpu::compute_1body_deriv1_matrices</code> で直接組み立てられます）。</li>
         <li><strong>UHF・DFT</strong>：Γ の変え方は<a href="deriv1.html#scf">1 次微分のページ</a>と同じです。距離分離ハイブリッド汎関数では、交換の項を長距離・短距離・混合の核の 2 次微分で足します（<a href="../rscoulomb/deriv2.html">距離分離クーロン積分の 2 次微分</a>、湯川型は<a href="../yukawa/deriv2.html">湯川ポテンシャルの積分の 2 次微分</a>）。</li>
         <li><strong>確かめ方</strong>：ヘシアンの対称性と並進不変性、勾配の数値微分との比較で、足し込みの誤りを見つけられます。</li>
       </ul>

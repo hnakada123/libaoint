@@ -470,6 +470,7 @@ hess.assign(ncoord * ncoord, 0.0);
 }</code></pre>
       <p>For six H₂O molecules (STO-3G), with <code>threshold</code> = 10<sup>−12</sup>, 10<sup>−10</sup> and 10<sup>−8</sup>, the maximum difference from the Hessian computed without skipping was 2.2 × 10<sup>−11</sup>, 3.4 × 10<sup>−9</sup> and 1.4 × 10<sup>−7</sup>, respectively.
         The error is about 15–35 times threshold, so choose <code>threshold</code> two to three orders of magnitude smaller than the accuracy you need in the Hessian. The result is the same with 1, 4 and 16 threads.</p>
+      <p>On NVIDIA GPUs, the optional CUDA backend (<code>libaoint::gpu</code>) provides <code>gpu::contract_2body_deriv2</code>, <code>gpu::contract_2body_deriv2_uhf</code>, and their <code>_range</code> counterparts for multi-GPU execution (<a href="../gpu.html#contraction">Section 05 of the GPU backend guide</a>).</p>
 
       <h2 id="scf"><span class="sec-num">06</span>SCF Hessian</h2>
       <p>The Hessian of the SCF energy splits into terms in which second derivatives of integrals are contracted with density matrices and response terms of the molecular orbitals. For closed-shell Hartree–Fock (RHF), the integral second-derivative terms are the following sum.</p>
@@ -478,7 +479,7 @@ hess.assign(ncoord * ncoord, 0.0);
       <ul>
         <li><strong>Response terms</strong>: The part that comes from the dependence of the density matrix on the coordinates is obtained by solving the coupled-perturbed Hartree–Fock (CPHF) equations. Their right-hand side needs the derivative of the Fock matrix with respect to each coordinate at fixed density matrix,
           ∂<var>F</var><sub>μν</sub>/∂X = ∂<var>h</var><sub>μν</sub>/∂X + Σ<sub>λσ</sub> [∂(μν|λσ)/∂X − ½ ∂(μλ|νσ)/∂X] <var>D</var><sub>λσ</sub>.
-          It is what you get by building the <var>J</var> and <var>K</var> of the <a href="jk.html">integral-values page</a> from <a href="deriv1.html">first-derivative</a> integrals.</li>
+          It is what you get by building the <var>J</var> and <var>K</var> of the <a href="jk.html">integral-values page</a> from <a href="deriv1.html">first-derivative</a> integrals (in the GPU backend, <code>gpu::contract_fock_deriv1</code> and <code>gpu::compute_1body_deriv1_matrices</code> assemble these skeleton derivative matrices directly).</li>
         <li><strong>UHF and DFT</strong>: Γ changes in the same way as on the <a href="deriv1.html#scf">first-derivative page</a>. For range-separated hybrid functionals, add the exchange term with the second derivatives of the long-range, short-range and mixed kernels (<a href="../rscoulomb/deriv2.html">second derivatives of range-separated Coulomb integrals</a>; for the Yukawa type, <a href="../yukawa/deriv2.html">second derivatives of Yukawa potential integrals</a>).</li>
         <li><strong>Verification</strong>: The symmetry and translational invariance of the Hessian and a comparison with the numerical derivative of the gradient reveal mistakes in the accumulation.</li>
       </ul>

@@ -94,7 +94,7 @@
 
       <div class="prose acc-prose">
         <h3>1.1 The CPU objects are used as they are</h3>
-        <p>The GPU functions are free functions in the <code>libaoint::gpu</code> namespace. They take the <code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">GridPotentialEngine</code>, and <code class="libaoint-api">ThreeCenterOverlapEngine</code> objects that you create for the CPU functions. Operators, parameters, derivative orders, and bra-kets are specified in the same way, and the output arrays have the same shapes and ordering. Two things differ from the CPU API.</p>
+        <p>The GPU functions are free functions in the <code>libaoint::gpu</code> namespace. They take the <code class="libaoint-api">BasisContext</code>, <code class="libaoint-api">Evaluator</code>, <code class="libaoint-api">GridPotentialEngine</code>, and <code class="libaoint-api">ThreeCenterOverlapEngine</code> objects that you create for the CPU functions. Operators, parameters, derivative orders, and bra-kets—as well as scaling factors (<code>prescale_by</code>), Cartesian shell normalization (<code class="libaoint-api">CartesianShellNormalization</code>), real spherical-harmonic ordering (<code class="libaoint-api">SHGShellOrdering</code>: Standard, Gaussian, or MOLDEN), <code>precision</code>, single- or dual-basis contexts, and any attached <code class="libaoint-api">SchwarzBounds</code>—carry over directly from the CPU configuration, and the output arrays have the same shapes and ordering. Two things differ from the CPU API.</p>
         <ul>
           <li>The workspace is a <code class="libaoint-api">gpu::Workspace</code> instead of a <code class="libaoint-api">Workspace</code> (<a href="#workspace">Section 03</a>).</li>
           <li>Instead of one shell tuple per call, a call computes a range of shells (a block) or the whole basis, so that each call hands the GPU a large amount of work.</li>
@@ -291,7 +291,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
             <tr><th scope="col">Kind</th><th scope="col">Name</th><th scope="col">Notes</th></tr>
           </thead>
           <tbody>
-            <tr><th scope="row">Library</th><td class="acc-mono">libaoint_gpu.a</td><td>A static library by default, and a shared library with <code>BUILD_SHARED_LIBS=ON</code>.</td></tr>
+            <tr><th scope="row">Library</th><td class="acc-mono">libaoint_gpu.{a,so,dylib} / aoint_gpu.lib</td><td>A static library by default (<code>libaoint_gpu.a</code> on Unix-like systems, <code>aoint_gpu.lib</code> on Windows MSVC; linker flag <code>-laoint_gpu</code>), and a shared library with <code>BUILD_SHARED_LIBS=ON</code> (<code>libaoint_gpu.so</code> on Linux, <code>libaoint_gpu.dylib</code> on macOS).</td></tr>
             <tr><th scope="row">CMake target</th><td class="acc-mono">libaoint::gpu</td><td>It has <code>libaoint::libaoint</code> as a public dependency, so linking this one target also links the CPU library.</td></tr>
             <tr><th scope="row">pkg-config</th><td class="acc-mono">libaoint_gpu</td><td><code>libaoint_gpu.pc</code>, with <code>Requires: libaoint</code>.</td></tr>
             <tr><th scope="row">Headers</th><td class="acc-mono">libaoint/gpu.hpp, libaoint/gpu/*.h</td><td>The eight headers of <a href="#overview">Table 1-2</a>.</td></tr>
@@ -306,7 +306,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
           <li>If <code>nvidia-smi</code> is available, the compute capability of the GPUs in the build machine is queried and used (for example, 8.6 gives <code>86</code>).</li>
           <li>Otherwise <code>75;80;86;89;90</code> is used.</li>
         </ol>
-        <p>When the build machine and the machine that runs the program differ, set the variable explicitly for the GPUs of the latter. Pascal (<code>60</code>, <code>61</code>) and newer GPU generations are supported (all kernels keep static shared memory within 48 KB), and including Ampere or newer targets (<code>80</code>, <code>86</code>, <code>89</code>, <code>90</code>, and so on; <code>sm_80+</code>) automatically enables double-precision Tensor Core (<code>mma.sync</code>) instructions in the internal Batched DGEMM kernels.</p>
+        <p>When the build machine and the machine that runs the program differ, set the variable explicitly for the GPUs of the latter. Pascal (<code>60</code>, <code>61</code>) and newer GPU generations are supported (all kernels keep static shared memory within 48 KB), and including Ampere or newer targets (<code>80</code>, <code>86</code>, <code>89</code>, <code>90</code>, and so on; <code>sm_80+</code>) automatically enables double-precision Tensor Core (<code>mma.sync</code>) instructions across all tile shapes of the internal Batched DGEMM kernels and in the RI-K outer-product exchange accumulation kernel.</p>
         <pre><code># the GPUs that run the program have compute capabilities 8.0 and 9.0
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
@@ -361,6 +361,10 @@ python3 tools/verify_gpu_host.py --build-dir build</code></pre>
               <th scope="row"><code>is_available()</code> returns <code>false</code></th>
               <td>The CUDA runtime found no device. Check the state of the driver, and whether the devices are hidden, for example by <code>CUDA_VISIBLE_DEVICES</code>.</td>
             </tr>
+            <tr>
+              <th scope="row"><code>is_available()</code> returns <code>true</code>, but calls fail at run time with <code>std::runtime_error</code> (<code>no kernel image is available for execution on the device</code>)</th>
+              <td>The generation of the GPU that runs the program was not included in <code>CMAKE_CUDA_ARCHITECTURES</code> at build time. Rebuild with the target compute capability included (for example <code>61</code>, <code>75</code>, or <code>86</code>) as in <a href="#cuda-arch">2.3</a>.</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -408,7 +412,7 @@ gws.<span class="libaoint-api">release</span>();        // free the device scrat
           <tbody>
             <tr><th scope="row"><code><span class="libaoint-api">is_available</span>()</code><br><code><span class="libaoint-api">device_count</span>()</code></th><td>Return whether at least one CUDA device is usable (<code>bool</code>), and the number of devices visible to the process (<code>int</code>, 0 if there are none). Neither throws.</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">Workspace</span>(device_id, policy)</code></th><td>Creates a workspace on device <code>device_id</code> (default 0). The workspace creates and owns its stream. Throws <code>std::invalid_argument</code> if <code>device_id</code> is negative or not less than <code>device_count()</code>. <code>policy</code> is the <code class="libaoint-api">FallbackPolicy</code> of <a href="#fallback">3.2</a>, <code>FallbackPolicy::error</code> by default.</td></tr>
-            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>Creates a workspace bound to a <code>cudaStream_t</code> owned by the caller (passed as <code>void*</code>). Ownership of the stream stays with the caller. The stream must belong to device <code>device_id</code> and must outlive the workspace.</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>Creates a workspace bound to a <code>cudaStream_t</code> owned by the caller (passed as <code>void*</code>). Ownership of the stream stays with the caller. The stream must belong to device <code>device_id</code> and must outlive the workspace (passing <code>nullptr</code> for <code>cuda_stream</code> binds the default stream <code>0</code> on <code>device_id</code>).</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>Return the device index and the stream the work is queued on (the <code>cudaStream_t</code> as a <code>void*</code>).</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>Blocks the calling thread until all work queued on the stream has finished.</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>Waits for the stream and frees all scratch buffers and cached basis and expansion-coefficient data allocated on the device. Use it to hand device memory back to other work.</td></tr>
@@ -748,7 +752,7 @@ int main()
           <tbody>
             <tr>
               <th scope="row">Fock matrices (<var>J</var> and <var>K</var>)<br>(four-center, order 0)</th>
-              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code> (several density matrices)</td>
+              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code> (several density matrices)<br><code class="libaoint-api">compute_batch_shell_block_norms</code> (envelope norms for several densities)</td>
               <td><var>J</var> and <var>K</var>: <code>[nbf, nbf]</code>, or <code>[ndens, nbf, nbf]</code> for several densities. Either may be <code>nullptr</code></td>
             </tr>
             <tr>
@@ -816,6 +820,7 @@ int main()
       </div>
       <div class="prose acc-prose">
         <p>Many of the functions in the table also come in versions that compute only part of the work (names ending in <code>_range</code>, <code>_coord_range</code>, <code>_aux_range</code>, and so on); these are described in <a href="#multi-gpu">Section 07</a>. <code class="libaoint-api">compute_pair_schwarz_norms</code> and <code class="libaoint-api">compute_aux_schwarz_norms</code> work for operators whose kernel has a definite sign (Coulomb, range-separated Coulomb, contact, Slater-type geminal, Yukawa potential, and Gaussian-type geminals and their product with the Coulomb kernel when the coefficients all have the same sign). For other operators they throw <code>std::invalid_argument</code>.</p>
+        <p>Functions that contract nuclear derivatives (<code>contract_*_deriv1</code>, <code>contract_*_deriv2</code>, <code>compute_1body_deriv1_matrices</code>, and their companions) scatter each shell's contribution into the <code>3 * natoms</code> nuclear coordinates according to <code class="libaoint-api">BasisContext::shell_atom</code>(s), so build the <code class="libaoint-api">BasisContext</code> with <code>shell2atom</code> populated. Shells with <code>shell_atom(s) &lt; 0</code> (floating centers or ghost-atom shells) and external point charges with <code>charge_atoms[c] &lt; 0</code> still enter the translational-invariance sums while omitted from the output gradient and Hessian. In addition, Fock contractions (<code class="libaoint-api">contract_fock</code> and <code class="libaoint-api">contract_fock_deriv1</code> families), RI-J projections (<code class="libaoint-api">contract_3c_to_aux</code> family), grid potentials, and three-center overlap contractions accept general (non-symmetric) density matrices <var>D</var>—such as response densities—as well as symmetric ones, whereas two-body energy gradients and Hessians (<code class="libaoint-api">contract_2body_deriv1</code> and <code class="libaoint-api">contract_2body_deriv2</code> families) contract the symmetrized density <span class="math">½(D + D<sup>T</sup>)</span> just as on the CPU.</p>
 
         <h3 id="df-sample">5.2 A density-fitting example (RI-J)</h3>
         <p>This is the Coulomb matrix with an auxiliary basis <code>aux</code>. The density matrix is projected onto the auxiliary basis and <var>J</var> is assembled from the fitting coefficients, without forming the three-center tensor <span class="math">(P|μν)</span>. Solving the linear system is outside the scope of libaoint; use a linear algebra library for it.</p>
@@ -1002,7 +1007,7 @@ int main()
         </table>
       </div>
       <div class="prose acc-prose">
-        <p>With the unified API of <a href="#options-api">5.3</a>, setting <code>memory_space</code> of the option struct to <code>MemorySpace::device</code> does the same. Arguments that take a <code class="libaoint-api">ShellBlockNorms</code> (<code>dnorms</code>) remain host-side objects in the device-array functions too; when <code>nullptr</code> is passed, the required shell-block or MO-column norms are computed directly on <code>ws.cuda_stream()</code> without copying the device arrays back to the host.</p>
+        <p>With the unified API of <a href="#options-api">5.3</a>, setting <code>memory_space</code> of the option struct to <code>MemorySpace::device</code> does the same, and additionally supports <code>bra_pair_range</code> sub-slice execution (<code class="libaoint-api">contract_fock_ex</code> and <code class="libaoint-api">contract_2body_deriv</code>) and open-shell UHF spin-density gradients and Hessians (<code class="libaoint-api">contract_2body_deriv_uhf</code>) directly on device arrays without host transfers. Arguments that take a <code class="libaoint-api">ShellBlockNorms</code> (<code>dnorms</code>) remain host-side objects in the device-array functions too; when <code>nullptr</code> is passed, the required shell-block or MO-column norms are computed directly on <code>ws.cuda_stream()</code> without copying the device arrays back to the host.</p>
       </div>
     </section>
 
@@ -1150,6 +1155,7 @@ libaoint::<span class="libaoint-api">gpu::contract_3c_half_transform_aux_range</
           <li>Arguments with default values cannot be omitted. Passing −1 for <code>cutoff</code> (use <code>precision</code>) and <code>NULL</code> for <code>dnorms</code> gives the behavior of the C++ defaults.</li>
           <li>Grid points are passed as an array of <code>3 * ngrids</code> values of type <code>double</code>. The charge-to-atom map <code>charge_atoms</code> is passed together with its length <code>ncharge_atoms</code>.</li>
           <li>The options of the unified API (<code>*_ex</code>) are passed in structs such as <code>libaoint_gpu_fock_desc_t</code>; passing <code>NULL</code> selects the defaults.</li>
+          <li>Passing <code>NULL</code> to the destroy functions (<code>libaoint_gpu_workspace_destroy</code> and <code>libaoint_gpu_shell_block_norms_destroy</code>) is a safe no-op. Passing <code>NULL</code> for <code>cuda_stream</code> in <code>libaoint_gpu_workspace_create_with_stream</code> binds the default stream, and passing <code>NULL</code> for <code>ket_basis</code> in <code>libaoint_gpu_grid_engine_compute_dual_basis</code> or for <code>obs_basis</code> in <code>libaoint_gpu_contract_overlap3c_*</code> reuses the first basis.</li>
         </ul>
 
         <h3 id="c-sample">8.1 Sample code</h3>
@@ -1314,8 +1320,8 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
               <td>Public headers (C++17 and C99)</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
-              <td>The implementation of <code class="libaoint-api">gpu::Workspace</code>, Schwarz-sorted shell-pair buckets and the bounded ≤ 256 MB AO-Hermite <code>E_tilde</code> cache, and the Boys, Rys, and sparse CSR device tables</td>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.hpp"><code>workspace_gpu.hpp</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cuh"><code>device_tables.cuh</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/driver_common.hpp"><code>driver_common.hpp</code></a></th>
+              <td>The implementation of <code class="libaoint-api">gpu::Workspace</code>, Schwarz-sorted shell-pair buckets and the bounded ≤ 256 MB AO-Hermite <code>E_tilde</code> cache, the Boys, Rys, and sparse CSR device tables, and internal headers (including <code>*_kernels.cuh</code>) shared between the <code>.cu</code> drivers and host emulation</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/linalg.cuh"><code>linalg.cuh</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/md_block_kernels.cuh"><code>md_block_kernels.cuh</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv_hermite_kernels.cuh"><code>deriv_hermite_kernels.cuh</code></a>, <a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/ao_transform.cuh"><code>ao_transform.cuh</code></a></th>

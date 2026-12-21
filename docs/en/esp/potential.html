@@ -302,6 +302,7 @@ for (std::size_t start = 0; start &lt; grids.size(); start += chunk) {
         <li>The <code class="libaoint-api">compute</code> overload that returns the result (the one that uses the engine-owned array) is not <code>const</code>, so do not use it on the same engine from multiple threads.</li>
       </ul>
       <p>On a grid of 24 × 24 × 24 = 13,824 points surrounding H₂O, runs with 1, 4, and 16 threads all give the same φ(G) as the unparallelized calculation.</p>
+      <p>On NVIDIA GPUs, the optional CUDA backend (<code>libaoint::gpu</code>) provides per-shell-pair <code>gpu::compute_grid_potential</code> as well as whole-basis contractions <code>gpu::contract_grid_potential_to_grids</code> and <code>gpu::contract_grid_potential_from_grids</code> (<a href="../gpu.html#extensions">Section 4.2 of the GPU backend guide</a>).</p>
       <h2 id="c"><span class="sec-num">07</span>Calling from C</h2>
       <p>In C, create the engine with <code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, deriv_order)</code> and call <code class="libaoint-api">libaoint_grid_engine_compute</code> for each shell pair.
         Shells are passed as <code class="libaoint-api">libaoint_shell_t</code>, so create one per shell with <code class="libaoint-api">libaoint_shell_create</code> from the same flat arrays as <code>basis_flat.c</code> in <a href="../guide/basis-context.html">Guide 03</a>.

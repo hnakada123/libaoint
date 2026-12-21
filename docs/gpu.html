@@ -94,7 +94,7 @@
 
       <div class="prose acc-prose">
         <h3>1.1 CPU 版のオブジェクトをそのまま使う</h3>
-        <p>GPU の関数は <code>libaoint::gpu</code> 名前空間の自由関数で、CPU 版で作った <code class="libaoint-api">BasisContext</code>、<code class="libaoint-api">Evaluator</code>、<code class="libaoint-api">GridPotentialEngine</code>、<code class="libaoint-api">ThreeCenterOverlapEngine</code> をそのまま受け取ります。演算子、パラメータ、微分次数、ブラケットの指定は CPU 版と同じで、出力配列の形と並び順も共通です。CPU 版との違いは次の 2 点です。</p>
+        <p>GPU の関数は <code>libaoint::gpu</code> 名前空間の自由関数で、CPU 版で作った <code class="libaoint-api">BasisContext</code>、<code class="libaoint-api">Evaluator</code>、<code class="libaoint-api">GridPotentialEngine</code>、<code class="libaoint-api">ThreeCenterOverlapEngine</code> をそのまま受け取ります。演算子、パラメータ、微分次数、ブラケットのほか、スケーリング係数（<code>prescale_by</code>）、直交座標シェルの規格化（<code class="libaoint-api">CartesianShellNormalization</code>）、実球面調和関数の並び順（<code class="libaoint-api">SHGShellOrdering</code>：Standard・Gaussian・MOLDEN）、計算精度（<code>precision</code>）、単一基底／二重基底、設定済みの <code class="libaoint-api">SchwarzBounds</code> も CPU 版の設定がそのまま引き継がれ、出力配列の形と並び順も共通です。CPU 版との違いは次の 2 点です。</p>
         <ul>
           <li>作業領域として、<code class="libaoint-api">Workspace</code> の代わりに <code class="libaoint-api">gpu::Workspace</code> を渡します（<a href="#workspace">03 節</a>）。</li>
           <li>シェルの組を 1 つずつ計算するのではなく、シェルの範囲（ブロック）や基底全体をまとめて計算します。1 回の呼び出しで多くの仕事を GPU に渡すためです。</li>
@@ -290,7 +290,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
             <tr><th scope="col">種類</th><th scope="col">名前</th><th scope="col">説明</th></tr>
           </thead>
           <tbody>
-            <tr><th scope="row">ライブラリ</th><td class="acc-mono">libaoint_gpu.a</td><td>既定は静的ライブラリです。<code>BUILD_SHARED_LIBS=ON</code> では共有ライブラリになります。</td></tr>
+            <tr><th scope="row">ライブラリ</th><td class="acc-mono">libaoint_gpu.{a,so,dylib} / aoint_gpu.lib</td><td>既定は静的ライブラリ（Unix 系は <code>libaoint_gpu.a</code>、Windows MSVC は <code>aoint_gpu.lib</code>、リンカフラグは <code>-laoint_gpu</code>）です。<code>BUILD_SHARED_LIBS=ON</code> では共有ライブラリ（Linux は <code>libaoint_gpu.so</code>、macOS は <code>libaoint_gpu.dylib</code>）になります。</td></tr>
             <tr><th scope="row">CMake ターゲット</th><td class="acc-mono">libaoint::gpu</td><td><code>libaoint::libaoint</code> を公開依存として持つので、これ 1 つをリンクすれば CPU 版もリンクされます。</td></tr>
             <tr><th scope="row">pkg-config</th><td class="acc-mono">libaoint_gpu</td><td><code>libaoint_gpu.pc</code>。<code>Requires: libaoint</code> を持ちます。</td></tr>
             <tr><th scope="row">ヘッダー</th><td class="acc-mono">libaoint/gpu.hpp, libaoint/gpu/*.h</td><td><a href="#overview">表 1-2</a> の 8 本です。</td></tr>
@@ -305,7 +305,7 @@ cmake --install build-cuda --prefix "$HOME/.local"</code></pre>
           <li><code>nvidia-smi</code> が使えるときは、そのマシンに載っている GPU の Compute Capability を調べ、その値を使います（たとえば 8.6 なら <code>86</code>）。</li>
           <li>調べられなかったときは、<code>75;80;86;89;90</code> を使います。</li>
         </ol>
-        <p>ビルドするマシンと実行するマシンが違うときは、実行するマシンの GPU に合わせて明示的に指定してください。Pascal 世代（<code>60</code>・<code>61</code>）以降の GPU に対応しており（すべてのカーネルの静的共有メモリを 48 KB 以内に収めています）、Ampere 世代以降（<code>80</code>・<code>86</code>・<code>89</code>・<code>90</code> など、<code>sm_80+</code>）を対象に含めると、内部の Batched DGEMM カーネルで倍精度 Tensor Core（<code>mma.sync</code>）命令が自動的に使われます。</p>
+        <p>ビルドするマシンと実行するマシンが違うときは、実行するマシンの GPU に合わせて明示的に指定してください。Pascal 世代（<code>60</code>・<code>61</code>）以降の GPU に対応しており（すべてのカーネルの静的共有メモリを 48 KB 以内に収めています）、Ampere 世代以降（<code>80</code>・<code>86</code>・<code>89</code>・<code>90</code> など、<code>sm_80+</code>）を対象に含めると、内部の全タイル形状の Batched DGEMM カーネルおよび RI-K 交換外積集約カーネルで倍精度 Tensor Core（<code>mma.sync</code>）命令が自動的に使われます。</p>
         <pre><code># 実行する GPU の Compute Capability が 8.0 と 9.0 の場合
 cmake -S . -B build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLIBAOINT_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90"</code></pre>
@@ -360,6 +360,10 @@ python3 tools/verify_gpu_host.py --build-dir build</code></pre>
               <th scope="row"><code>is_available()</code> が <code>false</code> を返す</th>
               <td>CUDA ランタイムがデバイスを 1 つも見つけられていません。ドライバの状態と、<code>CUDA_VISIBLE_DEVICES</code> などでデバイスを隠していないかを確認します。</td>
             </tr>
+            <tr>
+              <th scope="row"><code>is_available()</code> は <code>true</code> だが、実行時に <code>no kernel image is available for execution on the device</code> の <code>std::runtime_error</code> になる</th>
+              <td>実行している GPU の世代が、ビルド時の <code>CMAKE_CUDA_ARCHITECTURES</code> に含まれていません。<a href="#cuda-arch">2.3</a> のとおり実行環境の Compute Capability（例：<code>61</code>・<code>75</code>・<code>86</code> など）を含めて再ビルドしてください。</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -407,7 +411,7 @@ gws.<span class="libaoint-api">release</span>();        // デバイス上のス
           <tbody>
             <tr><th scope="row"><code><span class="libaoint-api">is_available</span>()</code><br><code><span class="libaoint-api">device_count</span>()</code></th><td>使える CUDA デバイスが 1 つ以上あるかどうか（<code>bool</code>）と、プロセスから見えるデバイスの数（<code>int</code>、なければ 0）を返します。どちらも例外を送出しません。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">Workspace</span>(device_id, policy)</code></th><td>デバイス <code>device_id</code>（既定は 0）の上に作業領域を作ります。ストリームは Workspace が作って所有します。<code>device_id</code> が負のとき、または <code>device_count()</code> 以上のときは <code>std::invalid_argument</code> を送出します。<code>policy</code> は <a href="#fallback">3.2</a> の <code class="libaoint-api">FallbackPolicy</code> で、既定は <code>FallbackPolicy::error</code> です。</td></tr>
-            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>呼び出し側が持つ <code>cudaStream_t</code>（<code>void*</code> として渡す）に結び付けた作業領域を作ります。ストリームの所有権は呼び出し側に残ります。ストリームは <code>device_id</code> のデバイスのもので、Workspace より長く生きている必要があります。</td></tr>
+            <tr><th scope="row"><code><span class="libaoint-api">Workspace::from_cuda_stream</span>(device_id, cuda_stream, policy)</code></th><td>呼び出し側が持つ <code>cudaStream_t</code>（<code>void*</code> として渡す）に結び付けた作業領域を作ります。ストリームの所有権は呼び出し側に残ります。ストリームは <code>device_id</code> のデバイスのもので、Workspace より長く生きている必要があります（<code>cuda_stream</code> に <code>nullptr</code> を渡すと <code>device_id</code> の既定ストリーム <code>0</code> に結び付きます）。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">device_id</span>()</code><br><code><span class="libaoint-api">cuda_stream</span>()</code></th><td>デバイスの番号と、処理を積んでいるストリーム（<code>cudaStream_t</code> を <code>void*</code> にしたもの）を返します。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">synchronize</span>()</code></th><td>ストリームに積まれた処理がすべて終わるまで、呼び出したスレッドを待たせます。</td></tr>
             <tr><th scope="row"><code><span class="libaoint-api">release</span>()</code></th><td>ストリームの完了を待ち、デバイス上に確保したスクラッチ領域と基底データ・展開係数のキャッシュをすべて解放します。デバイスメモリをほかの処理に明け渡したいときに使います。</td></tr>
@@ -747,7 +751,7 @@ int main()
           <tbody>
             <tr>
               <th scope="row">Fock 行列（<var>J</var>・<var>K</var>）<br>（4 中心、微分 0）</th>
-              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code>（複数の密度行列）</td>
+              <td><code class="libaoint-api">contract_fock</code><br><code class="libaoint-api">contract_fock_batch</code>（複数の密度行列）<br><code class="libaoint-api">compute_batch_shell_block_norms</code>（複数密度の上界ノルム）</td>
               <td><var>J</var>・<var>K</var>：<code>[nbf, nbf]</code>、複数のときは <code>[ndens, nbf, nbf]</code>。片方は <code>nullptr</code> にできる</td>
             </tr>
             <tr>
@@ -815,6 +819,7 @@ int main()
       </div>
       <div class="prose acc-prose">
         <p>表の関数の多くには、仕事の一部だけを計算する版（名前の末尾が <code>_range</code>、<code>_coord_range</code>、<code>_aux_range</code> など）があります。これらは <a href="#multi-gpu">07 節</a>で説明します。<code class="libaoint-api">compute_pair_schwarz_norms</code> と <code class="libaoint-api">compute_aux_schwarz_norms</code> は、核の符号が一定の演算子（クーロン、距離分離クーロン、接触、スレーター型ジェミナル、湯川ポテンシャル、および係数の符号がそろったガウス型ジェミナルとそのクーロン核との積）に使えます。それ以外の演算子では <code>std::invalid_argument</code> を送出します。</p>
+        <p>核座標についての微分を縮約する関数（<code>contract_*_deriv1</code>、<code>contract_*_deriv2</code>、<code>compute_1body_deriv1_matrices</code> など）は、<code class="libaoint-api">BasisContext::shell_atom</code>(s) に従って各シェルの寄与を <code>3 * natoms</code> 個の核座標へ振り分けます。<code class="libaoint-api">BasisContext</code> を作るときに <code>shell2atom</code> を設定してください。<code>shell_atom(s) &lt; 0</code> のシェル（浮遊中心・ゴースト原子上の基底）や <code>charge_atoms[c] &lt; 0</code> の外部点電荷は並進不変性の和には含まれ、出力の勾配・ヘシアンからは除かれます。また、Fock 行列（<code class="libaoint-api">contract_fock</code> 系・<code class="libaoint-api">contract_fock_deriv1</code> 系）、RI-J の射影（<code class="libaoint-api">contract_3c_to_aux</code> 系）、静電ポテンシャル、3 中心重なりの縮約は、対称な密度行列だけでなく応答計算などの一般（非対称）行列 <var>D</var> もそのまま受け付けます。一方、二電子エネルギーの勾配・ヘシアン（<code class="libaoint-api">contract_2body_deriv1</code>・<code class="libaoint-api">contract_2body_deriv2</code> 系）は CPU 版と同じく対称化した <span class="math">½(D + D<sup>T</sup>)</span> と縮約します。</p>
 
         <h3 id="df-sample">5.2 密度フィッティングの例（RI-J）</h3>
         <p>補助基底 <code>aux</code> を使ったクーロン行列の例です。3 中心積分のテンソル <span class="math">(P|μν)</span> を作らずに、密度行列の補助基底への射影と、フィッティング係数からの <var>J</var> の組み立てを行います。連立方程式を解く部分は libaoint の範囲外なので、線形代数ライブラリを使います。</p>
@@ -1001,7 +1006,7 @@ int main()
         </table>
       </div>
       <div class="prose acc-prose">
-        <p><a href="#options-api">5.3</a> の統合 API では、オプション構造体の <code>memory_space</code> を <code>MemorySpace::device</code> にすると同じことができます。<code class="libaoint-api">ShellBlockNorms</code> を渡す引数（<code>dnorms</code>）は、デバイス配列を使う関数でもホスト側のオブジェクトです。<code>dnorms</code> に <code>nullptr</code> を渡したときは、デバイス上の配列をホストへ戻すことなく、<code>ws.cuda_stream()</code> 上で必要なシェルブロックノルムや分子軌道列ノルムを計算します。</p>
+        <p><a href="#options-api">5.3</a> の統合 API では、オプション構造体の <code>memory_space</code> を <code>MemorySpace::device</code> にすると同じことができ、さらに <code>bra_pair_range</code> による部分範囲の分割実行（<code class="libaoint-api">contract_fock_ex</code>・<code class="libaoint-api">contract_2body_deriv</code>）やスピン別の開殻 UHF 勾配・ヘシアン（<code class="libaoint-api">contract_2body_deriv_uhf</code>）もホスト転送なしでデバイス配列のまま実行できます。<code class="libaoint-api">ShellBlockNorms</code> を渡す引数（<code>dnorms</code>）は、デバイス配列を使う関数でもホスト側のオブジェクトです。<code>dnorms</code> に <code>nullptr</code> を渡したときは、デバイス上の配列をホストへ戻すことなく、<code>ws.cuda_stream()</code> 上で必要なシェルブロックノルムや分子軌道列ノルムを計算します。</p>
       </div>
     </section>
 
@@ -1149,6 +1154,7 @@ libaoint::<span class="libaoint-api">gpu::contract_3c_half_transform_aux_range</
           <li>既定値のある引数は省略できません。<code>cutoff</code> には −1（<code>precision</code> を使う）、<code>dnorms</code> には <code>NULL</code> を渡すと、C++ の既定値と同じ動作になります。</li>
           <li>グリッド点は <code>3 * ngrids</code> 個の <code>double</code> を並べた配列で渡します。電荷と原子の対応 <code>charge_atoms</code> は要素数 <code>ncharge_atoms</code> と一緒に渡します。</li>
           <li>統合 API（<code>*_ex</code>）のオプションは <code>libaoint_gpu_fock_desc_t</code> などの構造体で渡し、<code>NULL</code> を渡すと既定値になります。</li>
+          <li>破棄関数（<code>libaoint_gpu_workspace_destroy</code>・<code>libaoint_gpu_shell_block_norms_destroy</code>）に <code>NULL</code> を渡しても安全に何もしません。<code>libaoint_gpu_workspace_create_with_stream</code> の <code>cuda_stream</code> に <code>NULL</code> を渡すと既定ストリームに結び付き、<code>libaoint_gpu_grid_engine_compute_dual_basis</code> の <code>ket_basis</code> や <code>libaoint_gpu_contract_overlap3c_*</code> の <code>obs_basis</code> に <code>NULL</code> を渡すと第 1 基底と同じ基底を使います。</li>
         </ul>
 
         <h3 id="c-sample">8.1 サンプルコード</h3>
@@ -1313,8 +1319,8 @@ cc gpu_fock.o build-cuda/libaoint_gpu.a build-cuda/libaoint.a \
               <td>公開ヘッダー（C++17 と C99）</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a></th>
-              <td><code class="libaoint-api">gpu::Workspace</code> の実体、Schwarz 上界順シェル対バケットと上限 256 MB の AO-Hermite <code>E_tilde</code> キャッシュ、Boys・Rys・疎 CSR 変換のデバイス数表</td>
+              <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.cu"><code>src/gpu/workspace_gpu.cu</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cu"><code>device_tables.cu</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/workspace_gpu.hpp"><code>workspace_gpu.hpp</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/device_tables.cuh"><code>device_tables.cuh</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/driver_common.hpp"><code>driver_common.hpp</code></a></th>
+              <td><code class="libaoint-api">gpu::Workspace</code> の実体、Schwarz 上界順シェル対バケットと上限 256 MB の AO-Hermite <code>E_tilde</code> キャッシュ、Boys・Rys・疎 CSR 変換のデバイス数表、および各 <code>.cu</code> ドライバとホストエミュレーションが共有する内部ヘッダー（<code>*_kernels.cuh</code> を含む）</td>
             </tr>
             <tr>
               <th scope="row"><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/linalg.cuh"><code>linalg.cuh</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/md_block_kernels.cuh"><code>md_block_kernels.cuh</code></a><br><a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/deriv_hermite_kernels.cuh"><code>deriv_hermite_kernels.cuh</code></a>・<a href="https://github.com/hnakada123/libaoint/blob/main/src/gpu/ao_transform.cuh"><code>ao_transform.cuh</code></a></th>

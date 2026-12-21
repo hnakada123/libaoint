@@ -302,6 +302,7 @@ for (std::size_t start = 0; start &lt; grids.size(); start += chunk) {
         <li>結果を返す <code class="libaoint-api">compute</code>（エンジンが持つ配列を使うほう）は <code>const</code> ではないので、複数のスレッドから同じエンジンに使わないでください。</li>
       </ul>
       <p>H₂O を囲む 24 × 24 × 24 = 13,824 点のグリッドでは、1・4・16 スレッドのどれでも、並列化しない計算と同じ φ(G) になります。</p>
+      <p>NVIDIA GPU を使う場合は、オプションの CUDA バックエンド（<code>libaoint::gpu</code>）にシェル組ごとの <code>gpu::compute_grid_potential</code> と、基底全体を密度行列や重みと直接縮約する <code>gpu::contract_grid_potential_to_grids</code>・<code>gpu::contract_grid_potential_from_grids</code> があります（<a href="../gpu.html#extensions">GPU バックエンドのガイド 4.2 節</a>）。</p>
       <h2 id="c"><span class="sec-num">07</span>C からの呼び出し</h2>
       <p>C では、<code><span class="libaoint-api">libaoint_grid_engine_create</span>(max_l, deriv_order)</code> でエンジンを作り、シェルの組ごとに <code class="libaoint-api">libaoint_grid_engine_compute</code> を呼びます。
         シェルは <code class="libaoint-api">libaoint_shell_t</code> で渡すので、<a href="../guide/basis-context.html">ガイド 03</a> の <code>basis_flat.c</code> と同じフラット配列から、<code class="libaoint-api">libaoint_shell_create</code> でシェルごとに作ります。

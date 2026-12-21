@@ -424,6 +424,7 @@ grad.assign(3 * context.<span class="libaoint-api">natoms</span>(), 0.0);
       <p>The gradient error caused by the skipped quartets is roughly proportional to <code>threshold</code>. For six H₂O molecules (STO-3G, 30 shells), with <code>threshold</code> = 10<sup>−12</sup>, 10<sup>−10</sup>, and 10<sup>−8</sup>,
         the maximum difference from the gradient computed without skipping was 1.1 × 10<sup>−11</sup>, 1.1 × 10<sup>−9</sup>, and 1.0 × 10<sup>−7</sup>, respectively. Choose <code>threshold</code> about two orders of magnitude smaller than the gradient accuracy you need.
         The result is the same with 1, 4, or 16 threads.</p>
+      <p>On NVIDIA GPUs, the optional CUDA backend (<code>libaoint::gpu</code>) provides <code>gpu::contract_2body_deriv1</code> for closed-shell and hybrid densities, <code>gpu::contract_2body_deriv1_uhf</code> for single-pass contraction of open-shell <var>D</var><sup>α</sup> and <var>D</var><sup>β</sup>, and their <code>_range</code> counterparts for multi-GPU execution (<a href="../gpu.html#contraction">Section 05 of the GPU backend guide</a>).</p>
 
       <h2 id="scf"><span class="sec-num">06</span>SCF gradient</h2>
       <p>The energy gradient of closed-shell Hartree–Fock (RHF) is the sum of the one-electron integral terms from <a href="../guide/gradient-hessian.html">Guide 05</a>, the two-electron term from this page, and the derivative of the nuclear repulsion energy <var>V</var><sub>nn</sub>.</p>

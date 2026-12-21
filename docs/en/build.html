@@ -261,7 +261,7 @@
           <text x="494" y="248" font-family="'IBM Plex Mono', monospace" font-size="12" font-weight="600" fill="#1b4f95">#include &lt;libaoint/c_api.h&gt; / iso_c_binding</text>
           <text x="494" y="268" font-family="'IBM Plex Sans JP', sans-serif" font-size="11.5" fill="#25353d">C / Fortran / Python ctypes &amp; pybind11 extensions</text>
         </svg>
-        <figcaption><strong>Figure 1-1. Installed file layout and the three integration paths.</strong> Output library names follow platform conventions: <code>libaoint.a</code> / <code>.so</code> / <code>.dylib</code> (linker flag <code>-laoint</code>) on Unix-like systems and <code>aoint.lib</code> on Windows MSVC.</figcaption>
+        <figcaption><strong>Figure 1-1. Installed file layout and the three integration paths.</strong> Output library names follow platform conventions: <code>libaoint.a</code> / <code>.so</code> / <code>.dylib</code> (linker flag <code>-laoint</code>) on Unix-like systems and <code>aoint.lib</code> on Windows MSVC. Configuring with <code>-DLIBAOINT_ENABLE_CUDA=ON</code> additionally installs <code>include/libaoint/gpu.hpp</code>, <code>include/libaoint/gpu/*.h</code>, <code>libaoint_gpu.{a,so,dylib}</code> (<code>aoint_gpu.lib</code> on Windows), and <code>pkgconfig/libaoint_gpu.pc</code> (<a href="gpu.html#build">GPU backend, Section 02</a>).</figcaption>
       </figure>
     </section>
 
@@ -424,7 +424,7 @@ target_link_libraries(my_app PRIVATE libaoint::gpu)    # also links libaoint::li
             <tr>
               <th scope="row"><code>CMAKE_CUDA_ARCHITECTURES</code></th>
               <td class="acc-mono">Auto-detected</td>
-              <td>The standard CMake variable that selects the target GPU generations when <code>LIBAOINT_ENABLE_CUDA=ON</code> (for example <code>"80;90"</code>). If it is not set, the generations of the GPUs in the build machine, as reported by <code>nvidia-smi</code>, are used; if they cannot be determined, <code>75;80;86;89;90</code> is used (generations <code>60</code> and newer are supported, and including <code>80</code> or newer enables double-precision Tensor Core <code>mma.sync</code> instructions in the internal matrix-multiplication kernels). Set it explicitly when you build on one machine and run on another.</td>
+              <td>The standard CMake variable that selects the target GPU generations when <code>LIBAOINT_ENABLE_CUDA=ON</code> (for example <code>"80;90"</code>). If it is not set, the generations of the GPUs in the build machine, as reported by <code>nvidia-smi</code>, are used; if they cannot be determined, <code>75;80;86;89;90</code> is used (generations <code>60</code> and newer are supported, and including <code>80</code> or newer enables double-precision Tensor Core <code>mma.sync</code> instructions across all Batched DGEMM tile shapes and in the RI-K outer-product exchange accumulation kernel). Set it explicitly when you build on one machine and run on another.</td>
             </tr>
             <tr>
               <th scope="row"><code>LIBAOINT_DATADIR</code></th>
@@ -513,7 +513,7 @@ cmake --build build-cuda -j</code></pre>
       <h2 class="section-title" id="link-c-fortran-title"><span class="sec-num">04</span>Linking from C (C99 ABI), Fortran, Python, and other languages</h2>
       <div class="prose acc-prose">
         <h3>4.1 Linking from C (<code>&lt;libaoint/c_api.h&gt;</code>)</h3>
-        <p>From C, include the C99-compatible header <code>#include &lt;libaoint/c_api.h&gt;</code>. libaoint is implemented internally in C++; all C++ exceptions are caught inside the C ABI boundary and returned as error codes (<code>libaoint_status_t</code>).</p>
+        <p>From C, include the C99-compatible header <code>#include &lt;libaoint/c_api.h&gt;</code>. libaoint is implemented internally in C++; all C++ exceptions are caught inside the C ABI boundary and returned as error codes (<code>libaoint_status_t</code>). In CUDA-enabled builds, the C99 GPU ABI (<code>#include &lt;libaoint/gpu/c_api.h&gt;</code>, <code>libaoint_gpu_*</code>; link <code>libaoint::gpu</code> in CMake or <code>-laoint_gpu -laoint -lcudart</code> on the command line) can likewise be called from C, Fortran, Python, and other languages (<a href="gpu.html#c-api">GPU backend, Section 08</a>).</p>
         <p>With CMake, listing both <code>C</code> and <code>CXX</code> in <code>project(... LANGUAGES C CXX)</code> lets CMake automatically select the C++ linker driver and link the C++ standard library on Linux, macOS, and Windows (MSVC). When linking the static archive <code>libaoint.a</code> directly from a C compiler (<code>cc</code> / <code>gcc</code> / <code>clang</code>) on the command line, append the C++ standard library (<code>-lstdc++</code> with GCC on Linux, <code>-lc++</code> with Apple Clang / libc++), <code>-lm</code>, and <code>-pthread</code> at the end.</p>
         <div class="code-block">
           <div class="code-head"><span>CMake / Bash — linking a C99 program</span></div>

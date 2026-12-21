@@ -303,6 +303,7 @@ const double value = buf[0][(i * nb + j) * nc + k];   // a の i 番目、b の 
           <a href="overlap.html">重なり積分ガイド</a>の方法で補助基底の <code class="libaoint-api">BasisSet</code> から計算できます。
           重なり計量の密度フィッティングでは、この <var>S</var> と <var>T</var> から展開係数を求めます（<a href="overlap-3c/h2-tensor.html#fitting">計算例 2</a>）。</li>
         <li>電子反発の 3 中心積分 (P | 1/r₁₂ | μν) など、二電子演算子を挟む 3 中心積分は <code class="libaoint-api">Evaluator</code>（<code class="libaoint-api">compute3c</code>・<code class="libaoint-api">compute3c_batch</code>・<code class="libaoint-api">compute3c_block</code>）および <code class="libaoint-api">Engine</code> で計算できます（<a href="index.html#two-electron">二電子積分の一覧</a>）。</li>
+        <li>NVIDIA GPU でのブロック一括評価と密度フィッティング型の直接縮約には、オプションの CUDA バックエンド（<code>gpu::compute_overlap_3c_block</code>・<code>gpu::contract_overlap_3c_to_aux</code>・<code>gpu::contract_overlap_3c_from_aux</code>・<code>gpu::contract_overlap_3c_deriv1</code>・<code>deriv2</code>）が使えます（<a href="gpu.html#extensions">GPU バックエンドのガイド 4.2 節</a>）。</li>
         <li>libaoint で計算できるほかの積分は、<a href="index.html#integrals">トップページ</a>の一覧にあります。</li>
       </ul>
 
