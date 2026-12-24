@@ -12,8 +12,8 @@
 #include "libaoint/schwarz.h"
 
 #include "core/ao_transform.cuh"
+#include "core/deriv4c_driver_common.hpp"
 #include "eri4c/deriv1_kernels.cuh"
-#include "eri4c/deriv_driver_common.hpp"
 #include "eri4c/deriv1_hermite.hpp"
 #include "core/driver_common.hpp"
 #include "general_2body/general_2body_drivers.hpp"

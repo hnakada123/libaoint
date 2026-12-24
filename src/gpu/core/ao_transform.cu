@@ -4,7 +4,8 @@
 //   - folded Fock matrix symmetrization (single & device-masked batch)
 //   - device-resident density matrix symmetry flag detection
 //   - device-resident shell-pair L1 norm & row-max builders
-//   - strided 2D submatrix column slicing / scattering helpers.
+//   - strided 2D submatrix column slicing / scattering helpers
+//   - per-coordinate VJP direction envelope and 4-index MO tile permutation.
 
 #include "core/ao_transform.cuh"
 
@@ -188,6 +189,74 @@ __global__ __launch_bounds__(Threads) void copy_strided_cols_kernel(
     dst[r * dst_ld + dst_col0 + c] = src[r * src_ld + src_col0 + c];
 }
 
+__global__ void build_vjp_coord_envelope_kernel(
+    std::size_t ndens,
+    std::size_t ncoords,
+    const double* __restrict__ d_v_batch,
+    double* __restrict__ d_v_env,
+    double* __restrict__ d_v_max)
+{
+    __shared__ double s_max[256];
+    const int tid = static_cast<int>(threadIdx.x);
+    double local_max = 0.0;
+    for (std::size_t x = static_cast<std::size_t>(tid); x < ncoords; x += 256u) {
+        double m = 0.0;
+        for (std::size_t dm = 0; dm < ndens; ++dm) {
+            const double val = std::abs(d_v_batch[dm * ncoords + x]);
+            if (!std::isfinite(val) || val > m) m = val;
+        }
+        d_v_env[x] = m;
+        if (!std::isfinite(m) || m > local_max) local_max = m;
+    }
+    s_max[tid] = local_max;
+    __syncthreads();
+
+    for (int stride = 128; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            const double a = s_max[tid];
+            const double b = s_max[tid + stride];
+            if (!std::isfinite(b) || b > a) s_max[tid] = b;
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        *d_v_max = s_max[0];
+    }
+}
+
+// Stage 4 permute kernel: `W[(p * k_rs + rs) * q_len + q]` ->
+// `d_out[(((p_off + p) * dst_nmo2 + (q_off + q)) * dst_nmo3 + (r_off + r)) * dst_nmo4 + (s_off + s)]`.
+__global__ void eri4c_stage4_permute_kernel(
+    const double* __restrict__ W_in,
+    std::size_t p_len,
+    std::size_t q_len,
+    std::size_t r_len,
+    std::size_t s_len,
+    std::size_t dst_nmo2,
+    std::size_t dst_nmo3,
+    std::size_t dst_nmo4,
+    std::size_t p_off,
+    std::size_t q_off,
+    std::size_t r_off,
+    std::size_t s_off,
+    double* __restrict__ d_out)
+{
+    const std::size_t k_rs = r_len * s_len;
+    const std::size_t total = p_len * q_len * k_rs;
+    const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+
+    const std::size_t rs = idx % k_rs;
+    const std::size_t pq = idx / k_rs;
+    const std::size_t q = pq % q_len;
+    const std::size_t p = pq / q_len;
+    const std::size_t r = rs / s_len;
+    const std::size_t s = rs % s_len;
+    const std::size_t dst_idx =
+        (((p_off + p) * dst_nmo2 + (q_off + q)) * dst_nmo3 + (r_off + r)) * dst_nmo4 + (s_off + s);
+    d_out[dst_idx] = W_in[(p * k_rs + rs) * q_len + q];
+}
+
 }  // namespace
 
 void launch_symmetrize_folded_fock_batch(
@@ -339,6 +408,47 @@ void slice_matrix_cols_to_device(
     d_dst.ensure(elems, stream);
     slice_matrix_cols_to_device_ptr(
         src_or_d, src_is_device, rows, src_ld, col0, ncols, d_dst.data(), stream);
+}
+
+void launch_build_vjp_coord_envelope(
+    std::size_t ndens,
+    std::size_t ncoords,
+    const double* d_v_batch,
+    double* d_v_env,
+    double* d_v_max,
+    cudaStream_t stream)
+{
+    build_vjp_coord_envelope_kernel<<<1u, 256u, 0, stream>>>(
+        ndens, ncoords, d_v_batch, d_v_env, d_v_max);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_eri4c_stage4_permute(
+    const double* d_W,
+    std::size_t p_len,
+    std::size_t q_len,
+    std::size_t r_len,
+    std::size_t s_len,
+    std::size_t dst_nmo2,
+    std::size_t dst_nmo3,
+    std::size_t dst_nmo4,
+    std::size_t p_off,
+    std::size_t q_off,
+    std::size_t r_off,
+    std::size_t s_off,
+    double* d_out,
+    cudaStream_t stream)
+{
+    const std::size_t total = p_len * q_len * r_len * s_len;
+    if (total == 0) return;
+    constexpr unsigned int kThreads = 256u;
+    const unsigned int grid = static_cast<unsigned int>((total + kThreads - 1u) / kThreads);
+    eri4c_stage4_permute_kernel<<<grid, kThreads, 0, stream>>>(
+        d_W, p_len, q_len, r_len, s_len,
+        dst_nmo2, dst_nmo3, dst_nmo4,
+        p_off, q_off, r_off, s_off,
+        d_out);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
 }
 
 #endif  // defined(__CUDACC__) || defined(__CUDA__)

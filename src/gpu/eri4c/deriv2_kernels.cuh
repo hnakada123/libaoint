@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Host/device kernel building blocks for `libaoint::gpu::contract_2body_deriv2*`:
-//   - Quartet atom grouping (including floating centers `atom < 0`) and
-//     translational-invariance highest-cost group omission (`ext_pos = 2` on
-//     kept centers, `0` on omitted centers)
 //   - Branch-free group-level 1D/2D Rys derivative contraction directly
 //     against transposed weight tensor `W_cart = prescale * (T^T W)` into at
 //     most 45 upper-triangle scalar register accumulators (`6` for 2-group,
-//     `21` for 3-group, `45` for 4-group quartets)
-//   - Exact translational-invariance Hessian block recovery matching
-//     `libaoint::engine::recover_skipped_atom_hess` and atomic accumulation
-//     into `hess_out[(3 * natoms) * (3 * natoms)]`.
+//     `21` for 3-group, `45` for 4-group quartets).
+//
+// Atom grouping, omitted-group recovery and Hessian scatter are shared with
+// `general_2body` through `core/quartet_deriv_plan.cuh`.
 
 #pragma once
 
+#include "core/quartet_deriv_plan.cuh"
 #include "eri4c/deriv1_kernels.cuh"
 
 #include <cmath>
@@ -22,20 +20,7 @@
 
 namespace libaoint::gpu::detail {
 
-inline constexpr int kMaxDeriv2KeptTri = 45;     // 9 * 10 / 2 (`K <= 3` kept groups)
 inline constexpr int kMaxDeriv2VrrAxis = 1715;   // (4+2+1)^3 * (4+1) for `l <= 4`
-
-// ---------------------------------------------------------------------------
-// Quartet atom-group plan for 2nd nuclear derivatives (`deriv_order == 2`)
-// ---------------------------------------------------------------------------
-using GpuQuartetDeriv2Plan = GpuQuartetDerivPlan;
-
-LIBAOINT_GPU_HOST_DEVICE inline GpuQuartetDeriv2Plan make_quartet_deriv2_plan_device(
-    const int atoms[4],
-    const int l_arr[4]) noexcept
-{
-    return make_quartet_deriv_plan_device<2>(atoms, l_arr);
-}
 
 // ---------------------------------------------------------------------------
 // Evaluate 1D first (`g1[u]`) and second (`g2[u][v]`, `u <= v`) group
@@ -164,117 +149,6 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE void accumulate_cart_deriv2_ke
             kept_hess[out + 7] = std::fma(wv, ix0 * (g1_y[v] * g1_z[u]), kept_hess[out + 7]);
             kept_hess[out + 8] = std::fma(wv, (ix0 * iy0) * g2_z[u][v], kept_hess[out + 8]);
             out += 9;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Recover omitted atom-group Hessian rows/cols/diagonal via translational
-// invariance (exact mirror of `libaoint::engine::recover_skipped_atom_hess`)
-// and scatter nuclear atom blocks (`atom >= 0`) into `hess_out`.
-// ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void recover_skipped_atom_hess_device(
-    int group_count,
-    int skipped_group,
-    double (&h_grp)[12][12]) noexcept
-{
-    if (skipped_group < 0 || skipped_group >= group_count) return;
-    const int ncoord = 3 * group_count;
-    for (int p = 0; p < ncoord; ++p) {
-        if ((p / 3) == skipped_group) continue;
-        for (int ax2 = 0; ax2 < 3; ++ax2) {
-            double s = 0.0;
-            for (int g2 = 0; g2 < group_count; ++g2) {
-                if (g2 != skipped_group) s += h_grp[p][3 * g2 + ax2];
-            }
-            const int s2 = 3 * skipped_group + ax2;
-            h_grp[p][s2] = -s;
-            h_grp[s2][p] = -s;
-        }
-    }
-    for (int ax1 = 0; ax1 < 3; ++ax1) {
-        const int s1 = 3 * skipped_group + ax1;
-        for (int ax2 = ax1; ax2 < 3; ++ax2) {
-            const int s2 = 3 * skipped_group + ax2;
-            double sum1 = 0.0;
-            double sum2 = 0.0;
-            for (int g1 = 0; g1 < group_count; ++g1) {
-                if (g1 != skipped_group) {
-                    sum1 += h_grp[3 * g1 + ax1][s2];
-                    sum2 += h_grp[3 * g1 + ax2][s1];
-                }
-            }
-            const double val = -0.5 * (sum1 + sum2);
-            h_grp[s1][s2] = val;
-            h_grp[s2][s1] = val;
-        }
-    }
-}
-
-LIBAOINT_GPU_HOST_DEVICE inline void finalize_and_scatter_quartet_deriv2_device(
-    const GpuQuartetDeriv2Plan& plan,
-    const double* __restrict__ kept_hess,
-    int natoms,
-    double* __restrict__ hess_out) noexcept
-{
-    double h_grp[12][12]{};
-
-    int in = 0;
-    for (int u = 0; u < plan.kept_group_count; ++u) {
-        const int g1 = plan.group_of_kept[u];
-        const int b1 = 3 * g1;
-        const double hxx = kept_hess[in + 0];
-        const double hxy = kept_hess[in + 1];
-        const double hxz = kept_hess[in + 2];
-        const double hyy = kept_hess[in + 3];
-        const double hyz = kept_hess[in + 4];
-        const double hzz = kept_hess[in + 5];
-        in += 6;
-
-        h_grp[b1 + 0][b1 + 0] = hxx;
-        h_grp[b1 + 0][b1 + 1] = hxy;
-        h_grp[b1 + 1][b1 + 0] = hxy;
-        h_grp[b1 + 0][b1 + 2] = hxz;
-        h_grp[b1 + 2][b1 + 0] = hxz;
-        h_grp[b1 + 1][b1 + 1] = hyy;
-        h_grp[b1 + 1][b1 + 2] = hyz;
-        h_grp[b1 + 2][b1 + 1] = hyz;
-        h_grp[b1 + 2][b1 + 2] = hzz;
-
-        for (int v = u + 1; v < plan.kept_group_count; ++v) {
-            const int g2 = plan.group_of_kept[v];
-            const int b2 = 3 * g2;
-            for (int ax1 = 0; ax1 < 3; ++ax1) {
-                for (int ax2 = 0; ax2 < 3; ++ax2) {
-                    const double val = kept_hess[in + 3 * ax1 + ax2];
-                    h_grp[b1 + ax1][b2 + ax2] = val;
-                    h_grp[b2 + ax2][b1 + ax1] = val;
-                }
-            }
-            in += 9;
-        }
-    }
-
-    recover_skipped_atom_hess_device(plan.group_count, plan.skipped_group, h_grp);
-
-    const std::size_t ncoord_tot = 3u * static_cast<std::size_t>(natoms);
-    for (int g1 = 0; g1 < plan.group_count; ++g1) {
-        const int a1 = plan.atom_of_group[g1];
-        if (a1 < 0 || a1 >= natoms) continue;
-        for (int g2 = 0; g2 < plan.group_count; ++g2) {
-            const int a2 = plan.atom_of_group[g2];
-            if (a2 < 0 || a2 >= natoms) continue;
-            for (int ax1 = 0; ax1 < 3; ++ax1) {
-                double* dst_row =
-                    hess_out +
-                    (3u * static_cast<std::size_t>(a1) + static_cast<std::size_t>(ax1)) *
-                        ncoord_tot +
-                    3u * static_cast<std::size_t>(a2);
-                const double* src_row = h_grp[3 * g1 + ax1] + 3 * g2;
-                if (src_row[0] != 0.0) gpu_atomic_add_f64(dst_row + 0, src_row[0]);
-                if (src_row[1] != 0.0) gpu_atomic_add_f64(dst_row + 1, src_row[1]);
-                if (src_row[2] != 0.0) gpu_atomic_add_f64(dst_row + 2, src_row[2]);
-            }
         }
     }
 }

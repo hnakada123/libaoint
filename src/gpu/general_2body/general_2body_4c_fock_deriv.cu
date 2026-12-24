@@ -5,13 +5,13 @@
 // drivers for general isotropic two-body operators.
 
 #include "general_2body/general_2body_kernels.cuh"
-#include "eri4c/deriv1_kernels.cuh"
-#include "eri4c/deriv2_kernels.cuh"
-#include "eri4c/fock_kernels.cuh"
+#include "core/quartet_deriv_plan.cuh"
+#include "core/quartet_energy_weight.cuh"
 #include "core/quartet_screening.hpp"
+#include "core/scatter_4c_fock.cuh"
 
 #include "core/ao_transform.cuh"
-#include "eri4c/deriv_driver_common.hpp"
+#include "core/deriv4c_driver_common.hpp"
 #include "core/driver_common.hpp"
 #include "libaoint/config.h"
 #include "libaoint/gpu/fock.h"

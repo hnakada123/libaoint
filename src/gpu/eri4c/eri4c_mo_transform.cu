@@ -10,6 +10,7 @@
 
 #include "core/ao_transform.cuh"
 #include "core/driver_common.hpp"
+#include "core/gpu_matrix_ops.hpp"
 #include "eri4c/eri4c_mo_kernels.cuh"
 #include "general_2body/general_2body_drivers.hpp"
 #include "core/linalg.cuh"
@@ -418,71 +419,6 @@ __global__ void eri4c_stage3_bra_accum_kernel(
         }
     }
 }
-
-// Stage 4 permute kernel: `W[(p * k_rs + rs) * q_len + q]` ->
-// `d_out[(((p_off + p) * dst_nmo2 + (q_off + q)) * dst_nmo3 + (r_off + r)) * dst_nmo4 + (s_off + s)]`.
-__global__ void eri4c_stage4_permute_kernel(
-    const double* __restrict__ W_in,
-    std::size_t p_len,
-    std::size_t q_len,
-    std::size_t r_len,
-    std::size_t s_len,
-    std::size_t dst_nmo2,
-    std::size_t dst_nmo3,
-    std::size_t dst_nmo4,
-    std::size_t p_off,
-    std::size_t q_off,
-    std::size_t r_off,
-    std::size_t s_off,
-    double* __restrict__ d_out)
-{
-    const std::size_t k_rs = r_len * s_len;
-    const std::size_t total = p_len * q_len * k_rs;
-    const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (idx >= total) return;
-
-    const std::size_t rs = idx % k_rs;
-    const std::size_t pq = idx / k_rs;
-    const std::size_t q = pq % q_len;
-    const std::size_t p = pq / q_len;
-    const std::size_t r = rs / s_len;
-    const std::size_t s = rs % s_len;
-    const std::size_t dst_idx =
-        (((p_off + p) * dst_nmo2 + (q_off + q)) * dst_nmo3 + (r_off + r)) * dst_nmo4 + (s_off + s);
-    d_out[dst_idx] = W_in[(p * k_rs + rs) * q_len + q];
-}
-
-}  // namespace
-
-void launch_eri4c_stage4_permute(
-    const double* d_W,
-    std::size_t p_len,
-    std::size_t q_len,
-    std::size_t r_len,
-    std::size_t s_len,
-    std::size_t dst_nmo2,
-    std::size_t dst_nmo3,
-    std::size_t dst_nmo4,
-    std::size_t p_off,
-    std::size_t q_off,
-    std::size_t r_off,
-    std::size_t s_off,
-    double* d_out,
-    cudaStream_t stream)
-{
-    const std::size_t total = p_len * q_len * r_len * s_len;
-    if (total == 0) return;
-    constexpr unsigned int kThreads = 256u;
-    const unsigned int grid = static_cast<unsigned int>((total + kThreads - 1u) / kThreads);
-    eri4c_stage4_permute_kernel<<<grid, kThreads, 0, stream>>>(
-        d_W, p_len, q_len, r_len, s_len,
-        dst_nmo2, dst_nmo3, dst_nmo4,
-        p_off, q_off, r_off, s_off,
-        d_out);
-    LIBAOINT_CUDA_CHECK(cudaGetLastError());
-}
-
-namespace {
 
 // Shared Stage-1 (Quarter-1 Rys AO->MO contraction) + Stage-2 (`T * C3` DGEMM) +
 // `Eri4cBraBatchMeta` upload helper used by both `half_transform` and `mo_transform`.
@@ -1351,26 +1287,19 @@ void rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
                         1.0, d_V, nbf, d_c2_ptr, c2_ldb,
                         0.0, d_W, q_len, stream);
 
-                    constexpr unsigned int kPermThreads = 256u;
-                    const unsigned int perm_grid = static_cast<unsigned int>(
-                        (tile_elems + kPermThreads - 1u) / kPermThreads);
                     if (io_is_device) {
-                        eri4c_stage4_permute_kernel<<<
-                            perm_grid, kPermThreads, 0, stream>>>(
+                        launch_eri4c_stage4_permute(
                             d_W, p_len, q_len, r_len, s_len,
                             nmo_2, nmo_3, nmo_4,
                             p0 - p_begin, q0, r0, s0,
-                            eri_mo_out_or_d);
-                        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            eri_mo_out_or_d, stream);
                     } else {
                         double* d_out_tile = q_scope.alloc<double>(tile_elems);
-                        eri4c_stage4_permute_kernel<<<
-                            perm_grid, kPermThreads, 0, stream>>>(
+                        launch_eri4c_stage4_permute(
                             d_W, p_len, q_len, r_len, s_len,
                             q_len, r_len, s_len,
                             0u, 0u, 0u, 0u,
-                            d_out_tile);
-                        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                            d_out_tile, stream);
 
                         if (p0 == p_begin && p_len == p_total &&
                             q0 == 0 && q_len == nmo_2 &&

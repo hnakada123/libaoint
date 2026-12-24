@@ -9,9 +9,9 @@
 
 #pragma once
 
-#include "core/ao_transform.cuh"
 #include "core/cuda_common.cuh"
 #include "core/driver_common.hpp"
+#include "core/gpu_matrix_ops.hpp"
 #include "core/workspace_gpu.hpp"
 
 #include <cmath>

@@ -8,12 +8,12 @@
 
 #include "core/ao_transform.cuh"
 #include "core/driver_common.hpp"
+#include "core/gpu_matrix_ops.hpp"
 #include "libaoint/config.h"
 #include "libaoint/gpu/fock.h"
 #include "libaoint/gpu/evaluator.h"
 #include "libaoint/schwarz.h"
 #include "core/linalg.cuh"
-#include "eri4c/eri4c_drivers.hpp"
 #include "core/workspace_gpu.hpp"
 
 #include <algorithm>

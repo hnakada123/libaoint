@@ -96,32 +96,6 @@ void rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
     const ShellBlockNorms* dnorms_envelope,
     const char* caller = "libaoint::gpu::contract_fock_deriv1_vjp");
 
-#if defined(__CUDACC__) || defined(__CUDA__)
-void launch_build_vjp_coord_envelope(
-    std::size_t ndens,
-    std::size_t ncoords,
-    const double* d_v_batch,
-    double* d_v_env,
-    double* d_v_max,
-    cudaStream_t stream);
-
-void launch_eri4c_stage4_permute(
-    const double* d_W,
-    std::size_t p_len,
-    std::size_t q_len,
-    std::size_t r_len,
-    std::size_t s_len,
-    std::size_t dst_nmo2,
-    std::size_t dst_nmo3,
-    std::size_t dst_nmo4,
-    std::size_t p_off,
-    std::size_t q_off,
-    std::size_t r_off,
-    std::size_t s_off,
-    double* d_out,
-    cudaStream_t stream);
-#endif
-
 void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     const Evaluator& ev,
     std::size_t bra_pair_begin,

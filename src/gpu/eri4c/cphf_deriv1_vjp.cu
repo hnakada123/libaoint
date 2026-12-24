@@ -2,8 +2,7 @@
 //
 // CUDA GPU drivers for directional 1st nuclear derivative (VJP) 4-centre
 // 2-electron Coulomb and Exchange contraction (`gpu::contract_fock_deriv1_vjp*`,
-// `BraKet::xx_xx`, `deriv_order == 1`, `l <= 5`), plus shared
-// `launch_build_vjp_coord_envelope` helper reused by general non-RSH drivers.
+// `BraKet::xx_xx`, `deriv_order == 1`, `l <= 5`).
 
 #include "libaoint/gpu/fock.h"
 
@@ -13,6 +12,7 @@
 #include "core/ao_transform.cuh"
 #include "eri4c/cphf_deriv1_kernels.cuh"
 #include "core/driver_common.hpp"
+#include "core/gpu_matrix_ops.hpp"
 #include "general_2body/general_2body_drivers.hpp"
 #include "eri4c/eri4c_drivers.hpp"
 #include "core/quartet_screening.hpp"
@@ -31,41 +31,6 @@ namespace libaoint::gpu {
 namespace detail {
 
 namespace {
-
-__global__ void build_vjp_coord_envelope_kernel(
-    std::size_t ndens,
-    std::size_t ncoords,
-    const double* __restrict__ d_v_batch,
-    double* __restrict__ d_v_env,
-    double* __restrict__ d_v_max)
-{
-    __shared__ double s_max[256];
-    const int tid = static_cast<int>(threadIdx.x);
-    double local_max = 0.0;
-    for (std::size_t x = static_cast<std::size_t>(tid); x < ncoords; x += 256u) {
-        double m = 0.0;
-        for (std::size_t dm = 0; dm < ndens; ++dm) {
-            const double val = std::abs(d_v_batch[dm * ncoords + x]);
-            if (!std::isfinite(val) || val > m) m = val;
-        }
-        d_v_env[x] = m;
-        if (!std::isfinite(m) || m > local_max) local_max = m;
-    }
-    s_max[tid] = local_max;
-    __syncthreads();
-
-    for (int stride = 128; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            const double a = s_max[tid];
-            const double b = s_max[tid + stride];
-            if (!std::isfinite(b) || b > a) s_max[tid] = b;
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        *d_v_max = s_max[0];
-    }
-}
 
 __global__ void fock_deriv1_vjp_tier1_kernel(
     const QuartetTask* __restrict__ tasks,
@@ -308,19 +273,6 @@ __global__ __launch_bounds__(128, 2) void fock_deriv1_vjp_hermite_block_kernel(
 }
 
 }  // namespace
-
-void launch_build_vjp_coord_envelope(
-    std::size_t ndens,
-    std::size_t ncoords,
-    const double* d_v_batch,
-    double* d_v_env,
-    double* d_v_max,
-    cudaStream_t stream)
-{
-    build_vjp_coord_envelope_kernel<<<1u, 256u, 0, stream>>>(
-        ndens, ncoords, d_v_batch, d_v_env, d_v_max);
-    LIBAOINT_CUDA_CHECK(cudaGetLastError());
-}
 
 void rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
     const Evaluator& ev,
