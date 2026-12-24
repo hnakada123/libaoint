@@ -1007,6 +1007,171 @@ __device__ inline const double* eval_ph_cyl_quartet_block_device(
         }
     }
 
+    const GpuAxisMode ma = static_cast<GpuAxisMode>(si.axis_mode);
+    const GpuAxisMode mb = static_cast<GpuAxisMode>(sj.axis_mode);
+    const GpuAxisMode mc = static_cast<GpuAxisMode>(sk.axis_mode);
+    const GpuAxisMode md = static_cast<GpuAxisMode>(sl.axis_mode);
+
+    // Fast path for all-pure high-L quartets: direct sparse CYL -> rotated standard
+    // solid harmonics followed by Pinchon-Hoggan real SO(3) Wigner-D rotation
+    // (avoids full `nAB * nCD` Cartesian expansion and reduces contraction FLOPs by ~4-5x).
+    if (tables.wigner_so3 != nullptr &&
+        gpu_modes_all_pure_so3(la, lb, lc, ld, ma, mb, mc, md)) {
+        const auto& ftab = *tables.fused_xform;
+        const int np_a = 2 * la + 1;
+        const int np_b = 2 * lb + 1;
+        const int np_c = 2 * lc + 1;
+        const int np_d = 2 * ld + 1;
+        const int np_cd = np_c * np_d;
+
+        double* cur = cart_buf;
+        double* nxt = xform_buf;
+
+        // 1. Ket sparse Cartesian -> rotated standard solid harmonics `[nRepAB][np_c][np_d]`
+        if (ld == 0) {
+            if (lc >= 1) {
+                const auto& csr_c = ftab.csr_std[lc];
+                const int total_c = nRepAB * np_c;
+                for (int idx = tid; idx < total_c; idx += BlockThreads) {
+                    const int rab = idx / np_c;
+                    const int mc_i = idx % np_c;
+                    const double* row_src = cur + rab * nCD;
+                    double sum = 0.0;
+                    const int p0 = csr_c.row_ptr[mc_i];
+                    const int p1 = csr_c.row_ptr[mc_i + 1];
+                    for (int p = p0; p < p1; ++p) {
+                        const int rcd = static_cast<int>(sh.ket_perm[csr_c.cols[p]]);
+                        sum = std::fma(csr_c.vals[p], row_src[rcd], sum);
+                    }
+                    nxt[idx] = sum;
+                }
+                __syncthreads();
+                double* tmp = cur;
+                cur = nxt;
+                nxt = tmp;
+            }
+        } else {
+            const auto& csr_d = ftab.csr_std[ld];
+            const int total_d = nRepAB * nc * np_d;
+            for (int idx = tid; idx < total_d; idx += BlockThreads) {
+                const int md_i = idx % np_d;
+                const int t1 = idx / np_d;
+                const int c_i = t1 % nc;
+                const int rab = t1 / nc;
+                const double* row_src = cur + rab * nCD;
+                const int c_base = c_i * nd;
+                double sum = 0.0;
+                const int p0 = csr_d.row_ptr[md_i];
+                const int p1 = csr_d.row_ptr[md_i + 1];
+                for (int p = p0; p < p1; ++p) {
+                    const int rcd = static_cast<int>(sh.ket_perm[c_base + csr_d.cols[p]]);
+                    sum = std::fma(csr_d.vals[p], row_src[rcd], sum);
+                }
+                nxt[idx] = sum;
+            }
+            __syncthreads();
+            double* tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+
+            if (lc >= 1) {
+                const auto& csr_c = ftab.csr_std[lc];
+                const int total_c = nRepAB * np_c * np_d;
+                for (int idx = tid; idx < total_c; idx += BlockThreads) {
+                    const int md_i = idx % np_d;
+                    const int t1 = idx / np_d;
+                    const int mc_i = t1 % np_c;
+                    const int rab = t1 / np_c;
+                    const double* rab_src = cur + rab * nc * np_d + md_i;
+                    double sum = 0.0;
+                    const int p0 = csr_c.row_ptr[mc_i];
+                    const int p1 = csr_c.row_ptr[mc_i + 1];
+                    for (int p = p0; p < p1; ++p) {
+                        sum = std::fma(csr_c.vals[p], rab_src[csr_c.cols[p] * np_d], sum);
+                    }
+                    nxt[idx] = sum;
+                }
+                __syncthreads();
+                double* tmp2 = cur;
+                cur = nxt;
+                nxt = tmp2;
+            }
+        }
+
+        // 2. Bra sparse CYL -> rotated standard solid harmonics `[np_a][np_b][np_cd]`
+        if (lb == 0) {
+            if (la >= 1) {
+                const auto& csr_a = ftab.csr_std[la];
+                const int total_a = np_a * np_cd;
+                for (int idx = tid; idx < total_a; idx += BlockThreads) {
+                    const int mcd = idx % np_cd;
+                    const int ma_i = idx / np_cd;
+                    double sum = 0.0;
+                    const int p0 = csr_a.row_ptr[ma_i];
+                    const int p1 = csr_a.row_ptr[ma_i + 1];
+                    for (int p = p0; p < p1; ++p) {
+                        const int rab = static_cast<int>(sh.rep_of_ab[csr_a.cols[p]]);
+                        sum = std::fma(csr_a.vals[p], cur[rab * np_cd + mcd], sum);
+                    }
+                    nxt[idx] = sum;
+                }
+                __syncthreads();
+                double* tmp = cur;
+                cur = nxt;
+                nxt = tmp;
+            }
+        } else {
+            const auto& csr_b = ftab.csr_std[lb];
+            const int total_b = na * np_b * np_cd;
+            for (int idx = tid; idx < total_b; idx += BlockThreads) {
+                const int mcd = idx % np_cd;
+                const int t1 = idx / np_cd;
+                const int mb_i = t1 % np_b;
+                const int a_i = t1 / np_b;
+                const int a_base = a_i * nb;
+                double sum = 0.0;
+                const int p0 = csr_b.row_ptr[mb_i];
+                const int p1 = csr_b.row_ptr[mb_i + 1];
+                for (int p = p0; p < p1; ++p) {
+                    const int rab = static_cast<int>(sh.rep_of_ab[a_base + csr_b.cols[p]]);
+                    sum = std::fma(csr_b.vals[p], cur[rab * np_cd + mcd], sum);
+                }
+                nxt[idx] = sum;
+            }
+            __syncthreads();
+            double* tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+
+            if (la >= 1) {
+                const auto& csr_a = ftab.csr_std[la];
+                const int stride_a = np_b * np_cd;
+                const int total_a = np_a * stride_a;
+                for (int idx = tid; idx < total_a; idx += BlockThreads) {
+                    const int mb_cd = idx % stride_a;
+                    const int ma_i = idx / stride_a;
+                    double sum = 0.0;
+                    const int p0 = csr_a.row_ptr[ma_i];
+                    const int p1 = csr_a.row_ptr[ma_i + 1];
+                    for (int p = p0; p < p1; ++p) {
+                        sum = std::fma(
+                            csr_a.vals[p], cur[csr_a.cols[p] * stride_a + mb_cd], sum);
+                    }
+                    nxt[idx] = sum;
+                }
+                __syncthreads();
+                double* tmp2 = cur;
+                cur = nxt;
+                nxt = tmp2;
+            }
+        }
+
+        // 3. 4-axis Pinchon-Hoggan real SO(3) Wigner-D back-rotation
+        return block_wigner_so3_transform_4axis_scaled_device(
+            sh.rot, la, lb, lc, ld, ma, mb, mc, md,
+            out_scale, *tables.wigner_so3, sh.vrr, cur, nxt);
+    }
+
     for (int idx = tid; idx < ncart4; idx += BlockThreads) {
         const int ab = idx / nCD;
         const int cd = idx % nCD;
@@ -1017,11 +1182,7 @@ __device__ inline const double* eval_ph_cyl_quartet_block_device(
     __syncthreads();
 
     return block_ph_transform_4axis_scaled_device(
-        sh.rot, la, lb, lc, ld,
-        static_cast<GpuAxisMode>(si.axis_mode),
-        static_cast<GpuAxisMode>(sj.axis_mode),
-        static_cast<GpuAxisMode>(sk.axis_mode),
-        static_cast<GpuAxisMode>(sl.axis_mode),
+        sh.rot, la, lb, lc, ld, ma, mb, mc, md,
         out_scale, *tables.fused_xform, sh.vrr, xform_buf, cart_buf);
 }
 

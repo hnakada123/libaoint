@@ -307,7 +307,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void compute_ph_rotation_device(
 
 // Builds `d_raw[1..max_l]` (`1 <= max_l <= 6`, total `<= 1,595` doubles) in `s_draw_pool`,
 // filling `d_ptrs[1..max_l]`. Exact mirror of `build_d_raw_matrices_ptrs` (`axis_transform.cpp`).
-LIBAOINT_GPU_DEVICE inline void build_d_raw_matrices_serial_device(
+LIBAOINT_GPU_HOST_DEVICE inline void build_d_raw_matrices_serial_device(
     const double rot[3][3],
     int max_l,
     const ::libaoint::detail::GpuFusedTransformTables& ftab,
@@ -484,6 +484,372 @@ LIBAOINT_GPU_DEVICE inline const double* block_ph_transform_4axis_scaled_device(
     if (!scaled && prescale != 1.0) {
         int tot = 1;
         for (int ax = 0; ax < 4; ++ax) tot *= dims[ax];
+        for (int idx = tid; idx < tot; idx += bdim) {
+            cur[idx] *= prescale;
+        }
+        __syncthreads();
+    }
+    return cur;
+}
+
+// ---------------------------------------------------------------------------
+// 1c. Pinchon-Hoggan real SO(3) Wigner-D 4-axis solid-harmonic back-rotation
+//     for high-L pure PH-CYL Direct Rys (`l <= 6`, exact device mirror of
+//     `src/engine/wigner_so3.cpp`).
+// ---------------------------------------------------------------------------
+
+LIBAOINT_GPU_HOST_DEVICE constexpr bool gpu_modes_all_pure_so3(
+    int la, int lb, int lc, int ld,
+    GpuAxisMode ma, GpuAxisMode mb, GpuAxisMode mc, GpuAxisMode md) noexcept
+{
+    const int l_arr[4] = {la, lb, lc, ld};
+    const GpuAxisMode m_arr[4] = {ma, mb, mc, md};
+    for (int k = 0; k < 4; ++k) {
+        if (l_arr[k] > GpuWignerSo3Tables::kMaxL) return false;
+        if (l_arr[k] >= 1 &&
+            m_arr[k] != GpuAxisMode::pure_standard &&
+            m_arr[k] != GpuAxisMode::pure_gaussian) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct GpuZyzTrig {
+    double ca, sa;
+    double cb, sb;
+    double cg, sg;
+};
+
+LIBAOINT_GPU_HOST_DEVICE inline bool gpu_rotation_is_identity_device(
+    const double rot[3][3]) noexcept
+{
+    return std::fabs(rot[0][0] - 1.0) <= 1.0e-15 &&
+           std::fabs(rot[1][1] - 1.0) <= 1.0e-15 &&
+           std::fabs(rot[2][2] - 1.0) <= 1.0e-15 &&
+           std::fabs(rot[0][1]) <= 1.0e-15 && std::fabs(rot[0][2]) <= 1.0e-15 &&
+           std::fabs(rot[1][0]) <= 1.0e-15 && std::fabs(rot[1][2]) <= 1.0e-15 &&
+           std::fabs(rot[2][0]) <= 1.0e-15 && std::fabs(rot[2][1]) <= 1.0e-15;
+}
+
+// Trig-free, gimbal-lock-free ZYZ Euler cos/sin extraction for A = rot^T in SO(3).
+LIBAOINT_GPU_HOST_DEVICE inline GpuZyzTrig extract_zyz_from_rot_device(
+    const double rot[3][3]) noexcept
+{
+    const double a00 = rot[0][0], a01 = rot[1][0], a02 = rot[2][0];
+    const double a10 = rot[0][1], a11 = rot[1][1], a12 = rot[2][1];
+    const double a20 = rot[0][2], a21 = rot[1][2], a22 = rot[2][2];
+
+    const double sb_a = std::sqrt(a02 * a02 + a12 * a12);
+    const double sb_g = std::sqrt(a20 * a20 + a21 * a21);
+    GpuZyzTrig z{};
+
+    if (sb_a >= 1.0e-6 && sb_g >= 1.0e-6) {
+        z.ca = a02 / sb_a;
+        z.sa = a12 / sb_a;
+        z.cg = -a20 / sb_g;
+        z.sg = a21 / sb_g;
+        z.sb = 0.5 * (sb_a + sb_g);
+        const double cb2 = 1.0 - z.sb * z.sb;
+        z.cb = (std::fabs(a22) <= 0.7)
+                   ? a22
+                   : std::copysign(std::sqrt((cb2 > 0.0) ? cb2 : 0.0), a22);
+        return z;
+    }
+
+    if (a22 >= 0.0) {
+        const double sum_c = a00 + a11;
+        const double sum_s = a10 - a01;
+        const double sum_n = std::sqrt(sum_c * sum_c + sum_s * sum_s);
+        const double uc = (sum_n > 0.0) ? (sum_c / sum_n) : 1.0;
+        const double us = (sum_n > 0.0) ? (sum_s / sum_n) : 0.0;
+        if (sb_a > 1.0e-16) {
+            z.ca = a02 / sb_a;
+            z.sa = a12 / sb_a;
+            z.sb = 0.5 * (sb_a + sb_g);
+            const double cb2 = 1.0 - z.sb * z.sb;
+            z.cb = std::sqrt((cb2 > 0.0) ? cb2 : 0.0);
+        } else {
+            z.ca = 1.0;
+            z.sa = 0.0;
+            z.sb = 0.0;
+            z.cb = 1.0;
+        }
+        z.cg = uc * z.ca + us * z.sa;
+        z.sg = us * z.ca - uc * z.sa;
+    } else {
+        const double dif_c = -(a00 - a11);
+        const double dif_s = -(a10 + a01);
+        const double dif_n = std::sqrt(dif_c * dif_c + dif_s * dif_s);
+        const double dc = (dif_n > 0.0) ? (dif_c / dif_n) : 1.0;
+        const double ds = (dif_n > 0.0) ? (dif_s / dif_n) : 0.0;
+        if (sb_a > 1.0e-16) {
+            z.ca = a02 / sb_a;
+            z.sa = a12 / sb_a;
+            z.sb = 0.5 * (sb_a + sb_g);
+            const double cb2 = 1.0 - z.sb * z.sb;
+            z.cb = -std::sqrt((cb2 > 0.0) ? cb2 : 0.0);
+        } else {
+            z.ca = 1.0;
+            z.sa = 0.0;
+            z.sb = 0.0;
+            z.cb = -1.0;
+        }
+        z.cg = z.ca * dc + z.sa * ds;
+        z.sg = z.sa * dc - z.ca * ds;
+    }
+    return z;
+}
+
+// Block-cooperative Pinchon-Hoggan real SO(3) Wigner-D builder (`1 <= l <= 6`).
+// Computes `D_std(alpha, beta, gamma) = R_z(alpha) J^T R_z(beta) J R_z(gamma)` into `s_D_out[np*np]`.
+LIBAOINT_GPU_DEVICE inline void build_wigner_d_pinchon_hoggan_block_device(
+    int l,
+    const double ca_m[7], const double sa_m[7],
+    const double cb_m[7], const double sb_m[7],
+    const double cg_m[7], const double sg_m[7],
+    const GpuWignerSo3Tables& wtab,
+    double* __restrict__ s_T1,
+    double* __restrict__ s_D_out) noexcept
+{
+    const int np = 2 * l + 1;
+    const int n2 = np * np;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int bdim = static_cast<int>(blockDim.x);
+    const double* Jd = wtab.J_dense[l];
+
+    // 1. s_T1 = R_z(beta) * J_dense[l]
+    for (int idx = tid; idx < n2; idx += bdim) {
+        const int row = idx / np;
+        const int col = idx % np;
+        const int m = row - l;
+        double v = 0.0;
+        if (m == 0) {
+            v = gpu_ldg(Jd + l * np + col);
+        } else if (m > 0) {
+            const double vp = gpu_ldg(Jd + (l + m) * np + col);
+            const double vm = gpu_ldg(Jd + (l - m) * np + col);
+            v = std::fma(cb_m[m], vp, -sb_m[m] * vm);
+        } else {
+            const int k = -m;
+            const double vp = gpu_ldg(Jd + (l + k) * np + col);
+            const double vm = gpu_ldg(Jd + (l - k) * np + col);
+            v = std::fma(sb_m[k], vp, cb_m[k] * vm);
+        }
+        s_T1[idx] = v;
+    }
+    __syncthreads();
+
+    // 2. s_D_out = J_dense[l]^T * s_T1 via even/odd x-parity block-diagonal subblocks
+    const int ne = static_cast<int>(wtab.neven[l]);
+    const int no = static_cast<int>(wtab.nodd[l]);
+    const double* Je = wtab.J_even[l];
+    const double* Jo = wtab.J_odd[l];
+    for (int idx = tid; idx < n2; idx += bdim) {
+        const int r_ord = idx / np;
+        const int col = idx % np;
+        if (r_ord < ne) {
+            const int i = r_ord;
+            const int dst_row = static_cast<int>(wtab.even_idx[l][i]);
+            double acc = 0.0;
+            for (int k = 0; k < ne; ++k) {
+                const double jv = gpu_ldg(Je + k * ne + i);
+                if (jv != 0.0) {
+                    acc = std::fma(
+                        jv, s_T1[static_cast<int>(wtab.even_idx[l][k]) * np + col], acc);
+                }
+            }
+            s_D_out[dst_row * np + col] = acc;
+        } else {
+            const int i = r_ord - ne;
+            const int dst_row = static_cast<int>(wtab.odd_idx[l][i]);
+            double acc = 0.0;
+            for (int k = 0; k < no; ++k) {
+                const double jv = gpu_ldg(Jo + k * no + i);
+                if (jv != 0.0) {
+                    acc = std::fma(
+                        jv, s_T1[static_cast<int>(wtab.odd_idx[l][k]) * np + col], acc);
+                }
+            }
+            s_D_out[dst_row * np + col] = acc;
+        }
+    }
+    __syncthreads();
+
+    // 3. s_T1 = R_z(alpha) * s_D_out
+    for (int idx = tid; idx < n2; idx += bdim) {
+        const int row = idx / np;
+        const int col = idx % np;
+        const int m = row - l;
+        double v = 0.0;
+        if (m == 0) {
+            v = s_D_out[idx];
+        } else if (m > 0) {
+            v = std::fma(ca_m[m], s_D_out[(l + m) * np + col],
+                         -sa_m[m] * s_D_out[(l - m) * np + col]);
+        } else {
+            const int k = -m;
+            v = std::fma(sa_m[k], s_D_out[(l + k) * np + col],
+                         ca_m[k] * s_D_out[(l - k) * np + col]);
+        }
+        s_T1[idx] = v;
+    }
+    __syncthreads();
+
+    // 4. s_D_out = s_T1 * R_z(gamma)
+    for (int idx = tid; idx < n2; idx += bdim) {
+        const int row = idx / np;
+        const int col = idx % np;
+        const int m = col - l;
+        double v = 0.0;
+        if (m == 0) {
+            v = s_T1[row * np + l];
+        } else if (m > 0) {
+            v = std::fma(cg_m[m], s_T1[row * np + (l + m)],
+                         sg_m[m] * s_T1[row * np + (l - m)]);
+        } else {
+            const int k = -m;
+            v = std::fma(-sg_m[k], s_T1[row * np + (l + k)],
+                         cg_m[k] * s_T1[row * np + (l - k)]);
+        }
+        s_D_out[idx] = v;
+    }
+    __syncthreads();
+}
+
+// Block-cooperative 4-axis Pinchon-Hoggan SO(3) Wigner-D rotation on a
+// rotated-frame standard solid-harmonic tensor `[2la+1][2lb+1][2lc+1][2ld+1]`.
+// Reuses `s_work_pool` (`>= 1,600` doubles, e.g. dead `sh.vrr[4095]`) with 0 B extra shared.
+LIBAOINT_GPU_DEVICE inline const double* block_wigner_so3_transform_4axis_scaled_device(
+    const double rot[3][3],
+    int la, int lb, int lc, int ld,
+    GpuAxisMode ma, GpuAxisMode mb, GpuAxisMode mc, GpuAxisMode md,
+    double prescale,
+    const GpuWignerSo3Tables& wtab,
+    double* __restrict__ s_work_pool,
+    double* __restrict__ buf0,
+    double* __restrict__ buf1) noexcept
+{
+    const int l_arr[4] = {la, lb, lc, ld};
+    const GpuAxisMode m_arr[4] = {ma, mb, mc, md};
+    int dims[4];
+    int max_l = 0;
+    for (int ax = 0; ax < 4; ++ax) {
+        dims[ax] = 2 * l_arr[ax] + 1;
+        if (l_arr[ax] > max_l) max_l = l_arr[ax];
+    }
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int bdim = static_cast<int>(blockDim.x);
+    const bool is_id = gpu_rotation_is_identity_device(rot);
+
+    // Build standard Wigner-D once per distinct angular momentum `l >= 1` in `{la..ld}`.
+    double* s_T1 = s_work_pool;              // [169]
+    double* s_D_pool = s_work_pool + 200;    // [6 * 169 = 1014]
+    double* s_mat = s_work_pool + 1400;      // [169]
+    bool built_l[7]{};
+    if (!is_id && max_l >= 1) {
+        const GpuZyzTrig z = extract_zyz_from_rot_device(rot);
+        double ca_m[7], sa_m[7], cb_m[7], sb_m[7], cg_m[7], sg_m[7];
+        ca_m[0] = 1.0; sa_m[0] = 0.0;
+        cb_m[0] = 1.0; sb_m[0] = 0.0;
+        cg_m[0] = 1.0; sg_m[0] = 0.0;
+        for (int m = 1; m <= max_l; ++m) {
+            ca_m[m] = std::fma(ca_m[m - 1], z.ca, -sa_m[m - 1] * z.sa);
+            sa_m[m] = std::fma(sa_m[m - 1], z.ca, ca_m[m - 1] * z.sa);
+            cb_m[m] = std::fma(cb_m[m - 1], z.cb, -sb_m[m - 1] * z.sb);
+            sb_m[m] = std::fma(sb_m[m - 1], z.cb, cb_m[m - 1] * z.sb);
+            cg_m[m] = std::fma(cg_m[m - 1], z.cg, -sg_m[m - 1] * z.sg);
+            sg_m[m] = std::fma(sg_m[m - 1], z.cg, cg_m[m - 1] * z.sg);
+        }
+        for (int ax = 0; ax < 4; ++ax) {
+            const int l = l_arr[ax];
+            if (l <= 0 || built_l[l]) continue;
+            built_l[l] = true;
+            build_wigner_d_pinchon_hoggan_block_device(
+                l, ca_m, sa_m, cb_m, sb_m, cg_m, sg_m,
+                wtab, s_T1, s_D_pool + (l - 1) * 169);
+        }
+    }
+
+    double* cur = buf0;
+    double* nxt = buf1;
+    bool scaled = false;
+
+    for (int ax = 3; ax >= 0; --ax) {
+        const int l = l_arr[ax];
+        if (l <= 0) continue;
+        const GpuAxisMode mode = m_arr[ax];
+        const int np = 2 * l + 1;
+        if (is_id && mode == GpuAxisMode::pure_standard) {
+            continue;
+        }
+
+        int outer = 1;
+        int inner = 1;
+        for (int k = 0; k < ax; ++k) outer *= dims[k];
+        for (int k = ax + 1; k < 4; ++k) inner *= dims[k];
+        const int total_out = outer * np * inner;
+        const double sc = scaled ? 1.0 : prescale;
+
+        if (is_id) {
+            // Identity rotation with `pure_gaussian` ordering: direct row permutation + scale
+            for (int idx = tid; idx < total_out; idx += bdim) {
+                const int in = idx % inner;
+                const int tmp = idx / inner;
+                const int row = tmp % np;
+                const int o = tmp / np;
+                const int grow = ::libaoint::engine::standard_to_gaussian_row(l, row);
+                nxt[(o * np + grow) * inner + in] = sc * cur[idx];
+            }
+            __syncthreads();
+            scaled = true;
+            double* tmp = cur;
+            cur = nxt;
+            nxt = tmp;
+            continue;
+        }
+
+        const double* s_D_std = s_D_pool + (l - 1) * 169;
+        const double* m_ptr = s_D_std;
+        if (sc != 1.0 || mode == GpuAxisMode::pure_gaussian) {
+            const int n2 = np * np;
+            for (int idx = tid; idx < n2; idx += bdim) {
+                const int row = idx / np;
+                const int col = idx % np;
+                const int dst_row =
+                    (mode == GpuAxisMode::pure_gaussian)
+                        ? ::libaoint::engine::standard_to_gaussian_row(l, row)
+                        : row;
+                s_mat[dst_row * np + col] = sc * s_D_std[idx];
+            }
+            __syncthreads();
+            m_ptr = s_mat;
+        }
+
+        for (int idx = tid; idx < total_out; idx += bdim) {
+            const int in = idx % inner;
+            const int tmp = idx / inner;
+            const int row = tmp % np;
+            const int o = tmp / np;
+            const double* s_blk = cur + o * np * inner + in;
+            const double* m_row = m_ptr + row * np;
+            double sum = 0.0;
+            for (int r = 0; r < np; ++r) {
+                sum = std::fma(m_row[r], s_blk[r * inner], sum);
+            }
+            nxt[idx] = sum;
+        }
+        __syncthreads();
+
+        scaled = true;
+        double* tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+    }
+
+    if (!scaled && prescale != 1.0) {
+        const int tot = dims[0] * dims[1] * dims[2] * dims[3];
         for (int idx = tid; idx < tot; idx += bdim) {
             cur[idx] *= prescale;
         }

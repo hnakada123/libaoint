@@ -84,6 +84,20 @@ struct GpuAuxSparseEHat;
 template <int MaxAOs, int MaxNnz>
 struct GpuPairTopCsrT;
 
+// Compact Pinchon-Hoggan real SO(3) Wigner-D tables (`0 <= l <= kGpuMaxL`, ~15 KB).
+struct GpuWignerSo3Tables {
+    static constexpr int kMaxL = kGpuMaxL;          // 6
+    static constexpr int kMaxDim = 2 * kMaxL + 1;   // 13
+    static constexpr int kMaxSub = kMaxL + 1;       // 7
+    double J_dense[kMaxL + 1][kMaxDim * kMaxDim]{};
+    double J_even[kMaxL + 1][kMaxSub * kMaxSub]{};
+    double J_odd[kMaxL + 1][kMaxSub * kMaxSub]{};
+    std::uint8_t even_idx[kMaxL + 1][kMaxSub]{};
+    std::uint8_t odd_idx[kMaxL + 1][kMaxSub]{};
+    std::uint8_t neven[kMaxL + 1]{};
+    std::uint8_t nodd[kMaxL + 1]{};
+};
+
 // Lightweight value struct of device pointers passed to CUDA kernels.
 struct GpuMathTablesView {
     const double* boys_grid_cheb = nullptr;  // [320 * 16 * 8]
@@ -106,6 +120,8 @@ struct GpuMathTablesView {
     const GpuPairTopCsrT<225, 784>* pair_top_csr = nullptr; // [20 * 20 = 400], unit scale
     const GpuAuxSparseEHat* aux_sparse_ehat = nullptr;      // [20], unsigned
     const std::uint8_t* hermite_tuv165 = nullptr;           // [165 * 3]
+    const GpuWignerSo3Tables* wigner_so3 = nullptr;         // Pinchon-Hoggan SO(3) tables (l <= 6)
+    bool all_pair_top_valid = false;
 };
 
 #if defined(__CUDACC__) || defined(__CUDA__) || defined(LIBAOINT_USE_CUDA_RUNTIME)

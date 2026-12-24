@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -49,6 +50,11 @@ int device_count() noexcept;
 /// instance; create one `gpu::Workspace` per host worker thread or stream.
 class Workspace {
 public:
+    /// Default per-basis byte limit for the persistent device AO-Hermite
+    /// `\tilde{E}` cache (256 MiB).
+    static constexpr std::size_t default_e_tilde_cache_limit_bytes =
+        256u * 1024u * 1024u;
+
     explicit Workspace(int device_id = 0,
                        FallbackPolicy policy = FallbackPolicy::error);
 
@@ -73,6 +79,15 @@ public:
 
     Workspace& set_fallback_policy(FallbackPolicy policy) noexcept;
     FallbackPolicy fallback_policy() const noexcept;
+
+    /// Sets the maximum device memory budget (in bytes) per basis cache for
+    /// persistent AO-Hermite `\tilde{E}` tables (`0` disables persistent
+    /// caching and forces bounded chunked / on-chip evaluation).
+    /// Changing the limit invalidates any previously cached `\tilde{E}` tables.
+    Workspace& set_e_tilde_cache_limit_bytes(std::size_t max_bytes) noexcept;
+
+    /// Returns the current per-basis byte limit for persistent `\tilde{E}` tables.
+    std::size_t e_tilde_cache_limit_bytes() const noexcept;
 
     /// Blocks the calling host thread until all work queued on this workspace's
     /// CUDA stream has completed.

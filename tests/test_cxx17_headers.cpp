@@ -306,6 +306,22 @@ void test_per_call_enforce_unit_norm()
         "gpu::compute_overlap_3c_block overload signatures");
 
     static_assert(
+        libaoint::gpu::Workspace::default_e_tilde_cache_limit_bytes == 256u * 1024u * 1024u &&
+        std::is_same<
+            decltype(&libaoint::gpu::Workspace::set_e_tilde_cache_limit_bytes),
+            libaoint::gpu::Workspace& (libaoint::gpu::Workspace::*)(std::size_t) noexcept>::value &&
+        std::is_same<
+            decltype(&libaoint::gpu::Workspace::e_tilde_cache_limit_bytes),
+            std::size_t (libaoint::gpu::Workspace::*)() const noexcept>::value &&
+        std::is_same<
+            decltype(&libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes),
+            int (*)(libaoint_gpu_workspace_t*, std::size_t)>::value &&
+        std::is_same<
+            decltype(&libaoint_gpu_workspace_e_tilde_cache_limit_bytes),
+            int (*)(const libaoint_gpu_workspace_t*, std::size_t*)>::value,
+        "GPU Workspace e_tilde cache limit C++17 & C99 ABI signatures");
+
+    static_assert(
         static_cast<int>(LIBAOINT_GPU_FALLBACK_ERROR) ==
             static_cast<int>(libaoint::gpu::FallbackPolicy::error) &&
         static_cast<int>(LIBAOINT_GPU_FALLBACK_CPU) ==

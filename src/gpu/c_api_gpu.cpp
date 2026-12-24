@@ -285,6 +285,26 @@ int libaoint_gpu_workspace_fallback_policy(
     });
 }
 
+int libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(
+    libaoint_gpu_workspace_t* ws, size_t max_bytes)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, ws);
+        ws->impl.set_e_tilde_cache_limit_bytes(max_bytes);
+    });
+}
+
+int libaoint_gpu_workspace_e_tilde_cache_limit_bytes(
+    const libaoint_gpu_workspace_t* ws, size_t* out_max_bytes)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, ws, out_max_bytes);
+        *out_max_bytes = ws->impl.e_tilde_cache_limit_bytes();
+    });
+}
+
 int libaoint_gpu_workspace_synchronize(libaoint_gpu_workspace_t* ws)
 {
     const char* const caller = __func__;

@@ -5168,6 +5168,225 @@ void test_step1_audit_bugfix_regressions_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_fock_ctop_chunked_etilde_and_wigner_so3_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gws(0);
+    Workspace cws;
+
+    // 1. Workspace e_tilde cache limit accessor & persistence across release()
+    expect(gws.e_tilde_cache_limit_bytes() == gpu::Workspace::default_e_tilde_cache_limit_bytes,
+           "default Workspace::e_tilde_cache_limit_bytes == 256 MiB");
+    gws.set_e_tilde_cache_limit_bytes(0u);
+    expect(gws.e_tilde_cache_limit_bytes() == 0u, "set e_tilde limit to 0");
+    gws.release();
+    expect(gws.e_tilde_cache_limit_bytes() == 0u, "e_tilde limit preserved across release()");
+    gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
+
+    // 2. Dual C_top 4-center Fock MD (L = 5..12, s/p/d/f/g, mixed pure & Cartesian,
+    //    contracted pairs, J+K / J-only / K-only, symmetric & non-symmetric D, batch, RSH)
+    //    verified under BOTH persistent cache AND chunked overflow mode (`limit = 0` & tiny limit).
+    {
+        const std::vector<Shell> shells{
+            Shell{{4.2, 1.1}, {{0, true, {0.4, 0.7}}}, {0.0, 0.0, 0.0}},
+            Shell{{2.3, 0.6}, {{2, true, {0.5, 0.6}}}, {1.1, -0.4, 0.3}},
+            Shell{{1.7, 0.55}, {{2, false, {0.45, 0.65}}}, {-0.8, 0.9, -0.5}},
+            Shell{{1.3, 0.42}, {{3, true, {0.5, 0.6}}}, {0.3, 1.4, 0.8}},
+            Shell{{1.1, 0.38}, {{3, false, {0.6, 0.5}}}, {-1.2, -0.7, 0.9}},
+            Shell{{0.95, 0.35}, {{4, true, {0.55, 0.55}}}, {0.6, -1.1, -0.7}},
+        };
+        const std::vector<int> atoms{0, 1, 2, 3, 4, 5};
+        const BasisContext ctx(shells, atoms);
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t n2 = nbf * nbf;
+
+        std::vector<double> D_sym(n2), D_gen(n2), D_batch(2 * n2);
+        for (std::size_t i = 0; i < nbf; ++i) {
+            for (std::size_t j = 0; j < nbf; ++j) {
+                const double sym_v = 0.04 / (1.0 + 0.3 * std::abs(static_cast<double>(i) - static_cast<double>(j)));
+                const double gen_v = sym_v + 0.015 * std::sin(0.21 * static_cast<double>(i) - 0.13 * static_cast<double>(j));
+                D_sym[i * nbf + j] = sym_v;
+                D_gen[i * nbf + j] = gen_v;
+                D_batch[i * nbf + j] = sym_v;
+                D_batch[n2 + i * nbf + j] = gen_v;
+            }
+        }
+
+        const std::pair<Operator, double> ops[2] = {
+            {Operator::coulomb, 0.0},
+            {Operator::erfc_coulomb, 0.35},
+        };
+        for (const auto& [op, omega] : ops) {
+            Evaluator ev(ctx, op, 0, 0.0, omega);
+            std::vector<double> J_cpu(n2), K_cpu(n2), Jg_cpu(n2), Kg_cpu(n2);
+            contract_fock(ev, D_sym.data(), J_cpu.data(), K_cpu.data(), cws, 0.0);
+            contract_fock(ev, D_gen.data(), Jg_cpu.data(), Kg_cpu.data(), cws, 0.0);
+
+            const std::size_t limits[3] = {
+                gpu::Workspace::default_e_tilde_cache_limit_bytes,
+                0u,       // force chunked low-order E_tilde streaming on all MD buckets
+                1024u,    // tiny non-zero cap forcing cache overflow -> chunked streaming
+            };
+            for (std::size_t lim : limits) {
+                gws.set_e_tilde_cache_limit_bytes(lim);
+                std::vector<double> J_gpu(n2), K_gpu(n2);
+                gpu::contract_fock(ev, D_sym.data(), J_gpu.data(), K_gpu.data(), gws, 0.0);
+                for (std::size_t idx = 0; idx < n2; ++idx) {
+                    st.check(J_gpu[idx], J_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top sym J");
+                    st.check(K_gpu[idx], K_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top sym K");
+                }
+
+                // Batch (sym + non-sym)
+                std::vector<double> Jb_gpu(2 * n2), Kb_gpu(2 * n2);
+                gpu::contract_fock_batch(ev, 2u, D_batch.data(), Jb_gpu.data(), Kb_gpu.data(), gws, 0.0);
+                for (std::size_t idx = 0; idx < n2; ++idx) {
+                    st.check(Jb_gpu[idx], J_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top batch[0] J");
+                    st.check(Kb_gpu[idx], K_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top batch[0] K");
+                    st.check(Jb_gpu[n2 + idx], Jg_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top batch[1] J");
+                    st.check(Kb_gpu[n2 + idx], Kg_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top batch[1] K");
+                }
+
+                // J-only and K-only
+                std::fill(J_gpu.begin(), J_gpu.end(), 0.0);
+                std::fill(K_gpu.begin(), K_gpu.end(), 0.0);
+                gpu::contract_fock(ev, D_gen.data(), J_gpu.data(), nullptr, gws, 0.0);
+                gpu::contract_fock(ev, D_gen.data(), nullptr, K_gpu.data(), gws, 0.0);
+                for (std::size_t idx = 0; idx < n2; ++idx) {
+                    st.check(J_gpu[idx], Jg_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top J-only");
+                    st.check(K_gpu[idx], Kg_cpu[idx], 1e-12, 1e-11, "Fock dual-C_top K-only");
+                }
+            }
+        }
+        gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
+    }
+
+    // 3. High-L PH-CYL Direct Rys with Pinchon-Hoggan SO(3) Wigner-D rotation:
+    //    all-pure g/h/i (l = 4, 5, 6) + low-L s/p mixing, BOTH Standard and Gaussian/MOLDEN
+    //    SHG orderings, non-coplanar 3D + concentric centers, in both `contract_fock` and
+    //    `compute4c_block`, plus mixed pure+Cartesian fallback check.
+    {
+        const std::vector<Shell> shells_pure{
+            Shell{{1.4}, {{0, true, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{1.2}, {{1, true, {1.0}}}, {0.9, -0.5, 0.6}},
+            Shell{{1.1}, {{4, true, {1.0}}}, {-0.7, 0.8, 0.4}},
+            Shell{{0.95}, {{5, true, {1.0}}}, {0.4, 1.1, -0.9}},
+            Shell{{0.85}, {{6, true, {1.0}}}, {-0.5, -0.8, 1.2}},
+            Shell{{0.75}, {{6, true, {1.0}}}, {-0.5, -0.8, 1.2}},  // concentric with shell 4
+        };
+        const std::vector<int> atoms{0, 1, 2, 3, 4, 4};
+        const BasisContext ctx(shells_pure, atoms);
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t n2 = nbf * nbf;
+
+        std::vector<double> D(n2);
+        for (std::size_t i = 0; i < nbf; ++i) {
+            for (std::size_t j = 0; j < nbf; ++j) {
+                D[i * nbf + j] = 0.02 * std::cos(0.17 * static_cast<double>(i) + 0.11 * static_cast<double>(j));
+            }
+        }
+
+        const SHGShellOrdering orderings[2] = {
+            SHGShellOrdering_Standard,
+            SHGShellOrdering_Gaussian,
+        };
+        for (SHGShellOrdering ord : orderings) {
+            Evaluator ev(ctx, Operator::coulomb, 0, 0.0);
+            ev.set(ord);
+            Evaluator ev_erfx(ctx, Operator::erfx_coulomb, 0, 0.0,
+                              std::array<double, 3>{0.4, 0.7, 0.25});
+            ev_erfx.set(ord);
+
+            // 3a. 4-center Fock (exercises s/p/g/h/i including (hh|hh), (hi|hi), (ii|ii), concentric)
+            std::vector<double> J_cpu(n2), K_cpu(n2), J_gpu(n2), K_gpu(n2);
+            contract_fock(ev, D.data(), J_cpu.data(), K_cpu.data(), cws, 0.0);
+            gpu::contract_fock(ev, D.data(), J_gpu.data(), K_gpu.data(), gws, 0.0);
+            for (std::size_t idx = 0; idx < n2; ++idx) {
+                st.check(J_gpu[idx], J_cpu[idx], 1e-12, 1e-11, "PH-CYL Wigner-D Fock J");
+                st.check(K_gpu[idx], K_cpu[idx], 1e-12, 1e-11, "PH-CYL Wigner-D Fock K");
+            }
+
+            // 3b. 4-center block evaluation for (p,g|h,i), (s,h|i,i), and (i,i|i,i) with RSH
+            const int slices[3][8] = {
+                {1, 3, 2, 4, 3, 5, 4, 6},
+                {0, 2, 3, 4, 4, 6, 4, 6},
+                {4, 5, 4, 5, 4, 5, 4, 5},
+            };
+            for (int s = 0; s < 3; ++s) {
+                const int b1 = slices[s][0], e1 = slices[s][1];
+                const int b2 = slices[s][2], e2 = slices[s][3];
+                const int b3 = slices[s][4], e3 = slices[s][5];
+                const int b4 = slices[s][6], e4 = slices[s][7];
+                auto span_bf = [&](int b, int e) {
+                    return (e == ctx.nshells() ? ctx.nbf() : ctx.shell2bf()[static_cast<std::size_t>(e)]) -
+                           ctx.shell2bf()[static_cast<std::size_t>(b)];
+                };
+                const std::size_t n1 = span_bf(b1, e1);
+                const std::size_t n2s = span_bf(b2, e2);
+                const std::size_t n3 = span_bf(b3, e3);
+                const std::size_t n4 = span_bf(b4, e4);
+                const std::size_t tot = n1 * n2s * n3 * n4;
+                std::vector<double> ref(tot, 0.0), got(tot, 0.0);
+                const Evaluator& use_ev = (s == 1) ? ev_erfx : ev;
+                std::vector<double> qbuf(use_ev.max_buffer_size(), 0.0);
+                const auto& s2bf = ctx.shell2bf();
+                const std::size_t o1 = s2bf[static_cast<std::size_t>(b1)];
+                const std::size_t o2 = s2bf[static_cast<std::size_t>(b2)];
+                const std::size_t o3 = s2bf[static_cast<std::size_t>(b3)];
+                const std::size_t o4 = s2bf[static_cast<std::size_t>(b4)];
+                for (int i1 = b1; i1 < e1; ++i1) {
+                    const std::size_t r1 = s2bf[static_cast<std::size_t>(i1)] - o1;
+                    const std::size_t d1 = ctx.shell_size(i1);
+                    for (int i2 = b2; i2 < e2; ++i2) {
+                        const std::size_t r2 = s2bf[static_cast<std::size_t>(i2)] - o2;
+                        const std::size_t d2 = ctx.shell_size(i2);
+                        for (int i3 = b3; i3 < e3; ++i3) {
+                            const std::size_t r3 = s2bf[static_cast<std::size_t>(i3)] - o3;
+                            const std::size_t d3 = ctx.shell_size(i3);
+                            for (int i4 = b4; i4 < e4; ++i4) {
+                                const std::size_t r4 = s2bf[static_cast<std::size_t>(i4)] - o4;
+                                const std::size_t d4 = ctx.shell_size(i4);
+                                if (!use_ev.compute2(i1, i2, i3, i4, qbuf.data(), cws, 0.0)) continue;
+                                for (std::size_t a = 0; a < d1; ++a)
+                                    for (std::size_t b = 0; b < d2; ++b)
+                                        for (std::size_t c = 0; c < d3; ++c)
+                                            for (std::size_t d = 0; d < d4; ++d)
+                                                ref[(((r1 + a) * n2s + (r2 + b)) * n3 + (r3 + c)) * n4 + (r4 + d)] =
+                                                    qbuf[((a * d2 + b) * d3 + c) * d4 + d];
+                            }
+                        }
+                    }
+                }
+                gpu::compute4c_block(use_ev, b1, e1, b2, e2, b3, e3, b4, e4, got.data(), gws, 0.0);
+                for (std::size_t idx = 0; idx < tot; ++idx) {
+                    st.check(got[idx], ref[idx], 1e-12, 1e-11, "PH-CYL Wigner-D compute4c_block");
+                }
+            }
+        }
+
+        // 3c. Mixed pure + Cartesian high-L quartet verifies Cartesian fallback path remains intact
+        const std::vector<Shell> shells_mixed{
+            Shell{{1.05}, {{5, true, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{0.90}, {{5, false, {1.0}}}, {1.0, 0.5, -0.4}},
+        };
+        const std::vector<int> atoms_mix{0, 1};
+        const BasisContext ctx_mix(shells_mixed, atoms_mix);
+        Evaluator ev_mix(ctx_mix, Operator::coulomb, 0, 0.0);
+        const std::size_t nm = ctx_mix.nbf();
+        std::vector<double> Dm(nm * nm), Jm_cpu(nm * nm), Km_cpu(nm * nm), Jm_gpu(nm * nm), Km_gpu(nm * nm);
+        for (std::size_t i = 0; i < nm * nm; ++i) Dm[i] = 0.01 * std::sin(0.31 * static_cast<double>(i + 1));
+        contract_fock(ev_mix, Dm.data(), Jm_cpu.data(), Km_cpu.data(), cws, 0.0);
+        gpu::contract_fock(ev_mix, Dm.data(), Jm_gpu.data(), Km_gpu.data(), gws, 0.0);
+        for (std::size_t idx = 0; idx < nm * nm; ++idx) {
+            st.check(Jm_gpu[idx], Jm_cpu[idx], 1e-12, 1e-11, "PH-CYL mixed pure+Cart Fock J");
+            st.check(Km_gpu[idx], Km_cpu[idx], 1e-12, 1e-11, "PH-CYL mixed pure+Cart Fock K");
+        }
+    }
+
+    st.report("GPU Fock Dual-C_top, Chunked E_tilde, & PH-CYL Wigner-D");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -5203,6 +5422,7 @@ int main()
     test_complete_coverage_operators_blocks_schwarz_gpu();
     test_options_v2_unified_contractions_gpu();
     test_step1_audit_bugfix_regressions_gpu();
+    test_fock_ctop_chunked_etilde_and_wigner_so3_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

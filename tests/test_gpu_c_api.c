@@ -74,6 +74,7 @@ static void test_workspace_and_errors(void)
     libaoint_gpu_workspace_t* gws_default = NULL;
     int dev_id = -1;
     int pol = -1;
+    size_t e_cap = 0;
     void* owned_stream = NULL;
     void* borrowed_stream = NULL;
 
@@ -105,9 +106,28 @@ static void test_workspace_and_errors(void)
            libaoint_gpu_workspace_fallback_policy(NULL, &pol) == LIBAOINT_ERR_INVALID_ARG &&
            libaoint_gpu_workspace_fallback_policy(gws, NULL) == LIBAOINT_ERR_INVALID_ARG &&
            libaoint_gpu_workspace_set_fallback_policy(NULL, 0) == LIBAOINT_ERR_INVALID_ARG &&
+           libaoint_gpu_workspace_e_tilde_cache_limit_bytes(NULL, &e_cap) == LIBAOINT_ERR_INVALID_ARG &&
+           libaoint_gpu_workspace_e_tilde_cache_limit_bytes(gws, NULL) == LIBAOINT_ERR_INVALID_ARG &&
+           libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(NULL, 0) == LIBAOINT_ERR_INVALID_ARG &&
            libaoint_gpu_workspace_synchronize(NULL) == LIBAOINT_ERR_INVALID_ARG &&
            libaoint_gpu_workspace_release(NULL) == LIBAOINT_ERR_INVALID_ARG,
            "null argument validation on workspace accessors");
+
+    expect(libaoint_gpu_workspace_e_tilde_cache_limit_bytes(gws, &e_cap) == LIBAOINT_OK &&
+           e_cap == (size_t)256 * 1024 * 1024,
+           "default e_tilde_cache_limit_bytes == 256 MiB");
+    expect(libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(gws, 0) == LIBAOINT_OK &&
+           libaoint_gpu_workspace_e_tilde_cache_limit_bytes(gws, &e_cap) == LIBAOINT_OK &&
+           e_cap == 0,
+           "set e_tilde_cache_limit_bytes to 0");
+    expect(libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(
+               gws, (size_t)512 * 1024 * 1024) == LIBAOINT_OK &&
+           libaoint_gpu_workspace_e_tilde_cache_limit_bytes(gws, &e_cap) == LIBAOINT_OK &&
+           e_cap == (size_t)512 * 1024 * 1024,
+           "set e_tilde_cache_limit_bytes to 512 MiB");
+    expect(libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(
+               gws, (size_t)256 * 1024 * 1024) == LIBAOINT_OK,
+           "restore default e_tilde_cache_limit_bytes");
 
     expect(libaoint_gpu_workspace_device_id(gws, &dev_id) == LIBAOINT_OK && dev_id == 0,
            "workspace_device_id == 0");

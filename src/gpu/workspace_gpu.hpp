@@ -32,11 +32,22 @@ struct GpuETildePrimTask {
 };
 
 struct DeviceBasisCache {
-    static constexpr std::size_t kMaxCachedETildeDoubles = 32u * 1024u * 1024u;  // 256 MB cap
+    static constexpr std::size_t kMaxCachedETildeDoubles =
+        Workspace::default_e_tilde_cache_limit_bytes / sizeof(double);  // 256 MiB default cap
+
+    struct WindowETildeView {
+        int pair_base = 0;
+        int pair_count = 0;
+        const std::int64_t* d_pair_offsets = nullptr;
+        const double* d_e_tilde = nullptr;
+        bool low_order_only = false;
+        bool valid = false;
+    };
 
     int device_id = 0;
     int multi_processor_count = 1;
     const GpuMathTablesView* tables = nullptr;
+    std::size_t max_cached_e_tilde_doubles = kMaxCachedETildeDoubles;
 
     BasisContext cached_basis;
     double cached_precision = -1.0;
@@ -115,6 +126,11 @@ struct DeviceBasisCache {
         d_prim_pairs.release();
         d_md_prim_pairs.release();
         d_shell_pairs.release();
+        invalidate_e_tilde_cache();
+    }
+
+    void invalidate_e_tilde_cache() noexcept
+    {
         e_tilde_ready = false;
         e_tilde_available = false;
         host_pair_e_offsets.clear();
@@ -122,6 +138,16 @@ struct DeviceBasisCache {
         d_e_tilde_tasks.release();
         d_e_tilde.release();
     }
+
+    std::size_t pair_e_tilde_doubles(int pair_idx, bool low_order_only) const noexcept;
+
+    WindowETildeView build_window_e_tilde_scratch(
+        int pair_begin,
+        int pair_count,
+        bool low_order_only,
+        const GpuMathTablesView& tables_view,
+        GpuScratchScope& scope,
+        cudaStream_t stream) const;
 
     bool ensure_e_tilde_cache(
         const GpuMathTablesView& tables_view,
@@ -277,6 +303,7 @@ struct Workspace::Impl {
     bool owns_stream = true;
     int multi_processor_count = 1;
     FallbackPolicy policy = FallbackPolicy::error;
+    std::size_t e_tilde_cache_limit_bytes = Workspace::default_e_tilde_cache_limit_bytes;
 
     std::shared_ptr<const detail::GpuMathTablesView> tables;
     detail::DeviceBasisCache basis_cache;

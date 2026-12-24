@@ -62,12 +62,16 @@ GpuAxisMode to_gpu_axis_mode(
 inline constexpr int kETildeBuildWarps = 4;
 inline constexpr int kETildeBuildThreads = 32 * kETildeBuildWarps;
 
-// Warp-parallel persistent AO-Hermite `\tilde{E}` builder (`0 <= li, lj <= 4`):
-// 1 warp (32 lanes) builds unsigned `pp.pref * (T_i \otimes T_j) E^{ij}_q` (`[nherm, dim12]`)
-// for one primitive pair `task`. Static shared memory: ~23.2 KB << 49,152 B.
+// Warp-parallel AO-Hermite `\tilde{E}` builder (`0 <= li, lj <= 4`):
+// 1 warp (32 lanes) builds unsigned `pp.pref * (T_i \otimes T_j) E^{ij}_q`
+// (`[nherm_out, dim12]`) for one primitive pair `task`, where `nherm_out` is
+// `nherm(li + lj)` (`low_order_only == false`) or `nherm(li + lj - 1)`
+// (`low_order_only == true`, omitting top-order rows handled via `C_top`).
+// Static shared memory: ~23.2 KB << 49,152 B.
 __global__ __launch_bounds__(kETildeBuildThreads) void build_cached_e_tilde_kernel(
     const GpuETildePrimTask* __restrict__ tasks,
     int num_tasks,
+    bool low_order_only,
     const GpuShellData* __restrict__ shells,
     const GpuShellPairEntry* __restrict__ shell_pairs,
     const GpuRysPreparedPair* __restrict__ prim_pairs,
@@ -108,6 +112,12 @@ __global__ __launch_bounds__(kETildeBuildThreads) void build_cached_e_tilde_kern
         const GpuShellPairEntry entry = shell_pairs[task.pair_idx];
         const GpuShellData si = shells[entry.i];
         const GpuShellData sj = shells[entry.j];
+        const int l_pair = si.l + sj.l;
+        const int nherm = low_order_only
+            ? ((l_pair > 0) ? gpu_num_hermite(l_pair - 1) : 0)
+            : gpu_num_hermite(l_pair);
+        if (nherm <= 0) continue;
+
         const GpuRysPreparedPair pp = prim_pairs[task.prim_offset];
 
         if (lane == 0) {
@@ -130,7 +140,6 @@ __global__ __launch_bounds__(kETildeBuildThreads) void build_cached_e_tilde_kern
         const double* Ey = Ex + kSmallHermiteEAxisStride4;
         const double* Ez = Ey + kSmallHermiteEAxisStride4;
 
-        const int nherm = gpu_num_hermite(si.l + sj.l);
         const int dim2 = csr2.dim_out;
         const int dim12 = csr1.dim_out * dim2;
         const int total = nherm * dim12;
@@ -553,6 +562,116 @@ void DeviceBasisCache::prepare(
     max_l = basis.max_l();
 }
 
+std::size_t DeviceBasisCache::pair_e_tilde_doubles(
+    int pair_idx,
+    bool low_order_only) const noexcept
+{
+    if (pair_idx < 0 || static_cast<std::size_t>(pair_idx) >= host_shell_pairs.size()) {
+        return 0u;
+    }
+    const auto& entry = host_shell_pairs[static_cast<std::size_t>(pair_idx)];
+    if (entry.nprim_pairs <= 0) return 0u;
+    const auto& si = host_shells[static_cast<std::size_t>(entry.i)];
+    const auto& sj = host_shells[static_cast<std::size_t>(entry.j)];
+    if (si.l > 4 || sj.l > 4) return 0u;
+    const int l_pair = si.l + sj.l;
+    const int nherm = low_order_only
+        ? ((l_pair > 0) ? gpu_num_hermite(l_pair - 1) : 0)
+        : gpu_num_hermite(l_pair);
+    if (nherm <= 0) return 0u;
+    return static_cast<std::size_t>(entry.nprim_pairs) *
+           static_cast<std::size_t>(nherm) *
+           static_cast<std::size_t>(si.dim_out * sj.dim_out);
+}
+
+DeviceBasisCache::WindowETildeView DeviceBasisCache::build_window_e_tilde_scratch(
+    int pair_begin,
+    int pair_count,
+    bool low_order_only,
+    const GpuMathTablesView& tables_view,
+    GpuScratchScope& scope,
+    cudaStream_t stream) const
+{
+    WindowETildeView view{};
+    view.pair_base = pair_begin;
+    view.pair_count = pair_count;
+    view.low_order_only = low_order_only;
+    if (pair_count <= 0) {
+        view.valid = true;
+        return view;
+    }
+
+    std::vector<std::int64_t> h_offsets(static_cast<std::size_t>(pair_count), -1);
+    std::size_t total_doubles = 0;
+    std::size_t total_prims = 0;
+    for (int rel = 0; rel < pair_count; ++rel) {
+        const int p = pair_begin + rel;
+        const std::size_t need = pair_e_tilde_doubles(p, low_order_only);
+        if (need == 0u) continue;
+        h_offsets[static_cast<std::size_t>(rel)] = static_cast<std::int64_t>(total_doubles);
+        total_doubles += need;
+        total_prims += static_cast<std::size_t>(
+            host_shell_pairs[static_cast<std::size_t>(p)].nprim_pairs);
+    }
+
+    if (total_doubles == 0u || total_prims == 0u) {
+        view.valid = true;
+        return view;
+    }
+
+    std::vector<GpuETildePrimTask> prim_tasks;
+    prim_tasks.reserve(total_prims);
+    for (int rel = 0; rel < pair_count; ++rel) {
+        const std::int64_t base = h_offsets[static_cast<std::size_t>(rel)];
+        if (base < 0) continue;
+        const int p = pair_begin + rel;
+        const auto& entry = host_shell_pairs[static_cast<std::size_t>(p)];
+        const auto& si = host_shells[static_cast<std::size_t>(entry.i)];
+        const auto& sj = host_shells[static_cast<std::size_t>(entry.j)];
+        const int l_pair = si.l + sj.l;
+        const int nherm = low_order_only
+            ? ((l_pair > 0) ? gpu_num_hermite(l_pair - 1) : 0)
+            : gpu_num_hermite(l_pair);
+        const std::int64_t stride =
+            static_cast<std::int64_t>(nherm) *
+            static_cast<std::int64_t>(si.dim_out * sj.dim_out);
+        for (int ip = 0; ip < entry.nprim_pairs; ++ip) {
+            GpuETildePrimTask t{};
+            t.dst_offset = base + static_cast<std::int64_t>(ip) * stride;
+            t.pair_idx = p;
+            t.prim_offset = entry.prim_pair_offset + ip;
+            prim_tasks.push_back(t);
+        }
+    }
+
+    std::int64_t* d_off = scope.upload(h_offsets.data(), h_offsets.size());
+    double* d_e = scope.alloc<double>(total_doubles);
+    GpuETildePrimTask* d_tasks = scope.upload(prim_tasks.data(), prim_tasks.size());
+
+    const unsigned int max_blocks =
+        static_cast<unsigned int>(std::max(1, 64 * multi_processor_count));
+    const unsigned int needed_blocks = static_cast<unsigned int>(
+        (prim_tasks.size() + static_cast<std::size_t>(kETildeBuildWarps) - 1u) /
+        static_cast<std::size_t>(kETildeBuildWarps));
+    const unsigned int grid = std::min(needed_blocks, max_blocks);
+
+    build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
+        d_tasks,
+        static_cast<int>(prim_tasks.size()),
+        low_order_only,
+        d_shells.data(),
+        d_shell_pairs.data(),
+        d_prim_pairs.data(),
+        tables_view,
+        d_e);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+
+    view.d_pair_offsets = d_off;
+    view.d_e_tilde = d_e;
+    view.valid = true;
+    return view;
+}
+
 bool DeviceBasisCache::ensure_e_tilde_cache(
     const GpuMathTablesView& tables_view,
     cudaStream_t stream)
@@ -568,6 +687,10 @@ bool DeviceBasisCache::ensure_e_tilde_cache(
         host_pair_e_offsets.clear();
         e_tilde_available = true;
         return true;
+    }
+    if (max_cached_e_tilde_doubles == 0u) {
+        host_pair_e_offsets.clear();
+        return false;
     }
 
     host_pair_e_offsets.assign(npairs, -1);
@@ -587,7 +710,7 @@ bool DeviceBasisCache::ensure_e_tilde_cache(
             static_cast<std::size_t>(si.dim_out * sj.dim_out);
         const std::size_t need =
             static_cast<std::size_t>(entry.nprim_pairs) * stride;
-        if (need > kMaxCachedETildeDoubles - total_doubles) {
+        if (need > max_cached_e_tilde_doubles - total_doubles) {
             host_pair_e_offsets.clear();
             return false;
         }
@@ -636,6 +759,7 @@ bool DeviceBasisCache::ensure_e_tilde_cache(
     build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
         d_e_tilde_tasks.data(),
         static_cast<int>(prim_tasks.size()),
+        /*low_order_only=*/false,
         d_shells.data(),
         d_shell_pairs.data(),
         d_prim_pairs.data(),
@@ -1023,6 +1147,38 @@ Workspace& Workspace::set_fallback_policy(FallbackPolicy policy) noexcept
 FallbackPolicy Workspace::fallback_policy() const noexcept
 {
     return impl_ ? impl_->policy : FallbackPolicy::error;
+}
+
+Workspace& Workspace::set_e_tilde_cache_limit_bytes(std::size_t max_bytes) noexcept
+{
+    if (!impl_) return *this;
+    if (impl_->e_tilde_cache_limit_bytes == max_bytes) return *this;
+    impl_->e_tilde_cache_limit_bytes = max_bytes;
+    const std::size_t max_doubles = max_bytes / sizeof(double);
+    impl_->basis_cache.max_cached_e_tilde_doubles = max_doubles;
+    impl_->basis_cache_b.max_cached_e_tilde_doubles = max_doubles;
+    if (impl_->basis_cache.e_tilde_ready || impl_->basis_cache_b.e_tilde_ready) {
+        if (impl_->stream != nullptr) {
+            int prev = 0;
+            const bool have_prev = (cudaGetDevice(&prev) == cudaSuccess);
+            if (!have_prev) (void)cudaGetLastError();
+            if (!have_prev || prev != impl_->device_id) {
+                (void)cudaSetDevice(impl_->device_id);
+            }
+            (void)cudaStreamSynchronize(impl_->stream);
+            if (have_prev && prev != impl_->device_id) {
+                (void)cudaSetDevice(prev);
+            }
+        }
+        impl_->basis_cache.invalidate_e_tilde_cache();
+        impl_->basis_cache_b.invalidate_e_tilde_cache();
+    }
+    return *this;
+}
+
+std::size_t Workspace::e_tilde_cache_limit_bytes() const noexcept
+{
+    return impl_ ? impl_->e_tilde_cache_limit_bytes : default_e_tilde_cache_limit_bytes;
 }
 
 void Workspace::synchronize()

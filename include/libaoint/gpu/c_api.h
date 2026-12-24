@@ -119,6 +119,18 @@ int libaoint_gpu_workspace_fallback_policy(
     const libaoint_gpu_workspace_t* ws,
     int* out_fallback_policy);
 
+/* Set or query the per-basis device memory budget (in bytes) for persistent
+ * AO-Hermite `\tilde{E}` tables (default 256 MiB; `0` disables persistent
+ * caching and forces bounded chunked / on-chip evaluation).
+ */
+int libaoint_gpu_workspace_set_e_tilde_cache_limit_bytes(
+    libaoint_gpu_workspace_t* ws,
+    size_t max_bytes);
+
+int libaoint_gpu_workspace_e_tilde_cache_limit_bytes(
+    const libaoint_gpu_workspace_t* ws,
+    size_t* out_max_bytes);
+
 /* Block the calling host thread until all work queued on `ws`'s CUDA stream
  * has completed.
  */
