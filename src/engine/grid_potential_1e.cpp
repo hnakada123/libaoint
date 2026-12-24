@@ -118,45 +118,21 @@ void fill_grid_translational_invariance(
     ti::recover_grid_1e_ti(deriv_order, X, g0, chunk_n, ngrids, out_size, out);
 }
 
-void compute_grid_potential_active_cartesian(
+void eval_grid_potential_active_chunk(
     const md_eri::Shell& a,
     const md_eri::Shell& b,
     int deriv_order,
     const std::array<double, 3>* grids,
     std::size_t ngrids,
-    const Attenuation& v,
+    const NormalizedRshOp& rsh,
     bool apply_norm,
+    GridPotentialScratch& scr,
     double* active_out,
     std::size_t out_grid_stride,
-    const std::size_t* active_set_map,
-    int& out_X)
+    const std::size_t* active_set_map)
 {
-    validate_shell(a);
-    validate_shell(b);
-    if (deriv_order < 0 || deriv_order > 2) {
-        throw std::invalid_argument("md_1e: grid potential deriv_order must be 0, 1 or 2");
-    }
-    if (a.l + b.l + deriv_order > kMaxLTotal ||
-        std::min(a.l, b.l) + deriv_order > kMaxAngularMomentum) {
-        throw am_limit_exceeded(
-            "md_1e: grid potential derivative exceeds supported angular momentum");
-    }
-    if (ngrids > 0 && grids == nullptr) {
-        throw std::invalid_argument("md_1e: grids pointer must not be null when ngrids > 0");
-    }
-    for (std::size_t g = 0; g < ngrids; ++g) {
-        if (!std::isfinite(grids[g][0]) || !std::isfinite(grids[g][1]) ||
-            !std::isfinite(grids[g][2])) {
-            throw std::invalid_argument("md_1e: grid coordinates must be finite");
-        }
-    }
-
     const int la = a.l;
     const int lb = b.l;
-    const int X = choose_1e_deriv_center(a, b, deriv_order);
-    out_X = X;
-    if (ngrids == 0) return;
-
     const int na = ncart(la);
     const int nb = ncart(lb);
     const std::size_t set = static_cast<std::size_t>(na) * nb;
@@ -166,17 +142,7 @@ void compute_grid_potential_active_cartesian(
         return active_out + (s_idx * out_grid_stride + g) * set;
     };
 
-    const NormalizedRshOp rsh = NormalizedRshOp::from_scales(v.full, v.erf, v.omega);
-    GridPotentialScratch& scr = grid_potential_scratch();
-    scr.pool.build(a, b, X, deriv_order);
     const std::size_t npairs = scr.pool.size();
-    if (npairs == 0 || rsh.is_zero()) {
-        for (std::size_t a_idx = 0; a_idx < n_active; ++a_idx) {
-            std::fill_n(active_slot(a_idx, 0), ngrids * set, 0.0);
-        }
-        return;
-    }
-
     const int L_ext = la + lb + deriv_order;
     const int u_stride = L_ext + 1;
     const std::size_t t1_sz =
@@ -287,17 +253,9 @@ void compute_grid_potential_pair(
             "compute_grid_potential_pair: grids and out must not be null when ngrids > 0");
     }
 
-    const bool a_id =
-        a.l == 0 || params.axis_modes[0] == ShellAxisMode::uniform_cartesian ||
-        (a.l == 1 && params.axis_modes[0] == ShellAxisMode::xl_cartesian);
-    const bool b_id =
-        b.l == 0 || params.axis_modes[1] == ShellAxisMode::uniform_cartesian ||
-        (b.l == 1 && params.axis_modes[1] == ShellAxisMode::xl_cartesian);
+    const bool a_id = is_uniform_axis_identity(a.l, params.axis_modes[0]);
+    const bool b_id = is_uniform_axis_identity(b.l, params.axis_modes[1]);
     const bool direct_out = a_id && b_id && params.prescale == 1.0;
-
-    const int X_dir = choose_1e_deriv_center(a, b, deriv_order);
-    std::size_t active_map[21];
-    build_grid_active_set_map(deriv_order, X_dir, active_map);
 
     const std::size_t out_size =
         static_cast<std::size_t>(axis_output_dim(a.l, params.axis_modes[0])) *
@@ -308,12 +266,38 @@ void compute_grid_potential_pair(
         throw std::overflow_error("compute_grid_potential_pair: output buffer size overflow");
     }
 
+    validate_shell(a);
+    validate_shell(b);
+    if (a.l + b.l + deriv_order > kMaxLTotal ||
+        std::min(a.l, b.l) + deriv_order > kMaxAngularMomentum) {
+        throw am_limit_exceeded(
+            "md_1e: grid potential derivative exceeds supported angular momentum");
+    }
+    for (std::size_t g = 0; g < ngrids; ++g) {
+        if (!std::isfinite(grids[g][0]) || !std::isfinite(grids[g][1]) ||
+            !std::isfinite(grids[g][2])) {
+            throw std::invalid_argument("md_1e: grid coordinates must be finite");
+        }
+    }
+
+    const int X_dir = choose_1e_deriv_center(a, b, deriv_order);
+    std::size_t active_map[21];
+    build_grid_active_set_map(deriv_order, X_dir, active_map);
+
+    const NormalizedRshOp rsh = NormalizedRshOp::from_scales(
+        params.potential.full, params.potential.erf, params.potential.omega);
+    GridPotentialScratch& scr = grid_potential_scratch();
+    scr.pool.build(a, b, X_dir, deriv_order);
+    if (scr.pool.size() == 0 || rsh.is_zero()) {
+        std::fill_n(out, nsets * ngrids * out_size, 0.0);
+        return;
+    }
+
     if (direct_out) {
-        int out_X = X_dir;
-        compute_grid_potential_active_cartesian(
-            a, b, deriv_order, grids, ngrids, params.potential, /*apply_norm=*/true,
-            out, ngrids, active_map, out_X);
-        fill_grid_translational_invariance(deriv_order, out_X, 0, ngrids, ngrids, out_size, out);
+        eval_grid_potential_active_chunk(
+            a, b, deriv_order, grids, ngrids, rsh, /*apply_norm=*/true,
+            scr, out, ngrids, active_map);
+        fill_grid_translational_invariance(deriv_order, X_dir, 0, ngrids, ngrids, out_size, out);
         return;
     }
 
@@ -321,17 +305,15 @@ void compute_grid_potential_pair(
     const std::size_t cart_size =
         static_cast<std::size_t>(ncart(a.l)) * static_cast<std::size_t>(ncart(b.l));
 
-    GridPotentialScratch& scr = grid_potential_scratch();
     constexpr std::size_t kChunk = 128;
     for (std::size_t g0 = 0; g0 < ngrids; g0 += kChunk) {
         const std::size_t chunk_n = std::min(kChunk, ngrids - g0);
         if (scr.cart.size() < n_active * chunk_n * cart_size) {
             scr.cart.resize(n_active * chunk_n * cart_size);
         }
-        int out_X = X_dir;
-        compute_grid_potential_active_cartesian(
-            a, b, deriv_order, grids + g0, chunk_n, params.potential, /*apply_norm=*/false,
-            scr.cart.data(), chunk_n, nullptr, out_X);
+        eval_grid_potential_active_chunk(
+            a, b, deriv_order, grids + g0, chunk_n, rsh, /*apply_norm=*/false,
+            scr, scr.cart.data(), chunk_n, nullptr);
         for (std::size_t a_idx = 0; a_idx < n_active; ++a_idx) {
             const double* src = scr.cart.data() + a_idx * chunk_n * cart_size;
             double* dst = out + (active_map[a_idx] * ngrids + g0) * out_size;
@@ -340,7 +322,7 @@ void compute_grid_potential_pair(
                 static_cast<int>(chunk_n), 1, params.prescale, src, dst);
         }
         fill_grid_translational_invariance(
-            deriv_order, out_X, g0, chunk_n, ngrids, out_size, out);
+            deriv_order, X_dir, g0, chunk_n, ngrids, out_size, out);
     }
 }
 

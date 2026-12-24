@@ -9,6 +9,7 @@
 
 #include "math_tables.hpp"
 #include "pod_tables.hpp"
+#include "scalar_math_core.hpp"
 #include "simd.hpp"
 
 #include <algorithm>
@@ -69,15 +70,11 @@ inline void boys_func_exact_midrange(double T, int max_m, double* F) noexcept
 }
 
 // Scalar Boys F_m(T) (max_m <= kBoysMaxM) with full double precision across
-// the [40, 72) transition region (used by 1-electron nuclear attraction and
-// general two-body core integrals).
+// the [40, 72) transition region (delegating to the shared CPU/GPU evaluator
+// in `scalar_math_core.hpp`).
 inline void boys_func_exact_scalar(double T, int max_m, double* F) noexcept
 {
-    if (T >= kBoysTMax && T < kBoysExactMidRangeTMax) {
-        boys_func_exact_midrange(T, max_m, F);
-        return;
-    }
-    boys_func_scalar(T, max_m, F);
+    scalar_math::boys_func_exact_table(T, max_m, F, &boys_grid_cheb[0][0][0]);
 }
 
 // 4-lane SIMD Boys F_m(T) for m = 0..max_m (max_m <= kBoysMaxM):

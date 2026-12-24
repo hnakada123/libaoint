@@ -6,13 +6,15 @@
 // and 1-pass SIMD 1st/2nd derivative evaluators.
 
 #include "engine_types.hpp"
-#include "pair_cache.hpp"
+#include "rys_quad.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 
 namespace libaoint::engine {
+
+using RysPairWork = rys::PrimitivePairContraction;
 
 inline bool use_ph_direct_rys(int la, int lb, int lc, int ld) noexcept
 {

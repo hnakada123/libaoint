@@ -514,7 +514,7 @@ bool try_compute_hermite_ss_side_deriv1(
         return true;
     }
 
-    phmd_pool_cache().begin();
+    phmd_pool_begin();
     fill_ss_pairs_from_phmd(A, B, 1, config.precision, scr.bra_buf);
     if (scr.bra_buf.empty()) {
         zero_all();
@@ -690,7 +690,7 @@ bool try_compute_hermite_ss_side_deriv2(
         return true;
     }
 
-    phmd_pool_cache().begin();
+    phmd_pool_begin();
     fill_ss_pairs_from_phmd(A, B, 2, config.precision, scr.bra_buf);
     if (scr.bra_buf.empty()) {
         zero_all();

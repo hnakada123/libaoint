@@ -16,6 +16,7 @@
 #include "md_general.hpp"
 #include "pair_cache.hpp"
 #include "ph_frame.hpp"
+#include "phmd_dispatch.hpp"
 #include "rys_direct.hpp"
 
 #include <algorithm>
@@ -111,7 +112,7 @@ void compute_quartet_phmd_d(
     double* __restrict__ out,
     detail::QuartetPhCache* ph_cache = nullptr)
 {
-    phmd_pool_cache().begin();
+    phmd_pool_begin();
     const std::array<const md_eri::Shell*, 4> in{&a, &b, &c, &d};
     const std::array<int, 4> l_in{a.l, b.l, c.l, d.l};
     const std::array<int, 4> out_dims_in{
@@ -255,7 +256,7 @@ void compute_quartet_rys(
     };
     const std::size_t n_out = dims_size(dims_in);
 
-    rys_pool_cache().begin();
+    rys_pool_begin();
     const std::span<const RysPairWork> bra_pairs = rys_pool(s1, s2, config.precision);
     const std::span<const RysPairWork> ket_pairs = rys_pool(s3, s4, config.precision);
     if (bra_pairs.empty() || ket_pairs.empty()) {
@@ -419,7 +420,7 @@ bool compute_phmd_raised_lowered(
     std::array<int, 4> l_low_can = c.l;
     l_low_can[static_cast<std::size_t>(slot)] -= 2;
 
-    phmd_pool_cache().begin();
+    phmd_pool_begin();
     const bool on_bra = (slot < 2);
     const int s0 = on_bra ? 0 : 2;
     const int o0 = on_bra ? 2 : 0;

@@ -128,7 +128,7 @@ bool compute_df_3center_aux_batch_d0(
     const ShellAxisMode mode4 = swap_cd ? mode_obs1 : mode_obs2;
     const int lc = s3.l, ld = s4.l;
 
-    rys_pool_cache().begin();
+    rys_pool_begin();
     const std::span<const RysPairWork> ket_pairs = rys_pool(s3, s4, config.precision);
     if (ket_pairs.empty()) {
         for (int m = 0; m < n_aux; ++m) std::fill_n(out_ptrs[m], out_size, 0.0);

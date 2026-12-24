@@ -9,7 +9,6 @@
 #include "axis_transform.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
-#include "ph_frame.hpp"
 #include "rys_quad.hpp"
 
 #include <algorithm>
@@ -1208,7 +1207,7 @@ bool compute_rys_quartet_deriv_direct_impl(
         shells[static_cast<std::size_t>(pos[3])],
     };
     auto& dscr = rys_deriv_scratch();
-    rys_pool_cache().begin();
+    rys_pool_begin();
     ScratchArenaScope arena_scope;
     SmallScratchBuffer<RysPairWork, 32u> unit_bra_buf;
     SmallScratchBuffer<RysPairWork, 32u> unit_ket_buf;

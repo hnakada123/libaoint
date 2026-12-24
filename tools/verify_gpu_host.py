@@ -4,7 +4,7 @@
 
 Allows CI runners and developer machines without the NVIDIA CUDA Toolkit (`nvcc`)
 to verify that:
-  1. `LIBAOINT_GPU_SOURCES` in `CMakeLists.txt` matches `src/gpu/*.{cu,cpp}`,
+  1. `LIBAOINT_GPU_SOURCES` in `CMakeLists.txt` matches `src/gpu/**/*.{cu,cpp}`,
   2. every `.cu` and `.cpp` translation unit in `src/gpu/` compiles cleanly
      with `-Wall -Wextra`,
   3. `tests/test_gpu.cpp` (`-std=c++17 -Werror`) and `tests/test_gpu_c_api.c`
@@ -180,12 +180,12 @@ def compile_one(
 def run_verification(build_dir: Path, work_dir: Path, cc: str, cxx: str, jobs: int) -> int:
     cmake_sources = parse_cmake_gpu_sources(ROOT / "CMakeLists.txt")
     gpu_dir = ROOT / "src" / "gpu"
-    disk_sources = sorted([*gpu_dir.glob("*.cu"), *gpu_dir.glob("*.cpp")])
+    disk_sources = sorted([*gpu_dir.rglob("*.cu"), *gpu_dir.rglob("*.cpp")])
     if sorted(cmake_sources) != disk_sources:
         cmake_set = {p.relative_to(ROOT).as_posix() for p in cmake_sources}
         disk_set = {p.relative_to(ROOT).as_posix() for p in disk_sources}
         print(
-            "FAIL: LIBAOINT_GPU_SOURCES in CMakeLists.txt does not match src/gpu/*.{cu,cpp}\n"
+            "FAIL: LIBAOINT_GPU_SOURCES in CMakeLists.txt does not match src/gpu/**/*.{cu,cpp}\n"
             f"  missing from CMakeLists.txt: {sorted(disk_set - cmake_set)}\n"
             f"  missing on disk: {sorted(cmake_set - disk_set)}",
             file=sys.stderr,

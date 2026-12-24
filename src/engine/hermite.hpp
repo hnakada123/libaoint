@@ -11,6 +11,7 @@
 #include "engine_types.hpp"
 #include "hermite_1d.hpp"
 #include "pod_tables.hpp"
+#include "scalar_math_core.hpp"
 #include "simd.hpp"
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -35,6 +37,9 @@ inline Value* eval_tetrahedral_hermite_r(
     Value* __restrict__ buf_a,
     Value* __restrict__ buf_b) noexcept
 {
+    if constexpr (std::is_same_v<Value, double>) {
+        return scalar_math::eval_tetrahedral_hermite_r_scalar(L, H, G, PQ, buf_a, buf_b);
+    } else {
     const Value px = PQ[0], py = PQ[1], pz = PQ[2];
     if (L <= 0) {
         buf_a[0] = G[0];
@@ -106,6 +111,7 @@ inline Value* eval_tetrahedral_hermite_r(
         std::swap(cur, nxt);
     }
     return cur;
+    }
 }
 
 // Transpose 4-lane `Vec4d` Hermite vector `R_v[0..nh_tot-1]` into `nvalid`

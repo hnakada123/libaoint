@@ -1064,6 +1064,98 @@ ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const doubl
     return out;
 }
 
+ShellBlockNorms compute_batch_shell_block_norms(
+    const BasisContext& basis,
+    std::size_t ndens,
+    const double* D_batch)
+{
+    constexpr const char* kCaller = "libaoint::compute_batch_shell_block_norms";
+    const int nsh = basis.nshells();
+    const auto n = static_cast<std::size_t>(nsh);
+    const std::size_t nbf = basis.nbf();
+    const std::size_t mat_elems = detail::checked_mul(nbf, nbf, kCaller);
+    (void)detail::checked_mul(ndens, mat_elems, kCaller);
+    if (ndens > 0 && mat_elems > 0 && D_batch == nullptr) {
+        throw std::invalid_argument(std::string(kCaller) + ": null density batch pointer");
+    }
+
+    ShellBlockNorms env;
+    env.nshells = nsh;
+    env.nbf = nbf;
+    env.pair_max.assign(n * n, 0.0);
+    env.pair_l1.assign(n * n, 0.0);
+    env.row_max.assign(n, 0.0);
+    env.row_l1_max.assign(n, 0.0);
+    env.global_max = 0.0;
+    env.global_l1_max = 0.0;
+    if (ndens == 0 || n == 0 || mat_elems == 0) return env;
+
+    for (std::size_t m = 0; m < ndens; ++m) {
+        const ShellBlockNorms dn_m =
+            compute_shell_block_norms(basis, D_batch + m * mat_elems);
+        for (std::size_t idx = 0; idx < n * n; ++idx) {
+            env.pair_max[idx] = std::max(env.pair_max[idx], dn_m.pair_max[idx]);
+            env.pair_l1[idx] = std::max(env.pair_l1[idx], dn_m.pair_l1[idx]);
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        double rmax = 0.0;
+        double rl1 = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            rmax = std::max(rmax, env.pair_max[i * n + j]);
+            rl1 = std::max(rl1, env.pair_l1[i * n + j]);
+        }
+        env.row_max[i] = rmax;
+        env.row_l1_max[i] = rl1;
+        env.global_max = std::max(env.global_max, rmax);
+        env.global_l1_max = std::max(env.global_l1_max, rl1);
+    }
+    return env;
+}
+
+namespace detail {
+
+void validate_shell_block_norms(
+    const ShellBlockNorms& dn,
+    int expected_nshells,
+    std::size_t expected_nbf,
+    bool check_nbf,
+    bool check_pair_max,
+    const char* caller)
+{
+    const auto n = static_cast<std::size_t>(expected_nshells);
+    if (dn.nshells != expected_nshells ||
+        (check_nbf && dn.nbf != expected_nbf) ||
+        (check_pair_max && (dn.pair_max.size() != n * n || dn.row_max.size() != n)) ||
+        dn.pair_l1.size() != n * n ||
+        dn.row_l1_max.size() != n) {
+        throw std::invalid_argument(
+            std::string(caller) + ": ShellBlockNorms dimension mismatch");
+    }
+    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
+    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
+    }
+    auto check_vec = [&](const std::vector<double>& vec) {
+        for (const double v : vec) {
+            if (!ok(v)) {
+                throw std::invalid_argument(
+                    std::string(caller) +
+                    ": ShellBlockNorms contains negative or non-finite values");
+            }
+        }
+    };
+    if (check_pair_max) {
+        check_vec(dn.pair_max);
+        check_vec(dn.row_max);
+    }
+    check_vec(dn.pair_l1);
+    check_vec(dn.row_l1_max);
+}
+
+}  // namespace detail
+
 std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(double threshold) const
 {
     if (!std::isfinite(threshold)) {
@@ -1100,34 +1192,13 @@ std::vector<ShellPairBoundEntry> SchwarzBounds::significant_pairs_d0(
     double prescale) const
 {
     const int nsh = nshells();
-    const auto n = static_cast<std::size_t>(nsh);
     if (!std::isfinite(threshold)) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds::significant_pairs_d0: threshold must be finite");
     }
-    if (dnorms.nshells != nsh ||
-        dnorms.pair_l1.size() != n * n ||
-        dnorms.row_l1_max.size() != n) {
-        throw std::invalid_argument(
-            "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms dimension mismatch");
-    }
-    auto ok_val = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok_val(dnorms.global_l1_max) || !ok_val(dnorms.global_max)) {
-        throw std::invalid_argument(
-            "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
-    }
-    for (const double v : dnorms.pair_l1) {
-        if (!ok_val(v)) {
-            throw std::invalid_argument(
-                "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
-        }
-    }
-    for (const double v : dnorms.row_l1_max) {
-        if (!ok_val(v)) {
-            throw std::invalid_argument(
-                "libaoint::SchwarzBounds::significant_pairs_d0: ShellBlockNorms contains negative or non-finite values");
-        }
-    }
+    detail::validate_shell_block_norms(
+        dnorms, nsh, 0u, /*check_nbf=*/false, /*check_pair_max=*/false,
+        "libaoint::SchwarzBounds::significant_pairs_d0");
     if (!std::isfinite(prescale) || prescale < 0.0) {
         throw std::invalid_argument(
             "libaoint::SchwarzBounds::significant_pairs_d0: prescale must be finite and >= 0");

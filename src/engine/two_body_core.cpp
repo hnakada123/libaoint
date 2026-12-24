@@ -38,10 +38,8 @@ namespace libaoint::engine {
 
 namespace {
 
-namespace {
 namespace gen_yukawa {
 #include "generated/fast_yukawa_tables.inc"
-}
 }
 using gen_yukawa::kErfcxAsymp;
 using gen_yukawa::kErfcxGrid;
@@ -896,6 +894,18 @@ void kernel_core_integrals_phmd4(
         F_out[m] = Vec4d::make(G_buf[0 * stride + m], G_buf[1 * stride + m],
                                G_buf[2 * stride + m], G_buf[3 * stride + m]);
     }
+}
+
+ErfcxTableView erfcx_table_view() noexcept
+{
+    ErfcxTableView v{};
+    v.grid_cheb = &kErfcxGrid[0][0];
+    v.grid_doubles =
+        static_cast<std::size_t>(kErfcxNGrid) *
+        static_cast<std::size_t>(kErfcxGridOrder + 1);
+    v.asymp_cheb = &kErfcxAsymp[0];
+    v.asymp_doubles = static_cast<std::size_t>(kErfcxAsympOrder + 1);
+    return v;
 }
 
 }  // namespace libaoint::engine

@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// GPU-accelerated 2-centre (`BraKet::xs_xs`) and 3-centre (`BraKet::xs_xx`,
+// `BraKet::xx_xs`) Density-Fitting / RI contraction & MO-transformation drivers
+// across all 11 two-body `libaoint::Operator`s:
+//   - 2c DF nuclear gradient (`d1`), Hessian (`d2`), and CPHF skeleton (`d1`)
+//   - 3c DF RI-J projection & assembly (`d0` single/batch, `d1` CPHF, `d1`/`d2` energy)
+//   - 3c DF MO half/full transforms (`d0`, `d1`) and MO-space derivatives (`d1`/`d2`)
+//   - 3c DF symmetric, asymmetric, and 1st-derivative RI-K exchange (`d0`, `d1`)
+
+#pragma once
+
+#include "libaoint/evaluator.h"
+#include "libaoint/gpu/workspace.h"
+#include "libaoint/schwarz.h"
+
+#include <cstddef>
+
+namespace libaoint::gpu {
+
+/// Contracts 1st nuclear derivatives of 2-centre DF integrals (`ev.braket() == BraKet::xs_xs`,
+/// `ev.deriv_order() == 1`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with an `naux x naux` row-major host matrix `D_aux` into
+/// host `grad_out` (`3 * natoms` elements, zero-initialized by this call):
+///   `grad_out[3*A + ax] = sum_{P, Q} D_aux[P, Q] * d (P | Q) / d R_{A,ax}`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 6`);
+/// for non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void contract_2c_deriv1(
+    const Evaluator& ev,
+    const double* D_aux,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of 2-centre DF integrals (`ev.braket() == BraKet::xs_xs`,
+/// `ev.deriv_order() == 2`, matching `bra_basis()` and `ket_basis()` including `shell2atom()`)
+/// on the GPU directly with an `naux x naux` row-major host matrix `D_aux` into
+/// symmetric row-major host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+/// zero-initialized by this call).
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l <= 5`);
+/// for non-Coulomb-family two-body operators, obeys `ws.fallback_policy()`.
+void contract_2c_deriv2(
+    const Evaluator& ev,
+    const double* D_aux,
+    double* hess_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Projects an `nbf x nbf` row-major orbital density matrix `D` onto the
+/// auxiliary fitting basis using 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` for `(P | mu nu)` or `BraKet::xx_xs` for
+/// `(mu nu | P)`), writing host `v_aux_out` (`naux` elements, zero-initialized
+/// by this call):
+///   `v_aux_out[P] = sum_{mu, nu} (P | mu nu) * D[mu, nu]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_to_aux(
+    const Evaluator& ev,
+    const double* D,
+    double* v_aux_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Assembles the symmetric `nbf x nbf` row-major orbital Coulomb matrix `J_out`
+/// (zero-initialized by this call) from a length-`naux` auxiliary fitting
+/// coefficient vector `c_aux` using 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`):
+///   `J_out[mu * nbf + nu] = sum_{P} c_aux[P] * (P | mu nu)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_from_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* J_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Contracts 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`)
+/// on the GPU directly with auxiliary vector `c_aux` (`naux` elements) and
+/// `nbf x nbf` row-major orbital density matrix `D` into host `grad_out`
+/// (`3 * natoms` elements, `natoms = max(obs_basis.natoms(), aux_basis.natoms())`,
+/// zero-initialized by this call):
+///   `grad_out[3*A + ax] = sum_{P, mu, nu} c_aux[P] * D[mu, nu] * d (P | mu nu) / d R_{A,ax}`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_deriv1(
+    const Evaluator& ev,
+    const double* c_aux,
+    const double* D,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 2`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`)
+/// on the GPU directly with auxiliary vector `c_aux` (`naux` elements) and
+/// `nbf x nbf` row-major orbital density matrix `D` into symmetric row-major
+/// host `hess_out` (`(3 * natoms) x (3 * natoms)` elements,
+/// `natoms = max(obs_basis.natoms(), aux_basis.natoms())`, zero-initialized by
+/// this call).
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 5`,
+/// `l_obs <= 4`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_deriv2(
+    const Evaluator& ev,
+    const double* c_aux,
+    const double* D,
+    double* hess_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Projects `ndens` packed `nbf x nbf` row-major orbital density matrices
+/// `D_batch` (`[ndens, nbf, nbf]`, each individually symmetric or general)
+/// simultaneously onto the auxiliary fitting basis using 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`),
+/// writing host `v_aux_batch_out` (`[ndens, naux]`, zero-initialized by this call):
+///   `v_aux_batch_out[d * naux + P] = sum_{mu, nu} (P | mu nu) * D_batch[d * nbf^2 + mu * nbf + nu]`.
+///
+/// If `dnorms_envelope != nullptr`, it must be an envelope `ShellBlockNorms` on
+/// the orbital basis bounding all `ndens` density matrices (e.g. from
+/// `compute_batch_shell_block_norms`).
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_to_aux_batch(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_batch,
+    double* v_aux_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
+
+/// Assembles `nvecs` packed symmetric `nbf x nbf` row-major orbital Coulomb
+/// matrices `J_batch_out` (`[nvecs, nbf, nbf]`, zero-initialized by this call)
+/// simultaneously from `nvecs` packed length-`naux` auxiliary fitting vectors
+/// `c_aux_batch` (`[nvecs, naux]`) using 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`):
+///   `J_batch_out[v * nbf^2 + mu * nbf + nu] = sum_{P} c_aux_batch[v * naux + P] * (P | mu nu)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_from_aux_batch(
+    const Evaluator& ev,
+    std::size_t nvecs,
+    const double* c_aux_batch,
+    double* J_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Half-transforms 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) directly on the GPU with
+/// an `nbf x nmo` row-major orbital coefficient matrix `C_mo` (`C_mo[nu * nmo + m]`)
+/// into row-major host `B_out` of shape `[naux, nbf, nmo]` (zero-initialized by
+/// this call), for RI-K exchange, RI-MP2 / RI-RPA / GW, and RI-TDDFT:
+///   `B_out[(P * nbf + mu) * nmo + m] = sum_{nu = 0..nbf-1} (P | mu nu) * C_mo[nu * nmo + m]`.
+///
+/// Exploits `<P | mu nu> == <P | nu mu>` over canonical orbital shell pairs
+/// `(i >= j)`. Natively accelerated on the GPU for Coulomb-family operators
+/// (`l_aux <= 7`, `l_obs <= 6`); for non-Coulomb-family two-body operators,
+/// obeys `ws.fallback_policy()`.
+void contract_3c_half_transform(
+    const Evaluator& ev,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_half_transform` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// writing row-major host `B_out` of shape `[naux_sub, nbf, nmo]`
+/// (`naux_sub = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end)`,
+/// zero-initialized by this call) so large systems can stream or distribute
+/// auxiliary shell slices across GPUs in bounded memory.
+void contract_3c_half_transform_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Transforms both orbital indices of 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`) directly on the GPU in a
+/// single fused pass without materializing `[naux, nbf, nmo]` AO-MO intermediates,
+/// contracting `nbf x nmo_bra` row-major `C_bra_mo` (`C_bra_mo[mu * nmo_bra + p]`)
+/// and `nbf x nmo_ket` row-major `C_ket_mo` (`C_ket_mo[nu * nmo_ket + q]`, which
+/// may alias `C_bra_mo` when `nmo_bra == nmo_ket`) into zero-initialized row-major
+/// host `B_mo_out` of shape `[naux, nmo_bra, nmo_ket]`:
+///   `B_mo_out[(P * nmo_bra + p) * nmo_ket + q] = sum_{mu, nu = 0..nbf-1} (P | mu nu) * C_bra_mo[mu, p] * C_ket_mo[nu, q]`.
+///
+/// Exploits `<P | mu nu> == <P | nu mu>` over canonical orbital shell pairs
+/// `(i >= j)`. Natively accelerated on the GPU for Coulomb-family operators
+/// (`l_aux <= 7`, `l_obs <= 6`); for non-Coulomb-family two-body operators,
+/// obeys `ws.fallback_policy()`.
+void contract_3c_mo_transform(
+    const Evaluator& ev,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_mo_transform` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// writing zero-initialized row-major host `B_mo_out` of shape
+/// `[naux_sub, nmo_bra, nmo_ket]`
+/// (`naux_sub = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end)`).
+void contract_3c_mo_transform_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Assembles the `nbf x nbf` row-major RI-K orbital exchange matrix `K_out`
+/// (zero-initialized by this call) directly on the GPU in bounded VRAM without
+/// materializing `[naux, nbf, nmo]` on the host, given 3-centre DF integrals
+/// (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`),
+/// an `naux x naux` row-major auxiliary metric coupling matrix `metric_inv_aux`
+/// (typically `(V^{-1})_{P,Q}`), and an `nbf x nmo` row-major orbital coefficient
+/// matrix `C_mo` (`C_mo[sigma * nmo + m]`):
+///   `K_out[mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_{P,mu,m} * metric_inv_aux[P * naux + Q] * B_{Q,nu,m}`,
+/// where `B_{P,mu,m} = sum_{sigma = 0..nbf-1} (P | mu sigma) * C_mo[sigma * nmo + m]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); for non-Coulomb-family two-body operators, obeys
+/// `ws.fallback_policy()`.
+void contract_3c_ri_exchange(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Multi-set (e.g. open-shell UHF `(alpha, beta)` with arbitrary unequal
+/// `nmo_per_set[s]`, including `nmo_per_set[s] == 0`) fused GPU RI-K exchange
+/// matrix assembly writing zero-initialized row-major host `K_batch_out` of
+/// shape `[nsets, nbf, nbf]`:
+///   `K_batch_out[s * nbf^2 + mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo_per_set[s]-1} B^{(s)}_{P,mu,m} * metric_inv_aux[P * naux + Q] * B^{(s)}_{Q,nu,m}`.
+///
+/// Horizontally fuses all active MO sets so 3-centre DF integrals and auxiliary
+/// metric multiplications are evaluated in a single shared GPU pass across sets.
+void contract_3c_ri_exchange_batch(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    std::size_t nsets,
+    const double* const* C_mo_sets,
+    const std::size_t* nmo_per_set,
+    double* K_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+
+// ---------------------------------------------------------------------------
+// 2-centre & 3-centre DF 1st nuclear derivative skeleton contractions
+// (RI-CPHF / RI-CPKS & analytical RI-Hessian)
+// ---------------------------------------------------------------------------
+
+/// Contracts 1st nuclear derivatives of 2-centre DF integrals
+/// (`ev.braket() == BraKet::xs_xs`, `ev.deriv_order() == 1`, matching bra and ket
+/// auxiliary basis, `naux = ev.bra_basis().nbf()`,
+/// `natoms = max(0, ev.bra_basis().natoms())`) directly on the GPU with a
+/// length-`naux` auxiliary fitting vector `c_aux` into zero-initialized
+/// row-major host `w_aux_deriv_out` of shape `[3 * natoms, naux]`:
+///   `w_aux_deriv_out[x * naux + P] = sum_{Q = 0..naux-1} (d(P | Q)/dR_x) * c_aux[Q]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`);
+/// non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_2c_deriv1_to_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_2c_deriv1_to_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `w_aux_deriv_out` of shape
+/// `[coord_end - coord_begin, naux]`.
+void contract_2c_deriv1_to_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* c_aux,
+    double* w_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Projects an `nbf x nbf` row-major orbital density matrix `D` (symmetric or
+/// general) onto the auxiliary fitting basis using 1st nuclear derivatives of
+/// 3-centre DF integrals (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx`
+/// or `BraKet::xx_xs`, `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`)
+/// directly on the GPU without materializing 4D intermediate tensors, writing
+/// zero-initialized row-major host `v_aux_deriv_out` of shape `[3 * natoms, naux]`:
+///   `v_aux_deriv_out[x * naux + P] = sum_{mu, nu = 0..nbf-1} (d(P | mu nu)/dR_x) * D[mu * nbf + nu]`.
+///
+/// Optional `dnorms` (may be `nullptr`) must match the orbital basis.
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_deriv1_to_aux(
+    const Evaluator& ev,
+    const double* D,
+    double* v_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_deriv1_to_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `v_aux_deriv_out` of shape
+/// `[coord_end - coord_begin, naux]`.
+void contract_3c_deriv1_to_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* D,
+    double* v_aux_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Assembles symmetric `nbf x nbf` 3-centre 1st nuclear derivative orbital
+/// matrices directly on the GPU from a length-`naux` auxiliary fitting vector
+/// `c_aux` using 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`), writing
+/// zero-initialized row-major host `J_3c_deriv_out` of shape
+/// `[3 * natoms, nbf, nbf]`:
+///   `J_3c_deriv_out[(x * nbf + mu) * nbf + nu] = sum_{P = 0..naux-1} c_aux[P] * (d(P | mu nu)/dR_x)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_deriv1_from_aux(
+    const Evaluator& ev,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_deriv1_from_aux` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `J_3c_deriv_out` of shape
+/// `[coord_end - coord_begin, nbf, nbf]`.
+void contract_3c_deriv1_from_aux_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* c_aux,
+    double* J_3c_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+// ---------------------------------------------------------------------------
+// 3-centre DF MO-space 1st / 2nd nuclear derivative contractions &
+// 1st nuclear derivative 2-index MO transformations
+// (RI-K / RI-MP2 / double-hybrid DFT / RI-TDDFT / RI-CPHF & RI-Hessian)
+// ---------------------------------------------------------------------------
+
+/// Contracts 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`) directly on
+/// the GPU in bounded VRAM without materializing 4D AO derivative tensors,
+/// given `nbf x nmo_bra` row-major `C_bra_mo` (`C_bra_mo[mu * nmo_bra + p]`),
+/// `nbf x nmo_ket` row-major `C_ket_mo` (`C_ket_mo[nu * nmo_ket + q]`, which may
+/// alias `C_bra_mo` when `nmo_bra == nmo_ket`), and row-major 3-centre MO-space
+/// two-particle density tensor `Gamma_mo` of shape `[naux, nmo_bra, nmo_ket]`,
+/// writing zero-initialized host `grad_out` (`3 * natoms` elements):
+///   `grad_out[x] = sum_{P, mu, nu} (sum_{p, q} C_bra_mo[mu, p] * Gamma_mo[P, p, q] * C_ket_mo[nu, q]) * (d(P | mu nu)/dR_x)`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_mo_deriv1(
+    const Evaluator& ev,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_mo_deriv1` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// contracting `Gamma_mo` of shape `[naux_sub, nmo_bra, nmo_ket]`
+/// (`naux_sub = aux_basis.shell_range_nbf(aux_sh_begin, aux_sh_end)`) into
+/// zero-initialized host `grad_out` (`3 * natoms` elements).
+void contract_3c_mo_deriv1_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    const double* Gamma_mo,
+    double* grad_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Contracts 2nd nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 2`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`) directly on
+/// the GPU in bounded VRAM without materializing 4D AO derivative tensors,
+/// given `nbf x nmo_bra` row-major `C_bra_mo`, `nbf x nmo_ket` row-major
+/// `C_ket_mo` (may alias `C_bra_mo`), and row-major `Gamma_mo` of shape
+/// `[naux, nmo_bra, nmo_ket]`, writing zero-initialized symmetric row-major
+/// host `hess_out` (`(3 * natoms) x (3 * natoms)` elements):
+///   `hess_out[x * (3*natoms) + y] = sum_{P, mu, nu} (sum_{p, q} C_bra_mo[mu, p] * Gamma_mo[P, p, q] * C_ket_mo[nu, q]) * (d^2(P | mu nu)/(dR_x dR_y))`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 5`,
+/// `l_obs <= 4`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_mo_deriv2(
+    const Evaluator& ev,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Auxiliary-shell-slice partitioned `contract_3c_mo_deriv2` over
+/// `[aux_sh_begin, aux_sh_end)` (`0 <= aux_sh_begin <= aux_sh_end <= aux_basis.nshells()`),
+/// contracting `Gamma_mo` of shape `[naux_sub, nmo_bra, nmo_ket]` into
+/// zero-initialized symmetric row-major host `hess_out`
+/// (`(3 * natoms) x (3 * natoms)` elements).
+void contract_3c_mo_deriv2_aux_range(
+    const Evaluator& ev,
+    int aux_sh_begin,
+    int aux_sh_end,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    const double* Gamma_mo,
+    double* hess_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Transforms both orbital indices of 1st nuclear derivatives of 3-centre DF
+/// integrals (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or
+/// `BraKet::xx_xs`, `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`)
+/// directly on the GPU in a single fused pass without materializing
+/// `[3 * natoms, naux, nbf, nmo]` AO-MO intermediates, contracting
+/// `nbf x nmo_bra` row-major `C_bra_mo` and `nbf x nmo_ket` row-major
+/// `C_ket_mo` (may alias `C_bra_mo` when `nmo_bra == nmo_ket`) into
+/// zero-initialized row-major host `B_mo_deriv_out` of shape
+/// `[3 * natoms, naux, nmo_bra, nmo_ket]`:
+///   `B_mo_deriv_out[((x * naux + P) * nmo_bra + p) * nmo_ket + q] = sum_{mu, nu} (d(P | mu nu)/dR_x) * C_bra_mo[mu, p] * C_ket_mo[nu, q]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_mo_transform_deriv1(
+    const Evaluator& ev,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_mo_transform_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `B_mo_deriv_out` of shape
+/// `[coord_end - coord_begin, naux, nmo_bra, nmo_ket]`.
+void contract_3c_mo_transform_deriv1_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* C_bra_mo,
+    std::size_t nmo_bra,
+    const double* C_ket_mo,
+    std::size_t nmo_ket,
+    double* B_mo_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+// ---------------------------------------------------------------------------
+// Direct bounded-VRAM RI-K response exchange (`d0`) & 1st nuclear derivative
+// half-transformation / skeleton RI-K exchange matrices (`d1`)
+// (RI-CPHF / RI-CPKS / RI-TDDFT & analytical RI-Hessian)
+// ---------------------------------------------------------------------------
+
+/// Assembles a general (potentially non-symmetric) `nbf x nbf` row-major
+/// bilinear RI-K exchange matrix `K_out` (zero-initialized by this call)
+/// directly on the GPU in bounded VRAM without materializing `[naux, nbf, nmo]`
+/// on the host, given 3-centre DF integrals (`ev.deriv_order() == 0`,
+/// `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`), an `naux x naux`
+/// row-major auxiliary metric coupling matrix `metric_inv_aux` (symmetric or
+/// general), and `nbf x nmo` row-major orbital factor matrices `C_left_mo` and
+/// `C_right_mo` (`C_right_mo` may alias `C_left_mo`):
+///   `K_out[mu * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_left[P, mu, m] * metric_inv_aux[P * naux + Q] * B_right[Q, nu, m]`,
+/// where `B_left[P, mu, m] = sum_{sigma} (P | mu sigma) * C_left_mo[sigma * nmo + m]`
+/// and `B_right[Q, nu, m] = sum_{lambda} (Q | nu lambda) * C_right_mo[lambda * nmo + m]`,
+/// corresponding to the RI-K action on the factorized transition / response
+/// density `D = C_left_mo * C_right_mo^T`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_asymmetric(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    const double* C_right_mo,
+    std::size_t nmo,
+    double* K_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Batched bilinear asymmetric / transition-density RI-K exchange matrix
+/// assembly (`ev.deriv_order() == 0`, `ev.braket() == BraKet::xs_xx` or
+/// `BraKet::xx_xs`), evaluating `nvecs` general `nbf x nbf` row-major exchange
+/// matrices `K_batch_out` of shape `[nvecs, nbf, nbf]` (zero-initialized by this
+/// call) for `nvecs` packed right-hand orbital factor matrices `C_right_batch`
+/// of shape `[nvecs, nbf, nmo]` sharing a common `nbf x nmo` left-hand factor
+/// `C_left_mo` (e.g. `C_occ` in iterative RI-CPHF / RI-CPKS / RI-TDDFT):
+///   `K_batch_out[(b * nbf + mu) * nbf + nu] = sum_{P, Q = 0..naux-1} sum_{m = 0..nmo-1} B_left[P, mu, m] * metric_inv_aux[P * naux + Q] * B_right_b[Q, nu, m]`.
+///
+/// Precomputes metric-dressed `B_tilde_left = metric_inv_aux^T * B_left` once per
+/// bounded MO/auxiliary window and reuses it across all `nvecs` response vectors.
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 7`,
+/// `l_obs <= 6`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_asymmetric_batch(
+    const Evaluator& ev,
+    const double* metric_inv_aux,
+    const double* C_left_mo,
+    std::size_t nmo,
+    std::size_t nvecs,
+    const double* C_right_batch,
+    double* K_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Half-transforms 1st nuclear derivatives of 3-centre DF integrals
+/// (`ev.deriv_order() == 1`, `ev.braket() == BraKet::xs_xx` or `BraKet::xx_xs`,
+/// `natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`) directly on
+/// the GPU in a single pass with an `nbf x nmo` row-major orbital coefficient
+/// matrix `C_mo` (`C_mo[sigma * nmo + m]`), writing zero-initialized row-major
+/// host `B_half_deriv_out` of shape `[3 * natoms, naux, nbf, nmo]`:
+///   `B_half_deriv_out[((x * naux + P) * nbf + mu) * nmo + m] = sum_{sigma = 0..nbf-1} (d(P | mu sigma)/dR_x) * C_mo[sigma * nmo + m]`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_half_transform_deriv1(
+    const Evaluator& ev,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_half_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_half_transform_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `B_half_deriv_out` of shape
+/// `[coord_end - coord_begin, naux, nbf, nmo]`.
+void contract_3c_half_transform_deriv1_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* C_mo,
+    std::size_t nmo,
+    double* B_half_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Assembles 1st nuclear derivative RI-K skeleton exchange AO matrices directly
+/// on the GPU in bounded VRAM without materializing 4D `[3 * natoms, naux, nbf, nmo]`
+/// intermediate tensors, given:
+///   - `ev_3c_d0`: 3-centre `deriv_order == 0` evaluator (`BraKet::xs_xx` or `BraKet::xx_xs`),
+///   - `ev_3c_d1`: 3-centre `deriv_order == 1` evaluator on the same `(aux_basis, obs_basis)`,
+///   - `ev_2c_d1`: optional 2-centre `deriv_order == 1` evaluator (`BraKet::xs_xs`) on
+///                 `aux_basis` (pass `&ev_2c_d1` to include the 2-centre metric
+///                 derivative term for full translationally invariant `K^{RI,(x)}`,
+///                 or `nullptr` for the 3-centre derivative term alone),
+///   - `metric_inv_aux`: `naux x naux` row-major auxiliary metric coupling matrix
+///                       `M` (typically `V^{-1}`, symmetric or general),
+///   - `C_mo`: `nbf x nmo` row-major orbital coefficient matrix (`C_mo[sigma * nmo + m]`),
+/// writing zero-initialized row-major host `K_deriv_out` of shape
+/// `[3 * natoms, nbf, nbf]` (`natoms = max(0, max(obs_basis.natoms(), aux_basis.natoms()))`):
+///   `K_deriv_out[(x * nbf + mu) * nbf + nu] =`
+///   `    sum_{P, m} (B^{(x)}[P, mu, m] * B_tilde_R[P, nu, m] + B_tilde_L[P, mu, m] * B^{(x)}[P, nu, m])`
+///   `  - sum_{R, S, m} B_tilde_L[R, mu, m] * V^{(x)}[R, S] * B_tilde_R[S, nu, m]`,
+/// where `B_tilde_R[P, nu, m] = sum_Q M[P, Q] * B[Q, nu, m]`,
+/// `B_tilde_L[R, mu, m] = sum_P B[P, mu, m] * M[P, R]`, and the 2-centre term is
+/// evaluated in `O(N^4)` via exact atom-partitioned sparsity when `ev_2c_d1 != nullptr`.
+///
+/// Natively accelerated on the GPU for Coulomb-family operators (`l_aux <= 6`,
+/// `l_obs <= 5`); non-Coulomb two-body operators obey `ws.fallback_policy()`.
+void contract_3c_ri_exchange_deriv1(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+/// Nuclear-coordinate-slice partitioned `contract_3c_ri_exchange_deriv1` over
+/// `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized row-major host `K_deriv_out` of shape
+/// `[coord_end - coord_begin, nbf, nbf]`.
+void contract_3c_ri_exchange_deriv1_coord_range(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff = -1.0);
+
+}  // namespace libaoint::gpu

@@ -9,6 +9,7 @@
 #include "pod_tables.hpp"
 #include "simd.hpp"
 
+#include <cstddef>
 #include <vector>
 
 namespace libaoint::engine {
@@ -33,6 +34,17 @@ void boys_core_integrals(double T, int mmax, double* F);
 // G[n] = G_n(T) of the whole kernel for n = 0..nmax.
 void kernel_core_integrals(const TwoBodyKernel& kernel, double rho, double T, int nmax,
                            double* G);
+
+// Read-only view of the Chebyshev `erfcx` tables compiled into `two_body_core.cpp`,
+// shared with the GPU table bridge without duplicating `.inc` static data.
+struct ErfcxTableView {
+    const double* grid_cheb = nullptr;
+    std::size_t grid_doubles = 0;
+    const double* asymp_cheb = nullptr;
+    std::size_t asymp_doubles = 0;
+};
+
+ErfcxTableView erfcx_table_view() noexcept;
 
 // 4-lane SIMD variant used by generated PH+MD kernels.
 void kernel_core_integrals_phmd4(const TwoBodyKernel& kernel, Vec4d rho_v, Vec4d T_v,

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Single-source ISO C++17 host/device scalar mathematical evaluators shared by
-// `libaoint::engine` (CPU scalar paths) and `libaoint::gpu` (CUDA kernels):
-//   - Boys function (`boys_func_exact_table`, `boys_core_integrals_table`)
-//   - Compensated exponential & Chebyshev `erfcx` (`fast_erfcx_table`)
-//   - Overflow/underflow-free Yukawa BVP, 28-point Gauss-Legendre quadrature,
-//     and 3-regime `yukawa_core_integrals_table`
-//   - Unified 9-kind `eval_kernel_terms_core_table`
-//   - Compact 3D tetrahedral Hermite recurrences (ping-pong & in-place)
-//   - 154-interval Clenshaw Rys quadrature roots & weights (`rys_roots_weights_table`)
-//   - 1-electron attenuated / Gaussian-charge Coulomb Hermite seeds
+// ISO C++17 host/device scalar mathematical evaluators:
+//   - Directly called by both `libaoint::engine` (CPU scalar paths) and
+//     `libaoint::gpu`:
+//       * `boys_func_exact_table`, `boys_core_integrals_table`
+//       * `fast_erfcx_table`
+//       * `eval_tetrahedral_hermite_r_scalar`
+//   - Scalar CUDA device equivalents of CPU SIMD (`Vec4d`/`Vec8d`) evaluators
+//     for `libaoint::gpu` (matching the same Chebyshev/GL28/Rys tables):
+//       * `yukawa_core_integrals_table`, `eval_kernel_terms_core_table`
+//       * `rys_roots_weights_table` (154-interval Clenshaw Rys roots/weights)
+//       * `eval_coulomb_1e_r000_table` (1e attenuated / Gaussian-charge seeds)
 
 #pragma once
 

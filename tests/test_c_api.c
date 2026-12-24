@@ -721,7 +721,7 @@ int main(void)
                                libaoint_basis_get_shell_atom(float_basis, 0, &out_at) == LIBAOINT_OK && out_at == -1 &&
                                libaoint_basis_get_shell_origin(basis, 1, out_orig) == LIBAOINT_OK &&
                                fabs(out_orig[1] + 0.4) < 1e-15 &&
-                               libaoint_basis_get_shell_atom(basis, 99, &out_at) == LIBAOINT_ERR_LOGIC &&
+                               libaoint_basis_get_shell_atom(basis, 99, &out_at) == LIBAOINT_ERR_INVALID_ARG &&
                                libaoint_basis_get_nshells(NULL, &out_i) == LIBAOINT_ERR_INVALID_ARG,
                                "C99 libaoint_basis_get_* distinguishes floating atom == -1 from errors");
 

@@ -11,12 +11,9 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
-#include "initialize_internal.hpp"
 #include "internal_access.hpp"
-#include "shell_screening_cache.hpp"
 #include "workspace_internal.hpp"
 
-#include "engine/engine_scratch.hpp"
 #include "engine/engine_types.hpp"
 
 #include <array>

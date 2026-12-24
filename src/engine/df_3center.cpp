@@ -91,7 +91,7 @@ void compute_df_3center(
     // Fast path for (P | s, s): reuses cached Rys primitive pairs for (s_i, s_j)
     // and accumulates Vec4d Hermite integrals directly without E-table building.
     if (li == 0 && lj == 0 && L <= kBoysMaxM) {
-        rys_pool_cache().begin();
+        rys_pool_begin();
         const std::span<const RysPairWork> kpairs = rys_pool(s_i, s_j, config.precision);
         if (kpairs.empty()) {
             std::fill_n(out, out_size, 0.0);

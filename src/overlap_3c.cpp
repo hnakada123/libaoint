@@ -5,6 +5,7 @@
 #include "context_internal.hpp"
 #include "engine_bridge.hpp"
 #include "engine_params.hpp"
+#include "extension_shell_resolve.hpp"
 #include "shell_screening_cache.hpp"
 #include "workspace_internal.hpp"
 

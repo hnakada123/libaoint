@@ -236,7 +236,6 @@ inline const void* scratch_type_tag() noexcept
 
 enum class ScratchSlot : std::size_t {
     AxisTransformWork = 0,
-    AxisRotationHeap,
     PhmdTn,
     PhmdWork,
     EriQuartet,
@@ -253,7 +252,6 @@ enum class ScratchSlot : std::size_t {
     Md1e,
     Md1eNuclear,
     Md1eOpVop,
-    OneElectronPair,
     GridPotential,
     Overlap3c,
     Count,

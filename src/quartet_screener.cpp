@@ -6,7 +6,6 @@
 
 #include "libaoint/schwarz.h"
 
-#include "context_internal.hpp"
 #include "schwarz_internal.hpp"
 
 #include <algorithm>
@@ -147,17 +146,9 @@ void validate_dnorms_for_screener(
     if (!dnorms_ptr) {
         throw std::invalid_argument(std::string(caller) + ": null ShellBlockNorms");
     }
-    const ShellBlockNorms& dnorms = *dnorms_ptr;
-    const int nsh = bounds.nshells();
-    const auto n = static_cast<std::size_t>(nsh);
-    if (dnorms.nshells != nsh ||
-        dnorms.pair_max.size() != n * n ||
-        dnorms.pair_l1.size() != n * n ||
-        dnorms.row_max.size() != n ||
-        dnorms.row_l1_max.size() != n) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms dimension mismatch");
-    }
+    detail::validate_shell_block_norms(
+        *dnorms_ptr, bounds.nshells(), 0u,
+        /*check_nbf=*/false, /*check_pair_max=*/true, caller);
     if (!std::isfinite(j_scale) || !std::isfinite(k_scale)) {
         throw std::invalid_argument(
             std::string(caller) + ": j_scale and k_scale must be finite");
@@ -166,24 +157,6 @@ void validate_dnorms_for_screener(
         throw std::invalid_argument(
             std::string(caller) + ": prescale must be finite and >= 0");
     }
-    auto ok_val = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok_val(dnorms.global_max) || !ok_val(dnorms.global_l1_max)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-    }
-    auto check_vec = [&](const std::vector<double>& vec) {
-        for (const double v : vec) {
-            if (!ok_val(v)) {
-                throw std::invalid_argument(
-                    std::string(caller) +
-                    ": ShellBlockNorms contains negative or non-finite values");
-            }
-        }
-    };
-    check_vec(dnorms.pair_max);
-    check_vec(dnorms.pair_l1);
-    check_vec(dnorms.row_max);
-    check_vec(dnorms.row_l1_max);
 }
 
 template <class Policy>
@@ -606,16 +579,16 @@ struct Deriv2ScreenerPolicy {
 template <class ImplT>
 std::unique_ptr<ImplT> clone_scratch_impl(const std::unique_ptr<ImplT>& src)
 {
-    return src ? std::make_unique<ImplT>(*src) : std::make_unique<ImplT>();
+    return src ? std::make_unique<ImplT>(*src) : nullptr;
 }
 
 template <class ImplT>
 void assign_scratch_impl(std::unique_ptr<ImplT>& dst, const std::unique_ptr<ImplT>& src)
 {
-    if (!dst) dst = std::make_unique<ImplT>();
     if (src) {
-        *dst = *src;
-    } else {
+        if (!dst) dst = std::make_unique<ImplT>(*src);
+        else *dst = *src;
+    } else if (dst) {
         dst->reset();
     }
 }
@@ -629,7 +602,7 @@ void assign_scratch_impl(std::unique_ptr<ImplT>& dst, const std::unique_ptr<Impl
 struct LIBAOINT_HIDDEN_IMPL Deriv1ScreenerScratch::Impl
     : ScreenerScratchState<Deriv1QuartetCandidate> {};
 
-Deriv1ScreenerScratch::Deriv1ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
+Deriv1ScreenerScratch::Deriv1ScreenerScratch() = default;
 Deriv1ScreenerScratch::~Deriv1ScreenerScratch() = default;
 Deriv1ScreenerScratch::Deriv1ScreenerScratch(const Deriv1ScreenerScratch& other)
     : impl_(clone_scratch_impl(other.impl_))
@@ -741,7 +714,7 @@ std::size_t Deriv1Screener::next_batch(
 struct LIBAOINT_HIDDEN_IMPL Deriv2ScreenerScratch::Impl
     : ScreenerScratchState<Deriv2QuartetCandidate> {};
 
-Deriv2ScreenerScratch::Deriv2ScreenerScratch() : impl_(std::make_unique<Impl>()) {}
+Deriv2ScreenerScratch::Deriv2ScreenerScratch() = default;
 Deriv2ScreenerScratch::~Deriv2ScreenerScratch() = default;
 Deriv2ScreenerScratch::Deriv2ScreenerScratch(const Deriv2ScreenerScratch& other)
     : impl_(clone_scratch_impl(other.impl_))

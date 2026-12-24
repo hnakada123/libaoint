@@ -6,9 +6,10 @@
 #include "eri_dispatch.hpp"
 
 #include "math_tables.hpp"
-#include "md_eri_simd.hpp"
 #include "pair_cache.hpp"
 #include "ph_frame.hpp"
+#include "phmd_dispatch.hpp"
+#include "two_body_core.hpp"
 #include "rys_direct.hpp"
 #include "wigner_so3.hpp"
 
@@ -329,10 +330,9 @@ bool prefer_phmd_quartet_k(
         k_bra = 1;
         k_ket = 1;
     } else {
-        phmd_pool_cache().begin();
-        k_bra = static_cast<int>(phmd_pool(*sA, *sB, nullptr, nullptr, config.precision).size());
+        k_bra = count_phmd_surviving_pairs(*sA, *sB, config.precision);
         if (k_bra == 0) return true;
-        k_ket = static_cast<int>(phmd_pool(*sC, *sD, nullptr, nullptr, config.precision).size());
+        k_ket = count_phmd_surviving_pairs(*sC, *sD, config.precision);
         if (k_ket == 0) return true;
     }
 

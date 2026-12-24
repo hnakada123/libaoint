@@ -7,14 +7,12 @@
 // (`c_api.cpp` and `c_api_evaluator.cpp`).  Depends strictly on public
 // `libaoint` headers.
 
-#include "libaoint/c_api.h"
-#include "libaoint.hpp"
+#include "c_api_guard.hpp"
+#include "c_api_handles.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <exception>
-#include <new>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -23,57 +21,6 @@
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility push(hidden)
 #endif
-
-struct libaoint_shell {
-    libaoint::Shell impl;
-};
-
-struct libaoint_engine {
-    libaoint::Engine impl;
-};
-
-struct libaoint_grid_engine {
-    libaoint::GridPotentialEngine impl;
-    libaoint_grid_engine(int max_l, int deriv_order) : impl(max_l, deriv_order) {}
-};
-
-struct libaoint_overlap3c_engine {
-    libaoint::ThreeCenterOverlapEngine impl;
-    libaoint_overlap3c_engine(int max_l, int deriv_order) : impl(max_l, deriv_order) {}
-};
-
-struct libaoint_basis {
-    libaoint::BasisContext impl;
-};
-
-struct libaoint_workspace {
-    libaoint::Workspace impl;
-    explicit libaoint_workspace(size_t reserve_doubles) : impl(reserve_doubles) {}
-};
-
-struct libaoint_schwarz {
-    libaoint::SchwarzBounds impl;
-};
-
-struct libaoint_deriv1_screener_scratch {
-    libaoint::Deriv1ScreenerScratch impl;
-};
-
-struct libaoint_deriv1_screener {
-    libaoint::Deriv1Screener impl;
-};
-
-struct libaoint_deriv2_screener_scratch {
-    libaoint::Deriv2ScreenerScratch impl;
-};
-
-struct libaoint_deriv2_screener {
-    libaoint::Deriv2Screener impl;
-};
-
-struct libaoint_evaluator {
-    libaoint::Evaluator impl;
-};
 
 namespace libaoint::c_api_detail {
 
@@ -84,29 +31,8 @@ const char* last_error_cstr() noexcept;
 template <class Fn>
 int guard(Fn&& fn) noexcept
 {
-    try {
-        clear_last_error();
-        fn();
-        return LIBAOINT_OK;
-    } catch (const libaoint::lmax_exceeded& e) {
-        return record_last_error(LIBAOINT_ERR_LMAX, e.what());
-    } catch (const libaoint::bad_params& e) {
-        return record_last_error(LIBAOINT_ERR_BAD_PARAMS, e.what());
-    } catch (const std::invalid_argument& e) {
-        return record_last_error(LIBAOINT_ERR_INVALID_ARG, e.what());
-    } catch (const std::overflow_error& e) {
-        return record_last_error(LIBAOINT_ERR_OVERFLOW, e.what());
-    } catch (const std::length_error& e) {
-        return record_last_error(LIBAOINT_ERR_OVERFLOW, e.what());
-    } catch (const std::logic_error& e) {
-        return record_last_error(LIBAOINT_ERR_LOGIC, e.what());
-    } catch (const std::bad_alloc& e) {
-        return record_last_error(LIBAOINT_ERR_OOM, e.what());
-    } catch (const std::exception& e) {
-        return record_last_error(LIBAOINT_ERR_RUNTIME, e.what());
-    } catch (...) {
-        return record_last_error(LIBAOINT_ERR_RUNTIME, "unknown C++ exception");
-    }
+    return libaoint::c_api_common::translate_exceptions(
+        clear_last_error, record_last_error, std::forward<Fn>(fn));
 }
 
 template <class Handle, class Out, class Getter>

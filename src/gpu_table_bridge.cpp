@@ -7,17 +7,12 @@
 
 #include "engine/boys_eval.hpp"
 #include "engine/rys_cheb_coeffs.hpp"
+#include "engine/two_body_core.hpp"
 
 #include <algorithm>
 #include <cstddef>
 
 namespace libaoint::detail {
-
-namespace {
-
-#include "engine/generated/fast_yukawa_tables.inc"
-
-}  // namespace
 
 const BuiltinGpuTableViews& builtin_gpu_table_views()
 {
@@ -67,12 +62,11 @@ const BuiltinGpuTableViews& builtin_gpu_table_views()
         v.hermite_tables_24 = &engine::tetrahedral_hermite_tables<24, true>();
         v.hermite_tables_24_bytes = sizeof(GpuHermiteTables24);
 
-        v.erfcx_grid_cheb = &kErfcxGrid[0][0];
-        v.erfcx_grid_doubles =
-            static_cast<std::size_t>(kErfcxNGrid) *
-            static_cast<std::size_t>(kErfcxGridOrder + 1);
-        v.erfcx_asymp_cheb = &kErfcxAsymp[0];
-        v.erfcx_asymp_doubles = static_cast<std::size_t>(kErfcxAsympOrder + 1);
+        const engine::ErfcxTableView erfcx = engine::erfcx_table_view();
+        v.erfcx_grid_cheb = erfcx.grid_cheb;
+        v.erfcx_grid_doubles = erfcx.grid_doubles;
+        v.erfcx_asymp_cheb = erfcx.asymp_cheb;
+        v.erfcx_asymp_doubles = erfcx.asymp_doubles;
 
         const auto& gl28 = engine::gauss_legendre_rule<28>();
         v.gl28_x = gl28.x;

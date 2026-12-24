@@ -6,7 +6,6 @@
 #include "csr_contraction.hpp"
 #include "engine_scratch.hpp"
 #include "math_tables.hpp"
-#include "simd.hpp"
 
 #include <algorithm>
 #include <array>

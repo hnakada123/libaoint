@@ -8,8 +8,9 @@
 #include "libaoint/contraction.h"
 #include "libaoint/schwarz.h"
 
+#include "checked_math.hpp"
 #include "context_internal.hpp"
-#include "engine_params.hpp"
+#include "schwarz_internal.hpp"
 #include "workspace_internal.hpp"
 
 #include "engine/contraction_kernels.hpp"
@@ -50,28 +51,6 @@ bool buffers_overlap_ranges(
     return lt(b, a + na) && lt(a, b + nb);
 }
 
-void validate_shell_block_norms_values(const ShellBlockNorms& dn, const char* caller)
-{
-    auto ok = [](double v) noexcept { return std::isfinite(v) && v >= 0.0; };
-    if (!ok(dn.global_max) || !ok(dn.global_l1_max)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": ShellBlockNorms contains negative or non-finite values");
-    }
-    auto check_vec = [&](const std::vector<double>& vec) {
-        for (const double v : vec) {
-            if (!ok(v)) {
-                throw std::invalid_argument(
-                    std::string(caller) +
-                    ": ShellBlockNorms contains negative or non-finite values");
-            }
-        }
-    };
-    check_vec(dn.pair_max);
-    check_vec(dn.pair_l1);
-    check_vec(dn.row_max);
-    check_vec(dn.row_l1_max);
-}
-
 const ShellBlockNorms& resolve_shell_block_norms(
     const BasisContext& basis,
     const double* D,
@@ -80,18 +59,9 @@ const ShellBlockNorms& resolve_shell_block_norms(
     const char* caller)
 {
     if (dnorms != nullptr) {
-        const int nsh = basis.nshells();
-        const auto n = static_cast<std::size_t>(nsh);
-        if (dnorms->nshells != nsh ||
-            dnorms->nbf != basis.nbf() ||
-            dnorms->pair_max.size() != n * n ||
-            dnorms->pair_l1.size() != n * n ||
-            dnorms->row_max.size() != n ||
-            dnorms->row_l1_max.size() != n) {
-            throw std::invalid_argument(
-                std::string(caller) + ": ShellBlockNorms dimension mismatch");
-        }
-        validate_shell_block_norms_values(*dnorms, caller);
+        detail::validate_shell_block_norms(
+            *dnorms, basis.nshells(), basis.nbf(),
+            /*check_nbf=*/true, /*check_pair_max=*/true, caller);
         return *dnorms;
     }
     local_storage = compute_shell_block_norms(basis, D);

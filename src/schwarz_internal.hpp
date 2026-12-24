@@ -89,16 +89,15 @@ void apply_deriv2_bound_screening_2body(
     double density_factor,
     QuartetAtomHessianPlan& plan) noexcept;
 
-inline void apply_deriv2_bound_screening(
-    const SchwarzBounds& bounds,
-    int i, int j, int k, int l,
-    double threshold,
-    double density_factor,
-    QuartetAtomHessianPlan& plan) noexcept
-{
-    apply_deriv2_bound_screening_2body(
-        bounds, BraKet::xx_xx, i, j, k, l, threshold, density_factor, plan);
-}
+// Single canonical validator for caller-supplied `ShellBlockNorms` shared across
+// `SchwarzBounds`, `Deriv{1,2}Screener`, and `contraction.cpp`.
+void validate_shell_block_norms(
+    const ShellBlockNorms& dn,
+    int expected_nshells,
+    std::size_t expected_nbf,
+    bool check_nbf,
+    bool check_pair_max,
+    const char* caller);
 
 bool is_psd_two_body_operator_slot(
     Operator oper,

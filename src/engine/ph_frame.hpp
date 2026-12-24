@@ -7,7 +7,7 @@
 // Direct Rys backends.
 
 #include "engine_types.hpp"
-#include "md_eri_simd.hpp"
+#include "phmd_types.hpp"
 
 #include <array>
 #include <cmath>

@@ -100,6 +100,13 @@ struct ShellBlockNorms {
 /// Computes `ShellBlockNorms` for an `nbf x nbf` row-major density matrix `D` on `basis`.
 ShellBlockNorms compute_shell_block_norms(const BasisContext& basis, const double* D);
 
+/// Computes elementwise-maximum envelope `ShellBlockNorms` across `ndens` packed
+/// `nbf x nbf` row-major density matrices `D_batch` (`[ndens, nbf, nbf]`) on `basis`.
+ShellBlockNorms compute_batch_shell_block_norms(
+    const BasisContext& basis,
+    std::size_t ndens,
+    const double* D_batch);
+
 /// Precomputed Cauchy-Schwarz self-integral bounds for a two-body operator:
 ///   - `E_{ij}      = max_{mu in i, nu in j} |(mu nu | mu nu)|` (0th order),
 ///   - `D^a_{ij,u}  = max_{mu in i, nu in j} |(d_u mu  nu | d_u mu  nu)|` (1st order, slot 0),

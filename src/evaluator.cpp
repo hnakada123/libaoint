@@ -5,6 +5,7 @@
 
 #include "evaluator_internal.hpp"
 
+#include "initialize_internal.hpp"
 #include "schwarz_internal.hpp"
 #include "shell_screening_cache.hpp"
 

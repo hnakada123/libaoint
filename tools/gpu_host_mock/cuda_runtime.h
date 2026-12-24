@@ -2,7 +2,7 @@
 //
 // Minimal host-side CUDA runtime & device intrinsic mock header used strictly
 // by `tools/verify_gpu_host.py` in CI / non-CUDA environments to compile-check
-// and link-verify all `src/gpu/*.cu`, `src/gpu/c_api_gpu.cpp`, `tests/test_gpu.cpp`,
+// and link-verify all `src/gpu/*.cu`, `src/gpu/api/c_api_gpu.cpp`, `tests/test_gpu.cpp`,
 // and `tests/test_gpu_c_api.c` translation units with GCC and Clang.
 
 #pragma once

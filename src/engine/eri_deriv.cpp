@@ -16,9 +16,7 @@
 #include "eri_dispatch.hpp"
 #include "eri_hermite_ss_deriv.hpp"
 #include "md_general.hpp"
-#include "ph_frame.hpp"
 #include "rys_direct.hpp"
-#include "simd.hpp"
 #include "translational_invariance.hpp"
 
 #include <algorithm>

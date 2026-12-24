@@ -1477,7 +1477,7 @@ def build(res):
         <h3>GPU CUDA kernel paths exercised</h3>
         <p>Evaluating shell blocks and contractions through <code>libaoint::gpu</code> exercises distinct device kernels depending on operator, angular momentum, block size, and derivative order (<a href="gpu.html#gpu-algorithms">GPU Backend Guide, Section 9.3</a>):</p>
         {li(
-            "<strong>AO-Hermite McMurchie–Davidson + 2-pass Batched DGEMM (3c/4c Coulomb &amp; RSH, d0, ℓ ≤ 4, L ≤ 12):</strong> Uses device-cached spherical/Cartesian-folded Hermite coefficients <code>E_tilde</code> and constant-top-term sparse CSR compression; small output blocks run on-chip, while larger shell sets (such as (fg|fg), (gg|gg), and multi-shell blocks) run through the built-in double-precision Batched DGEMM (<code>src/gpu/linalg.cuh</code>) and 32×32 diagonal transpose symmetrization.",
+            "<strong>AO-Hermite McMurchie–Davidson + 2-pass Batched DGEMM (3c/4c Coulomb &amp; RSH, d0, ℓ ≤ 4, L ≤ 12):</strong> Uses device-cached spherical/Cartesian-folded Hermite coefficients <code>E_tilde</code> and constant-top-term sparse CSR compression; small output blocks run on-chip, while larger shell sets (such as (fg|fg), (gg|gg), and multi-shell blocks) run through the built-in double-precision Batched DGEMM (<code>src/gpu/core/linalg.cuh</code>) and 32×32 diagonal transpose symmetrization.",
             "<strong>GPU PH-CYL Direct Rys &amp; 1-pass Direct Rys VRR (high-ℓ d0, and block/high-ℓ d1/d2):</strong> Tuples with ℓ ≥ 5 (or 4c L &gt; 12) at d0 use Pople–Hehre axial rotation with coplanar y-parity halving; derivative blocks and high-ℓ contractions use HRR-free 1-pass Direct Rys vertical recurrences.",
             "<strong>On-chip AO-Hermite MD derivative factorization (4c d1/d2 &amp; CPHF skeleton for ℓ ≤ 4, 3c d1 for ℓ<sub>aux</sub> ≤ 4, ℓ<sub>obs</sub> ≤ 3):</strong> Contracts density matrices into Hermite space on chip without global intermediate tensors, applying translational invariance and 1st/2nd Hermite derivative recurrences.",
             "<strong>General two-electron &amp; Obara–Saika one-electron kernels:</strong> Non-Coulomb two-electron operators (<code>delta</code>, Gaussian geminals, <code>r12</code>, Slater/Yukawa) use device radial-moment MD/Rys kernels; all 11 one-electron operators, grid potentials, and 3-center overlaps use device Obara–Saika / Hermite kernels.",
@@ -1499,7 +1499,7 @@ def build(res):
         <h3>検証で通る GPU CUDA カーネル群</h3>
         <p><code>libaoint::gpu</code> のブロック評価と直接縮約は、演算子・角運動量・ブロック寸法・微分次数に応じて次の CUDA カーネル群を使い分けます（詳細は <a href="gpu.html#gpu-algorithms">GPU バックエンドガイド 9.3</a>）。</p>
         {li(
-            "<strong>AO-Hermite McMurchie–Davidson 法＋2 パス Batched DGEMM（3・4 中心クーロン・距離分離、微分 0、ℓ ≤ 4、L ≤ 12）：</strong>直交↔実球面調和変換まで折り込んだ Hermite 係数キャッシュ <code>E_tilde</code> と最高次定数項の疎 CSR 分離を用い、小ブロックはオンチップ縮約、(fg|fg) や (gg|gg)・複数シェルブロックは自前の倍精度 Batched DGEMM（<code>src/gpu/linalg.cuh</code>）と 32×32 共有メモリ転置対称化カーネルで評価します。",
+            "<strong>AO-Hermite McMurchie–Davidson 法＋2 パス Batched DGEMM（3・4 中心クーロン・距離分離、微分 0、ℓ ≤ 4、L ≤ 12）：</strong>直交↔実球面調和変換まで折り込んだ Hermite 係数キャッシュ <code>E_tilde</code> と最高次定数項の疎 CSR 分離を用い、小ブロックはオンチップ縮約、(fg|fg) や (gg|gg)・複数シェルブロックは自前の倍精度 Batched DGEMM（<code>src/gpu/core/linalg.cuh</code>）と 32×32 共有メモリ転置対称化カーネルで評価します。",
             "<strong>GPU PH-CYL Direct Rys 求積と 1 パス Direct Rys 垂直漸化式（高角運動量 d0、および微分ブロック・高角運動量微分）：</strong>ℓ ≥ 5（または 4 中心で L &gt; 12）の d0 は Pople–Hehre 軸対称回転と同一平面 y パリティ半減を併用する PH-CYL Direct Rys カーネル、微分のブロック評価と高角運動量縮約は HRR を使わない 1 パス Direct Rys 垂直漸化式で評価します。",
             "<strong>オンチップ AO-Hermite MD 微分因子分解（ℓ ≤ 4 の 4 中心勾配・ヘシアン・CPHF 骨格、および ℓ<sub>aux</sub> ≤ 4・ℓ<sub>obs</sub> ≤ 3 の 3 中心勾配）：</strong>密度行列を先に Hermite 基底へ折り込み、並進不変性と 1 階・2 階 Hermite 微分漸化式でスクラッチ領域を使わずに縮約します。",
             "<strong>一般二電子核カーネルと一電子 Obara–Saika / Hermite カーネル：</strong>接触・ガウス型ジェミナル・<code>r12</code>・スレーター／湯川の各二電子演算子は一般核 MD / Rys カーネルで、一電子演算子 11 種・グリッド静電ポテンシャル・3 中心重なりは Obara–Saika / Hermite カーネルで評価・縮約します。",
@@ -1758,7 +1758,7 @@ def build(res):
         {li(
             "<strong>Sample-based and stratified integral statistics.</strong> As in the CPU report, “max” values in Sections 05–08 are maxima over stratified samples enriched in high angular momentum, not analytical bounds over every possible shell tuple.",
             "<strong>Measured on a Pascal (<code>sm_61</code>) GPU; Tensor Core <code>mma.sync</code> on <code>sm_80+</code> was not executed on this machine.</strong> "
-            "On Ampere and newer GPUs (<code>sm_80+</code>), the double-precision Batched DGEMM and RI-K outer-product kernels in <code>src/gpu/linalg.cuh</code> dispatch <code>mma.sync.aligned.m8n8k4.f64</code> instructions. "
+            "On Ampere and newer GPUs (<code>sm_80+</code>), the double-precision Batched DGEMM and RI-K outer-product kernels in <code>src/gpu/core/linalg.cuh</code> dispatch <code>mma.sync.aligned.m8n8k4.f64</code> instructions. "
             "Because FP64 Tensor Cores execute IEEE-754 round-to-nearest fused multiply-adds, the error order of magnitude is expected to be comparable, with only trailing-ULP differences from summation order, but it was not measured directly here.",
             f"<strong>Non-deterministic trailing bits in parallel reductions.</strong> "
             f"Contraction drivers accumulate contributions from concurrent thread blocks with 64-bit floating-point <code>atomicAdd</code>. "
@@ -1776,7 +1776,7 @@ def build(res):
         {li(
             "<strong>層別標本による統計です。</strong>05〜08 節の「最大」は高角運動量の組を多めに抽出した標本中での最大値であり、起こり得るすべてのシェルの組に対する理論上限ではありません。",
             "<strong>Pascal 世代（<code>sm_61</code>）1 機種での実測であり、<code>sm_80+</code> の倍精度 Tensor Core 経路はこのマシンでは実行していません。</strong>"
-            "Ampere 世代以降（<code>sm_80+</code>）では、<code>src/gpu/linalg.cuh</code> の Batched DGEMM と RI-K 外積集約が倍精度 Tensor Core 命令（<code>mma.sync.aligned.m8n8k4.f64</code>）を使います。"
+            "Ampere 世代以降（<code>sm_80+</code>）では、<code>src/gpu/core/linalg.cuh</code> の Batched DGEMM と RI-K 外積集約が倍精度 Tensor Core 命令（<code>mma.sync.aligned.m8n8k4.f64</code>）を使います。"
             "FP64 Tensor Core も IEEE 754 最近接丸めの積和演算であるため、加算順序の違いによる末尾数 ULP の差にとどまると見込まれますが、本測定機（<code>sm_61</code>）では通常の FP64 FMA 経路のみが実行されています。",
             f"<strong>並列縮約における末尾ビットの非決定性。</strong>"
             f"直接縮約ドライバは複数スレッドブロックからの寄与を倍精度の <code>atomicAdd</code> で集約します。浮動小数点加算は結合法則を満たさないため、同じ入力でも実行のたびに末尾数 ULP（表 9-2 で最大 {sci(atomic_max)}）の揺らぎが生じます。単一組のブロック評価では加算順序は決定的です。",
