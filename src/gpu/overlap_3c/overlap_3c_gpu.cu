@@ -446,13 +446,15 @@ void compute_overlap_3c_block(
             detail::Overlap3cTask* d_tasks =
                 chunk_scope.upload(all_tasks.data(), all_tasks.size());
 
-            if (n_t1 > 0) {
+            constexpr std::size_t kMaxOvlp3cLaunch = 16u * 1024u * 1024u;
+            for (std::size_t t0 = 0; t0 < n_t1; t0 += kMaxOvlp3cLaunch) {
+                const std::size_t sub = std::min(kMaxOvlp3cLaunch, n_t1 - t0);
                 const unsigned int grid = static_cast<unsigned int>(
-                    (n_t1 + detail::kOverlap3cBlockThreads - 1u) /
+                    (sub + detail::kOverlap3cBlockThreads - 1u) /
                     detail::kOverlap3cBlockThreads);
                 detail::overlap_3c_tier1_kernel<<<
                     grid, detail::kOverlap3cBlockThreads, 0, stream>>>(
-                    deriv, d_tasks, static_cast<int>(n_t1),
+                    deriv, d_tasks + t0, static_cast<int>(sub),
                     cache1.d_shells.data(), cache1.d_prims.data(),
                     cache2.d_shells.data(), cache2.d_prims.data(),
                     cache3.d_shells.data(), cache3.d_prims.data(),
@@ -461,8 +463,8 @@ void compute_overlap_3c_block(
             }
 
             if (n_t2 > 0) {
-                const unsigned int grid = std::min(
-                    static_cast<unsigned int>(n_t2), max_tier2_blocks);
+                const unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_tier2_blocks)));
                 std::size_t stride = 0;
                 double* cart_scr = nullptr;
                 double* xform_scr = nullptr;
@@ -474,15 +476,20 @@ void compute_overlap_3c_block(
                     xform_scr = chunk_scope.alloc<double>(
                         static_cast<std::size_t>(grid) * stride);
                 }
-                detail::overlap_3c_tier2_kernel<<<
-                    grid, detail::kOverlap3cBlockThreads, 0, stream>>>(
-                    deriv, d_tasks + n_t1, static_cast<int>(n_t2),
-                    cache1.d_shells.data(), cache1.d_prims.data(),
-                    cache2.d_shells.data(), cache2.d_prims.data(),
-                    cache3.d_shells.data(), cache3.d_prims.data(),
-                    prescale, tables_view, n2, n3, chunk_vol,
-                    cart_scr, xform_scr, stride, d_out);
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                for (std::size_t t0 = 0; t0 < n_t2; t0 += kMaxOvlp3cLaunch) {
+                    const std::size_t sub = std::min(kMaxOvlp3cLaunch, n_t2 - t0);
+                    const unsigned int sub_grid = static_cast<unsigned int>(
+                        std::min<std::size_t>(sub, static_cast<std::size_t>(grid)));
+                    detail::overlap_3c_tier2_kernel<<<
+                        sub_grid, detail::kOverlap3cBlockThreads, 0, stream>>>(
+                        deriv, d_tasks + n_t1 + t0, static_cast<int>(sub),
+                        cache1.d_shells.data(), cache1.d_prims.data(),
+                        cache2.d_shells.data(), cache2.d_prims.data(),
+                        cache3.d_shells.data(), cache3.d_prims.data(),
+                        prescale, tables_view, n2, n3, chunk_vol,
+                        cart_scr, xform_scr, stride, d_out);
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                }
             }
         }
 

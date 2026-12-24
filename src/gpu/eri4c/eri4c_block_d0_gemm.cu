@@ -75,7 +75,7 @@ void eri4c_d0_gemm_pass1_w_kernel(
     __shared__ std::uint8_t s_active_in[kTileIn];
     __shared__ std::uint8_t s_is_active[kTileIn];
     __shared__ std::uint8_t s_batch_w[RSlots];
-    __shared__ std::uint8_t s_batch_ii[RSlots];
+    __shared__ int s_batch_ii[RSlots];
     __shared__ std::uint8_t s_wave_w[kTileIn];
     __shared__ std::uint8_t s_wave_b0[kTileIn];
     __shared__ std::uint8_t s_wave_b1[kTileIn];
@@ -221,7 +221,7 @@ void eri4c_d0_gemm_pass1_w_kernel(
                     const int first_flag = (cii == 0) ? 1 : 0;
                     while (cii < np_i && bc < RSlots) {
                         s_batch_w[bc] = static_cast<std::uint8_t>(cw);
-                        s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                        s_batch_ii[bc] = cii;
                         ++bc;
                         ++cii;
                     }

@@ -419,7 +419,7 @@ void eri4c_block_d0_hermite_multi_out_kernel(
     __shared__ std::uint8_t s_active_in[32];
     __shared__ std::uint8_t s_pair_mask[32];
     __shared__ std::uint8_t s_batch_w[kInBatchCap];
-    __shared__ std::uint8_t s_batch_ii[kInBatchCap];
+    __shared__ int s_batch_ii[kInBatchCap];
     __shared__ std::uint8_t s_grp_w[kInBatchCap];
     __shared__ std::uint8_t s_grp_b0[kInBatchCap];
     __shared__ std::uint8_t s_grp_b1[kInBatchCap];
@@ -591,7 +591,7 @@ void eri4c_block_d0_hermite_multi_out_kernel(
                         const int b_start = bc;
                         while (cii < np_i && bc < kInBatchCap) {
                             s_batch_w[bc] = static_cast<std::uint8_t>(cw);
-                            s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                            s_batch_ii[bc] = cii;
                             ++bc;
                             ++cii;
                         }

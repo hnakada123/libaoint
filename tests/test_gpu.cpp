@@ -5649,6 +5649,251 @@ void test_fock_deriv1_vjp_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_security_audit_remediations_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gws(0, gpu::FallbackPolicy::error);
+    Workspace cws(16384);
+
+    auto ref_4c_block = [&](const Evaluator& ev,
+                            int s1_b, int s1_e, int s2_b, int s2_e,
+                            int s3_b, int s3_e, int s4_b, int s4_e,
+                            std::vector<double>& out_ref) {
+        const BasisContext& b_ctx = ev.bra_basis();
+        const BasisContext& k_ctx = ev.ket_basis();
+        const auto& b_off = b_ctx.shell2bf();
+        const auto& k_off = k_ctx.shell2bf();
+        const std::size_t bf1 = b_off[static_cast<std::size_t>(s1_b)];
+        const std::size_t bf2 = b_off[static_cast<std::size_t>(s2_b)];
+        const std::size_t bf3 = k_off[static_cast<std::size_t>(s3_b)];
+        const std::size_t bf4 = k_off[static_cast<std::size_t>(s4_b)];
+        const std::size_t n1 = b_ctx.shell_range_nbf(s1_b, s1_e);
+        const std::size_t n2 = b_ctx.shell_range_nbf(s2_b, s2_e);
+        const std::size_t n3 = k_ctx.shell_range_nbf(s3_b, s3_e);
+        const std::size_t n4 = k_ctx.shell_range_nbf(s4_b, s4_e);
+        const std::size_t nsets = ev.nshellsets();
+        const std::size_t vol = n1 * n2 * n3 * n4;
+        out_ref.assign(nsets * vol, 0.0);
+        std::vector<double> tile(ev.max_buffer_size(), 0.0);
+        for (int i1 = s1_b; i1 < s1_e; ++i1) {
+            const std::size_t sz1 = b_ctx.shell_size(i1);
+            const std::size_t r1 = b_off[static_cast<std::size_t>(i1)] - bf1;
+            for (int i2 = s2_b; i2 < s2_e; ++i2) {
+                const std::size_t sz2 = b_ctx.shell_size(i2);
+                const std::size_t r2 = b_off[static_cast<std::size_t>(i2)] - bf2;
+                for (int i3 = s3_b; i3 < s3_e; ++i3) {
+                    const std::size_t sz3 = k_ctx.shell_size(i3);
+                    const std::size_t r3 = k_off[static_cast<std::size_t>(i3)] - bf3;
+                    for (int i4 = s4_b; i4 < s4_e; ++i4) {
+                        if (!ev.compute2(i1, i2, i3, i4, tile.data(), cws, 0.0)) continue;
+                        const std::size_t sz4 = k_ctx.shell_size(i4);
+                        const std::size_t r4 = k_off[static_cast<std::size_t>(i4)] - bf4;
+                        const std::size_t bsz = sz1 * sz2 * sz3 * sz4;
+                        for (std::size_t set = 0; set < nsets; ++set) {
+                            double* dst = out_ref.data() + set * vol;
+                            const double* src = tile.data() + set * bsz;
+                            for (std::size_t a = 0; a < sz1; ++a) {
+                                for (std::size_t b = 0; b < sz2; ++b) {
+                                    for (std::size_t c = 0; c < sz3; ++c) {
+                                        std::copy_n(
+                                            src + ((a * sz2 + b) * sz3 + c) * sz4,
+                                            sz4,
+                                            dst + (((r1 + a) * n2 + (r2 + b)) * n3 + (r3 + c)) * n4 + r4);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // 1. [C-1] 4c d2 `(gg|gg)` block evaluation (prod_ext = 1715 > old smem cap 1365)
+    {
+        const std::vector<Shell> sh{
+            Shell{{1.25}, {{4, true, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{0.95}, {{4, true, {1.0}}}, {0.8, -0.4, 0.3}},
+        };
+        const BasisContext ctx(sh, std::vector<int>{0, 1});
+        Evaluator ev(ctx, Operator::coulomb, 2, 0.0);
+        const std::size_t ncomp = ev.nshellsets() * 9u * 9u * 9u * 9u;
+        std::vector<double> gpu_out(ncomp, 0.0), cpu_out;
+        gpu::compute4c_block(ev, 0, 1, 1, 2, 0, 1, 1, 2, gpu_out.data(), gws, 0.0);
+        ref_4c_block(ev, 0, 1, 1, 2, 0, 1, 1, 2, cpu_out);
+        for (std::size_t k = 0; k < ncomp; ++k) {
+            st.check(gpu_out[k], cpu_out[k], 1e-10, 1e-10, "[C-1] 4c d2 (gg|gg) vs CPU");
+        }
+    }
+
+    // 2. [C-2] 4c d0 with nprim_pairs = 17 * 17 = 289 >= 256 (must not truncate uint8_t / hang)
+    {
+        std::vector<double> alphas(17), coeffs(17);
+        for (int k = 0; k < 17; ++k) {
+            alphas[static_cast<std::size_t>(k)] = 0.25 + 0.35 * static_cast<double>(k);
+            coeffs[static_cast<std::size_t>(k)] = 0.08 / (1.0 + 0.1 * static_cast<double>(k));
+        }
+        const std::vector<Shell> sh{
+            Shell{alphas, {{1, false, coeffs}}, {0.0, 0.0, 0.0}},
+            Shell{alphas, {{2, false, coeffs}}, {0.7, -0.3, 0.5}},
+        };
+        const BasisContext ctx(sh, std::vector<int>{0, 1});
+        Evaluator ev(ctx, Operator::coulomb, 0, 0.0);
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t total = nbf * nbf * nbf * nbf;
+        std::vector<double> gpu_out(total, 0.0), cpu_out;
+        gpu::compute4c_block(ev, 0, 2, 0, 2, 0, 2, 0, 2, gpu_out.data(), gws, 0.0);
+        ref_4c_block(ev, 0, 2, 0, 2, 0, 2, 0, 2, cpu_out);
+        for (std::size_t k = 0; k < total; ++k) {
+            st.check(gpu_out[k], cpu_out[k], 1e-11, 1e-11, "[C-2] 4c d0 17-prim (289 pairs) vs CPU");
+        }
+    }
+
+    // 3. [H-6] 4c d0 mid-cached Cartesian `(p,s|f,f)` & `(p,s|g,f)` (ket dim 100 / 150 > 96)
+    {
+        const std::vector<Shell> sh{
+            Shell{{1.3}, {{1, false, {1.0}}}, {0.0, 0.0, 0.0}},   // 0: p (3)
+            Shell{{1.1}, {{0, false, {1.0}}}, {0.5, 0.2, -0.3}},  // 1: s (1)
+            Shell{{0.9}, {{3, false, {1.0}}}, {-0.4, 0.6, 0.1}},  // 2: f (10)
+            Shell{{0.8}, {{4, false, {1.0}}}, {0.3, -0.5, 0.7}},  // 3: g (15)
+        };
+        const BasisContext ctx(sh, std::vector<int>{0, 1, 2, 3});
+        Evaluator ev(ctx, Operator::coulomb, 0, 0.0);
+        {
+            std::vector<double> gpu_out(3u * 1u * 10u * 10u, 0.0), cpu_out;
+            gpu::compute4c_block(ev, 0, 1, 1, 2, 2, 3, 2, 3, gpu_out.data(), gws, 0.0);
+            ref_4c_block(ev, 0, 1, 1, 2, 2, 3, 2, 3, cpu_out);
+            for (std::size_t k = 0; k < gpu_out.size(); ++k) {
+                st.check(gpu_out[k], cpu_out[k], 1e-11, 1e-11, "[H-6] 4c d0 (p,s|f,f) all 100 cols");
+            }
+        }
+        {
+            std::vector<double> gpu_out(3u * 1u * 15u * 10u, 0.0), cpu_out;
+            gpu::compute4c_block(ev, 0, 1, 1, 2, 3, 4, 2, 3, gpu_out.data(), gws, 0.0);
+            ref_4c_block(ev, 0, 1, 1, 2, 3, 4, 2, 3, cpu_out);
+            for (std::size_t k = 0; k < gpu_out.size(); ++k) {
+                st.check(gpu_out[k], cpu_out[k], 1e-11, 1e-11, "[H-6] 4c d0 (p,s|g,f) all 150 cols");
+            }
+        }
+    }
+
+    // 4. [H-1] & [M-4] GPU grid potential overflow guard & grids/out overlap rejection
+    {
+        const Shell s0{{1.4}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}};
+        const BasisContext ctx(std::vector<Shell>{s0}, std::vector<int>{0});
+        GridPotentialEngine gpe(0, 0);
+        const std::size_t huge_ng = std::numeric_limits<std::size_t>::max() / 4u;
+        const std::array<double, 3> pt{{0.2, -0.3, 0.4}};
+        const double D1 = 1.0;
+        double out1 = 0.0;
+        expect_throws<std::overflow_error>(
+            [&] { gpu::compute_grid_potential(gpe, s0, s0, &pt, huge_ng, &out1, gws); },
+            "[H-1] compute_grid_potential rejects overflowing ngrids before reading grids");
+        expect_throws<std::overflow_error>(
+            [&] {
+                gpu::contract_grid_potential_to_grids(gpe, ctx, &D1, &pt, huge_ng, &out1, gws);
+            },
+            "[H-1] contract_grid_potential_to_grids rejects overflowing ngrids before reading grids");
+
+        std::array<double, 3> overlap_buf{{0.2, -0.3, 0.4}};
+        expect_throws<std::invalid_argument>(
+            [&] {
+                gpu::compute_grid_potential(
+                    gpe, s0, s0, &overlap_buf, 1u, overlap_buf.data(), gws);
+            },
+            "[M-4] compute_grid_potential rejects overlapping grids and out buffers");
+    }
+
+    // 5. [H-3] & [H-5] contract_2c_deriv1/2 & contract_3c_deriv1 validation
+    {
+        const std::vector<Shell> sh2{
+            Shell{{1.4}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}},
+            Shell{{0.9}, {{1, false, {1.0}}}, {0.7, -0.2, 0.3}},
+        };
+        const BasisContext ctx2(sh2, std::vector<int>{0, 1});
+        const BasisContext ctx1(std::vector<Shell>{sh2[0]}, std::vector<int>{0});
+        const double D_small[1] = {1.0};
+        const ShellBlockNorms bad_norms = compute_shell_block_norms(ctx1, D_small);
+
+        const std::size_t nbf2 = ctx2.nbf();
+        std::vector<double> D2(nbf2 * nbf2, 0.25);
+        std::vector<double> grad(6u, 7.0);
+        std::vector<double> hess(36u, 7.0);
+        Evaluator ev2c1(ctx2, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xs);
+        Evaluator ev2c2(ctx2, Operator::coulomb, 2, 0.0, default_parameters{}, BraKet::xs_xs);
+
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_2c_deriv1(ev2c1, D2.data(), grad.data(), gws, 0.0, &bad_norms); },
+            "[H-3] contract_2c_deriv1 rejects undersized ShellBlockNorms");
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_2c_deriv2(ev2c2, D2.data(), hess.data(), gws, 0.0, &bad_norms); },
+            "[H-3] contract_2c_deriv2 rejects undersized ShellBlockNorms");
+
+        std::vector<double> alias_buf(36u, 0.5);
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_2c_deriv1(ev2c1, alias_buf.data(), alias_buf.data(), gws, 0.0); },
+            "[H-3] contract_2c_deriv1 rejects aliased D_aux/grad_out");
+        st.check(alias_buf[0], 0.5, 0.0, 0.0, "[H-3] aliased D_aux not clobbered before throw");
+
+        std::vector<double> D_nan = D2;
+        D_nan[0] = std::numeric_limits<double>::quiet_NaN();
+        const ShellBlockNorms good_norms = compute_shell_block_norms(ctx2, D2.data());
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_2c_deriv1(ev2c1, D_nan.data(), grad.data(), gws, 0.0, &good_norms); },
+            "[H-3] contract_2c_deriv1 rejects NaN D_aux even with valid dnorms");
+        st.check(grad[0], 7.0, 0.0, 0.0, "[H-3] grad_out not clobbered on NaN D_aux");
+
+        Evaluator ev3c1(ctx2, ctx2, Operator::coulomb, 1, 0.0, default_parameters{}, BraKet::xs_xx);
+        std::vector<double> c_aux(nbf2, 0.5);
+        expect_throws<std::invalid_argument>(
+            [&] {
+                gpu::contract_3c_deriv1(
+                    ev3c1, c_aux.data(), D_nan.data(), grad.data(), gws, 0.0, &good_norms);
+            },
+            "[H-5] contract_3c_deriv1 rejects NaN D even when valid dnorms is provided");
+    }
+
+    // 6. [M-4] Workspace cache invalidation across changed SchwarzBounds / operator on reused Workspace
+    {
+        const std::vector<Shell> sh{
+            Shell{{1.6, 0.5}, {{0, false, {0.6, 0.5}}}, {0.0, 0.0, 0.0}},
+            Shell{{1.0}, {{1, false, {1.0}}}, {0.8, -0.4, 0.3}},
+            Shell{{0.75}, {{2, true, {1.0}}}, {-0.5, 0.6, -0.2}},
+        };
+        const BasisContext ctx(sh, std::vector<int>{0, 1, 2});
+        const std::size_t nbf = ctx.nbf();
+        std::vector<double> D(nbf * nbf, 0.0);
+        for (std::size_t i = 0; i < nbf; ++i) {
+            for (std::size_t j = 0; j < nbf; ++j) {
+                D[i * nbf + j] = 0.1 * std::cos(0.5 * static_cast<double>(i + j + 1));
+            }
+        }
+        std::vector<double> J1(nbf * nbf, 0.0), K1(nbf * nbf, 0.0);
+        {
+            SchwarzBounds sb1(ctx, Operator::erfc_coulomb, 0, 2.5);
+            Evaluator ev1(ctx, Operator::erfc_coulomb, 0, 0.0, 2.5);
+            ev1.set_schwarz_bounds(&sb1);
+            gpu::contract_fock(ev1, D.data(), J1.data(), K1.data(), gws, 1e-12);
+        }
+        // Reuse same Workspace with Coulomb (much larger integrals than erfc(2.5))
+        SchwarzBounds sb2(ctx, Operator::coulomb, 0);
+        Evaluator ev2(ctx, Operator::coulomb, 0, 0.0);
+        ev2.set_schwarz_bounds(&sb2);
+        std::vector<double> J2(nbf * nbf, 0.0), K2(nbf * nbf, 0.0);
+        std::vector<double> J_ref(nbf * nbf, 0.0), K_ref(nbf * nbf, 0.0);
+        gpu::contract_fock(ev2, D.data(), J2.data(), K2.data(), gws, 1e-12);
+        contract_fock(ev2, D.data(), J_ref.data(), K_ref.data(), cws, 0.0);
+        for (std::size_t k = 0; k < nbf * nbf; ++k) {
+            st.check(J2[k], J_ref[k], 1e-11, 1e-11, "[M-4] Workspace reused across SchwarzBounds J");
+            st.check(K2[k], K_ref[k], 1e-11, 1e-11, "[M-4] Workspace reused across SchwarzBounds K");
+        }
+    }
+
+    st.report("GPU Security Audit Remediations ([C-1],[C-2],[H-1],[H-3],[H-5],[H-6],[M-4])");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -5686,6 +5931,7 @@ int main()
     test_step1_audit_bugfix_regressions_gpu();
     test_fock_ctop_chunked_etilde_and_wigner_so3_gpu();
     test_fock_deriv1_vjp_gpu();
+    test_security_audit_remediations_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

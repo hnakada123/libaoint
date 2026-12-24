@@ -469,7 +469,7 @@ __global__ __launch_bounds__(128, 2) void df_3c_contract_d1_hermite_4warp_kernel
             my_w_l1 += std::abs(wv);
         }
         my_w_l1 = warp_reduce_sum_f64(my_w_l1);
-        if (!(__shfl_sync(kFullMask, my_w_l1, 0) > 0.0)) continue;
+        if (__shfl_sync(kFullMask, my_w_l1, 0) == 0.0) continue;
 
         double my_c_l1 = 0.0;
         const auto bf_p = static_cast<std::size_t>(sp.bf_offset);
@@ -477,7 +477,7 @@ __global__ __launch_bounds__(128, 2) void df_3c_contract_d1_hermite_4warp_kernel
             my_c_l1 += std::abs(gpu_ldg(d_c_aux + bf_p + static_cast<std::size_t>(a)));
         }
         my_c_l1 = warp_reduce_sum_f64(my_c_l1);
-        if (!(__shfl_sync(kFullMask, my_c_l1, 0) > 0.0)) continue;
+        if (__shfl_sync(kFullMask, my_c_l1, 0) == 0.0) continue;
 
         const bool obs_same_atom = (s_hi.atom == s_lo.atom);
         const bool diff2 = (s_lo.l < s_hi.l);
@@ -750,7 +750,6 @@ void contract_3c_deriv_common(
             throw std::invalid_argument(
                 std::string(caller) + ": input and output buffers must not overlap");
         }
-        std::fill_n(out_buf, out_len, 0.0);
     }
     if (naux > 0 && c_aux == nullptr) {
         throw std::invalid_argument(std::string(caller) + ": null c_aux buffer");
@@ -760,6 +759,11 @@ void contract_3c_deriv_common(
     }
     if (dnorms != nullptr) {
         detail::validate_shell_block_norms(*dnorms, obs_basis, caller);
+    }
+    detail::validate_host_finite(c_aux, naux, "c_aux", caller);
+    detail::validate_host_finite(D, nbf2, "D", caller);
+    if (out_len > 0) {
+        std::fill_n(out_buf, out_len, 0.0);
     }
     if (out_len == 0 || naux == 0 || nbf == 0) return;
 
@@ -919,7 +923,8 @@ void contract_3c_deriv_common(
         const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
         const double w_l1 =
             ((kp.i == kp.j) ? 1.0 : 2.0) *
-            dn_ptr->pair_l1[static_cast<std::size_t>(kp.i * nsh_obs + kp.j)];
+            dn_ptr->pair_l1[static_cast<std::size_t>(kp.i) * static_cast<std::size_t>(nsh_obs) +
+                            static_cast<std::size_t>(kp.j)];
         if (!(w_l1 > 0.0)) continue;
 
         const int ai = obs_basis.shell_atom(kp.i);

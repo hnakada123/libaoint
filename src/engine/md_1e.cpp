@@ -103,11 +103,30 @@ inline void transpose_square_1d_table(
 }
 
 template <bool IsKinetic, int DerivOrder, int MaxDim, class Val>
+struct OvlpKinWork {
+    using Table = Val[MaxDim + 1][MaxDim + 1];
+    Table S0[3];
+    std::conditional_t<(DerivOrder >= 1), Table, Unused1eTable> S1[3];
+    std::conditional_t<(DerivOrder >= 2), Table, Unused1eTable> S2[3];
+    std::conditional_t<IsKinetic, Table, Unused1eTable> D0[3];
+    std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> D1[3];
+    std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> D2[3];
+    Table tS0;
+    std::conditional_t<(DerivOrder >= 1), Table, Unused1eTable> tS1;
+    std::conditional_t<(DerivOrder >= 2), Table, Unused1eTable> tS2;
+    std::conditional_t<IsKinetic, Table, Unused1eTable> tD0;
+    std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> tD1;
+    std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> tD2;
+    OvlpKin1dEScratch<IsKinetic, DerivOrder, MaxDim, Val> e1d;
+};
+
+template <bool IsKinetic, int DerivOrder, int MaxDim, class Val>
 inline void eval_ovlp_kin_batch_dim(
     int la, int lb, int na, int nb, int X,
     Val pref, Val sigma, Val alpha, Val beta,
     const Val pa[3], const Val pb[3],
-    Val* const dst_sets[]) noexcept
+    Val* const dst_sets[],
+    OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Val>* arena_work) noexcept
 {
     if constexpr (!IsKinetic && DerivOrder == 0 && MaxDim <= 2) {
         if (la <= 1 && lb <= 1) {
@@ -147,99 +166,137 @@ inline void eval_ovlp_kin_batch_dim(
     const Val wb_pos = beta * two_sigma;
     const Val two_mu = (Val(2.0) * alpha) * wb_pos;
 
-    using Table = Val[MaxDim + 1][MaxDim + 1];
-    Table S0[3];
-    std::conditional_t<(DerivOrder >= 1), Table, Unused1eTable> S1[3];
-    std::conditional_t<(DerivOrder >= 2), Table, Unused1eTable> S2[3];
-    std::conditional_t<IsKinetic, Table, Unused1eTable> D0[3];
-    std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> D1[3];
-    std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> D2[3];
-
-    for (int ax = 0; ax < 3; ++ax) {
-        const Val ga = (Val(2.0) * alpha) * pa[ax];
-        const Val gb = (Val(2.0) * beta) * pb[ax];
-        if (X == 0) {
-            eval_ovlp_kin_1d_a_tables<IsKinetic, DerivOrder, MaxDim, Val, Unused1eTable>(
-                la, lb, sigma, pa[ax], pb[ax], wa_pos, wb_pos, ga, gb, two_mu,
-                S0[ax], S1[ax], S2[ax], D0[ax], D1[ax], D2[ax]);
-        } else {
-            Table tS0{};
-            std::conditional_t<(DerivOrder >= 1), Table, Unused1eTable> tS1{};
-            std::conditional_t<(DerivOrder >= 2), Table, Unused1eTable> tS2{};
-            std::conditional_t<IsKinetic, Table, Unused1eTable> tD0{};
-            std::conditional_t<(IsKinetic && DerivOrder >= 1), Table, Unused1eTable> tD1{};
-            std::conditional_t<(IsKinetic && DerivOrder >= 2), Table, Unused1eTable> tD2{};
-            eval_ovlp_kin_1d_a_tables<IsKinetic, DerivOrder, MaxDim, Val, Unused1eTable>(
-                lb, la, sigma, pb[ax], pa[ax], wb_pos, wa_pos, gb, ga, two_mu,
-                tS0, tS1, tS2, tD0, tD1, tD2);
-            transpose_square_1d_table(la, lb, tS0, S0[ax]);
-            if constexpr (DerivOrder >= 1) transpose_square_1d_table(la, lb, tS1, S1[ax]);
-            if constexpr (DerivOrder >= 2) transpose_square_1d_table(la, lb, tS2, S2[ax]);
-            if constexpr (IsKinetic) {
-                transpose_square_1d_table(la, lb, tD0, D0[ax]);
-                if constexpr (DerivOrder >= 1) transpose_square_1d_table(la, lb, tD1, D1[ax]);
-                if constexpr (DerivOrder >= 2) transpose_square_1d_table(la, lb, tD2, D2[ax]);
-            }
-        }
-    }
-
-    const auto comps_a = cca_components(la);
-    const auto comps_b = cca_components(lb);
-
-    for (int ia = 0; ia < na; ++ia) {
-        const auto ca = comps_a[static_cast<std::size_t>(ia)];
-        const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
-        const std::size_t row_off = static_cast<std::size_t>(ia) * nb;
-
-        for (int ib = 0; ib < nb; ++ib) {
-            const auto cb = comps_b[static_cast<std::size_t>(ib)];
-            const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
-            const std::size_t idx = row_off + static_cast<std::size_t>(ib);
-
-            const Val sx0 = S0[0][ix][jx], sy0 = S0[1][iy][jy], sz0 = S0[2][iz][jz];
-
-            if constexpr (!IsKinetic) {
-                if constexpr (DerivOrder == 0) {
-                    dst_sets[0][idx] += pref * (sx0 * sy0 * sz0);
-                } else if constexpr (DerivOrder == 1) {
-                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
-                    dst_sets[0][idx] += pref * (sx1 * sy0 * sz0);
-                    dst_sets[1][idx] += pref * (sx0 * sy1 * sz0);
-                    dst_sets[2][idx] += pref * (sx0 * sy0 * sz1);
-                } else {
-                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
-                    const Val sx2 = S2[0][ix][jx], sy2 = S2[1][iy][jy], sz2 = S2[2][iz][jz];
-                    dst_sets[0][idx] += pref * (sx2 * sy0 * sz0);
-                    dst_sets[1][idx] += pref * (sx1 * sy1 * sz0);
-                    dst_sets[2][idx] += pref * (sx1 * sy0 * sz1);
-                    dst_sets[3][idx] += pref * (sx0 * sy2 * sz0);
-                    dst_sets[4][idx] += pref * (sx0 * sy1 * sz1);
-                    dst_sets[5][idx] += pref * (sx0 * sy0 * sz2);
-                }
+    constexpr bool kUseArenaWork = (MaxDim > 2 || DerivOrder >= 1);
+    auto run_with_work = [&](OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Val>& work) noexcept {
+        for (int ax = 0; ax < 3; ++ax) {
+            const Val ga = (Val(2.0) * alpha) * pa[ax];
+            const Val gb = (Val(2.0) * beta) * pb[ax];
+            if (X == 0) {
+                eval_ovlp_kin_1d_a_tables<IsKinetic, DerivOrder, MaxDim, Val, Unused1eTable>(
+                    la, lb, sigma, pa[ax], pb[ax], wa_pos, wb_pos, ga, gb, two_mu,
+                    work.e1d,
+                    work.S0[ax], work.S1[ax], work.S2[ax], work.D0[ax], work.D1[ax], work.D2[ax]);
             } else {
-                const Val dx0 = D0[0][ix][jx], dy0 = D0[1][iy][jy], dz0 = D0[2][iz][jz];
-                if constexpr (DerivOrder == 0) {
-                    dst_sets[0][idx] += pref * (dx0 * sy0 * sz0 + sx0 * dy0 * sz0 + sx0 * sy0 * dz0);
-                } else if constexpr (DerivOrder == 1) {
-                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
-                    const Val dx1 = D1[0][ix][jx], dy1 = D1[1][iy][jy], dz1 = D1[2][iz][jz];
-                    dst_sets[0][idx] += pref * (dx1 * sy0 * sz0 + sx1 * (dy0 * sz0 + sy0 * dz0));
-                    dst_sets[1][idx] += pref * (dy1 * sx0 * sz0 + sy1 * (dx0 * sz0 + sx0 * dz0));
-                    dst_sets[2][idx] += pref * (dz1 * sx0 * sy0 + sz1 * (dx0 * sy0 + sx0 * dy0));
-                } else {
-                    const Val sx1 = S1[0][ix][jx], sy1 = S1[1][iy][jy], sz1 = S1[2][iz][jz];
-                    const Val sx2 = S2[0][ix][jx], sy2 = S2[1][iy][jy], sz2 = S2[2][iz][jz];
-                    const Val dx1 = D1[0][ix][jx], dy1 = D1[1][iy][jy], dz1 = D1[2][iz][jz];
-                    const Val dx2 = D2[0][ix][jx], dy2 = D2[1][iy][jy], dz2 = D2[2][iz][jz];
-                    dst_sets[0][idx] += pref * (dx2 * sy0 * sz0 + sx2 * (dy0 * sz0 + sy0 * dz0));
-                    dst_sets[1][idx] += pref * (dx1 * sy1 * sz0 + sx1 * dy1 * sz0 + sx1 * sy1 * dz0);
-                    dst_sets[2][idx] += pref * (dx1 * sy0 * sz1 + sx1 * dy0 * sz1 + sx1 * sy0 * dz1);
-                    dst_sets[3][idx] += pref * (dy2 * sx0 * sz0 + sy2 * (dx0 * sz0 + sx0 * dz0));
-                    dst_sets[4][idx] += pref * (dx0 * sy1 * sz1 + sx0 * dy1 * sz1 + sx0 * sy1 * dz1);
-                    dst_sets[5][idx] += pref * (dz2 * sx0 * sy0 + sz2 * (dx0 * sy0 + sx0 * dy0));
+                eval_ovlp_kin_1d_a_tables<IsKinetic, DerivOrder, MaxDim, Val, Unused1eTable>(
+                    lb, la, sigma, pb[ax], pa[ax], wb_pos, wa_pos, gb, ga, two_mu,
+                    work.e1d,
+                    work.tS0, work.tS1, work.tS2, work.tD0, work.tD1, work.tD2);
+                transpose_square_1d_table(la, lb, work.tS0, work.S0[ax]);
+                if constexpr (DerivOrder >= 1) {
+                    transpose_square_1d_table(la, lb, work.tS1, work.S1[ax]);
+                }
+                if constexpr (DerivOrder >= 2) {
+                    transpose_square_1d_table(la, lb, work.tS2, work.S2[ax]);
+                }
+                if constexpr (IsKinetic) {
+                    transpose_square_1d_table(la, lb, work.tD0, work.D0[ax]);
+                    if constexpr (DerivOrder >= 1) {
+                        transpose_square_1d_table(la, lb, work.tD1, work.D1[ax]);
+                    }
+                    if constexpr (DerivOrder >= 2) {
+                        transpose_square_1d_table(la, lb, work.tD2, work.D2[ax]);
+                    }
                 }
             }
         }
+
+        const auto comps_a = cca_components(la);
+        const auto comps_b = cca_components(lb);
+
+        for (int ia = 0; ia < na; ++ia) {
+            const auto ca = comps_a[static_cast<std::size_t>(ia)];
+            const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
+            const std::size_t row_off = static_cast<std::size_t>(ia) * nb;
+
+            for (int ib = 0; ib < nb; ++ib) {
+                const auto cb = comps_b[static_cast<std::size_t>(ib)];
+                const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
+                const std::size_t idx = row_off + static_cast<std::size_t>(ib);
+
+                const Val sx0 = work.S0[0][ix][jx];
+                const Val sy0 = work.S0[1][iy][jy];
+                const Val sz0 = work.S0[2][iz][jz];
+
+                if constexpr (!IsKinetic) {
+                    if constexpr (DerivOrder == 0) {
+                        dst_sets[0][idx] += pref * (sx0 * sy0 * sz0);
+                    } else if constexpr (DerivOrder == 1) {
+                        const Val sx1 = work.S1[0][ix][jx];
+                        const Val sy1 = work.S1[1][iy][jy];
+                        const Val sz1 = work.S1[2][iz][jz];
+                        dst_sets[0][idx] += pref * (sx1 * sy0 * sz0);
+                        dst_sets[1][idx] += pref * (sx0 * sy1 * sz0);
+                        dst_sets[2][idx] += pref * (sx0 * sy0 * sz1);
+                    } else {
+                        const Val sx1 = work.S1[0][ix][jx];
+                        const Val sy1 = work.S1[1][iy][jy];
+                        const Val sz1 = work.S1[2][iz][jz];
+                        const Val sx2 = work.S2[0][ix][jx];
+                        const Val sy2 = work.S2[1][iy][jy];
+                        const Val sz2 = work.S2[2][iz][jz];
+                        dst_sets[0][idx] += pref * (sx2 * sy0 * sz0);
+                        dst_sets[1][idx] += pref * (sx1 * sy1 * sz0);
+                        dst_sets[2][idx] += pref * (sx1 * sy0 * sz1);
+                        dst_sets[3][idx] += pref * (sx0 * sy2 * sz0);
+                        dst_sets[4][idx] += pref * (sx0 * sy1 * sz1);
+                        dst_sets[5][idx] += pref * (sx0 * sy0 * sz2);
+                    }
+                } else {
+                    const Val dx0 = work.D0[0][ix][jx];
+                    const Val dy0 = work.D0[1][iy][jy];
+                    const Val dz0 = work.D0[2][iz][jz];
+                    if constexpr (DerivOrder == 0) {
+                        dst_sets[0][idx] +=
+                            pref * (dx0 * sy0 * sz0 + sx0 * dy0 * sz0 + sx0 * sy0 * dz0);
+                    } else if constexpr (DerivOrder == 1) {
+                        const Val sx1 = work.S1[0][ix][jx];
+                        const Val sy1 = work.S1[1][iy][jy];
+                        const Val sz1 = work.S1[2][iz][jz];
+                        const Val dx1 = work.D1[0][ix][jx];
+                        const Val dy1 = work.D1[1][iy][jy];
+                        const Val dz1 = work.D1[2][iz][jz];
+                        dst_sets[0][idx] +=
+                            pref * (dx1 * sy0 * sz0 + sx1 * (dy0 * sz0 + sy0 * dz0));
+                        dst_sets[1][idx] +=
+                            pref * (dy1 * sx0 * sz0 + sy1 * (dx0 * sz0 + sx0 * dz0));
+                        dst_sets[2][idx] +=
+                            pref * (dz1 * sx0 * sy0 + sz1 * (dx0 * sy0 + sx0 * dy0));
+                    } else {
+                        const Val sx1 = work.S1[0][ix][jx];
+                        const Val sy1 = work.S1[1][iy][jy];
+                        const Val sz1 = work.S1[2][iz][jz];
+                        const Val sx2 = work.S2[0][ix][jx];
+                        const Val sy2 = work.S2[1][iy][jy];
+                        const Val sz2 = work.S2[2][iz][jz];
+                        const Val dx1 = work.D1[0][ix][jx];
+                        const Val dy1 = work.D1[1][iy][jy];
+                        const Val dz1 = work.D1[2][iz][jz];
+                        const Val dx2 = work.D2[0][ix][jx];
+                        const Val dy2 = work.D2[1][iy][jy];
+                        const Val dz2 = work.D2[2][iz][jz];
+                        dst_sets[0][idx] +=
+                            pref * (dx2 * sy0 * sz0 + sx2 * (dy0 * sz0 + sy0 * dz0));
+                        dst_sets[1][idx] +=
+                            pref * (dx1 * sy1 * sz0 + sx1 * dy1 * sz0 + sx1 * sy1 * dz0);
+                        dst_sets[2][idx] +=
+                            pref * (dx1 * sy0 * sz1 + sx1 * dy0 * sz1 + sx1 * sy0 * dz1);
+                        dst_sets[3][idx] +=
+                            pref * (dy2 * sx0 * sz0 + sy2 * (dx0 * sz0 + sx0 * dz0));
+                        dst_sets[4][idx] +=
+                            pref * (dx0 * sy1 * sz1 + sx0 * dy1 * sz1 + sx0 * sy1 * dz1);
+                        dst_sets[5][idx] +=
+                            pref * (dz2 * sx0 * sy0 + sz2 * (dx0 * sy0 + sx0 * dy0));
+                    }
+                }
+            }
+        }
+    };
+
+    if constexpr (kUseArenaWork) {
+        run_with_work(*arena_work);
+    } else {
+        OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Val> stack_work;
+        run_with_work(stack_work);
     }
 }
 
@@ -252,13 +309,16 @@ void compute_ovlp_kin_impl(
     const double* __restrict__ beta_raw,
     const double* __restrict__ cacb_raw,
     const double ab[3], double ab2,
-    double* (&primary_dst)[(DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6)])
+    double* (&primary_dst)[(DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6)],
+    ScratchArena& arena)
 {
     constexpr int kPrimarySets = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 3 : 6);
     constexpr double kKinScale = IsKinetic ? 0.5 : 1.0;
+    constexpr bool kUseArenaWork = (MaxDim > 2 || DerivOrder >= 1);
 
     auto eval_pair_chunk = [&]<class Val>(
-                               Val va, Val vb, Val vc, Val* const dst[]) noexcept {
+                               Val va, Val vb, Val vc, Val* const dst[],
+                               OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Val>* work) noexcept {
         const Val inv_z = Val(1.0) / (va + vb);
         const Val scale = (ab2 == 0.0) ? vc : (vc * simd_exp((va * vb) * inv_z * Val(-ab2)));
         if constexpr (std::is_same_v<Val, double>) {
@@ -272,7 +332,7 @@ void compute_ovlp_kin_impl(
         const Val pa_v[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
         const Val pb_v[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
         eval_ovlp_kin_batch_dim<IsKinetic, DerivOrder, MaxDim, Val>(
-            a.l, b.l, na, nb, X, pref, sigma, va, vb, pa_v, pb_v, dst);
+            a.l, b.l, na, nb, X, pref, sigma, va, vb, pa_v, pb_v, dst, work);
     };
 
     // Ultra-fast cancellation-free closed-form (s|s) overlap/kinetic d0 path.
@@ -333,8 +393,14 @@ void compute_ovlp_kin_impl(
         }
     }
 
-    auto eval_scalar_one = [&](int idx) noexcept {
-        eval_pair_chunk(alpha_raw[idx], beta_raw[idx], cacb_raw[idx], primary_dst);
+    auto eval_scalar_one = [&](int idx) {
+        ScratchArenaScope work1_scope;
+        OvlpKinWork<IsKinetic, DerivOrder, MaxDim, double>* work1 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work1 = work1_scope.arena().alloc_uninit<
+                OvlpKinWork<IsKinetic, DerivOrder, MaxDim, double>>(1u);
+        }
+        eval_pair_chunk(alpha_raw[idx], beta_raw[idx], cacb_raw[idx], primary_dst, work1);
     };
 
     if (npairs == 1) {
@@ -345,10 +411,10 @@ void compute_ovlp_kin_impl(
         return;
     }
 
-    constexpr std::size_t kStackAccCap = (MaxDim <= 2) ? 36u : 1u;
+    constexpr std::size_t kStackAccCap = (MaxDim <= 2 && DerivOrder <= 1) ? 36u : 1u;
     alignas(64) Vec4d stack_acc4[kPrimarySets][kStackAccCap];
     alignas(64) Vec8d stack_acc8[kPrimarySets][kStackAccCap];
-    const bool use_stack = (MaxDim <= 2 && set <= kStackAccCap);
+    const bool use_stack = (MaxDim <= 2 && DerivOrder <= 1 && set <= kStackAccCap);
 
     Simd* simd_dst[kPrimarySets];
     Vec8d* simd8_dst[kPrimarySets];
@@ -369,6 +435,11 @@ void compute_ovlp_kin_impl(
 
     int p0 = 0;
     if (npairs >= 8) {
+        const auto mark8 = arena.mark();
+        OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Vec8d>* work8 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work8 = arena.alloc_uninit<OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Vec8d>>(1u);
+        }
         for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
             for (std::size_t k = 0; k < set; ++k) simd8_dst[b_idx][k] = Vec8d(0.0);
         }
@@ -377,34 +448,46 @@ void compute_ovlp_kin_impl(
                 Vec8d::loadu(alpha_raw + p0),
                 Vec8d::loadu(beta_raw + p0),
                 Vec8d::loadu(cacb_raw + p0),
-                simd8_dst);
+                simd8_dst,
+                work8);
         }
         for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
             for (std::size_t k = 0; k < set; ++k) {
                 simd_dst[b_idx][k] += simd8_dst[b_idx][k].lo() + simd8_dst[b_idx][k].hi();
             }
         }
+        arena.rewind(mark8);
     }
 
-    for (; p0 + 4 <= npairs; p0 += 4) {
-        eval_pair_chunk(
-            Vec4d::loadu(alpha_raw + p0),
-            Vec4d::loadu(beta_raw + p0),
-            Vec4d::loadu(cacb_raw + p0),
-            simd_dst);
-    }
-
-    const int rem = npairs - p0;
-    if (rem >= 2) {
-        alignas(32) double a_tail[4], b_tail[4], c_tail[4];
-        for (int l = 0; l < 4; ++l) {
-            const int src_i = p0 + (l < rem ? l : 0);
-            a_tail[l] = alpha_raw[src_i];
-            b_tail[l] = beta_raw[src_i];
-            c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+    if (p0 + 2 <= npairs) {
+        const auto mark4 = arena.mark();
+        OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Vec4d>* work4 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work4 = arena.alloc_uninit<OvlpKinWork<IsKinetic, DerivOrder, MaxDim, Vec4d>>(1u);
         }
-        eval_pair_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), simd_dst);
-        p0 = npairs;
+        for (; p0 + 4 <= npairs; p0 += 4) {
+            eval_pair_chunk(
+                Vec4d::loadu(alpha_raw + p0),
+                Vec4d::loadu(beta_raw + p0),
+                Vec4d::loadu(cacb_raw + p0),
+                simd_dst,
+                work4);
+        }
+
+        const int rem = npairs - p0;
+        if (rem >= 2) {
+            alignas(32) double a_tail[4], b_tail[4], c_tail[4];
+            for (int l = 0; l < 4; ++l) {
+                const int src_i = p0 + (l < rem ? l : 0);
+                a_tail[l] = alpha_raw[src_i];
+                b_tail[l] = beta_raw[src_i];
+                c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+            }
+            eval_pair_chunk(
+                Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), simd_dst, work4);
+            p0 = npairs;
+        }
+        arena.rewind(mark4);
     }
 
     for (int b_idx = 0; b_idx < kPrimarySets; ++b_idx) {
@@ -477,10 +560,12 @@ void compute_ovlp_kin_unified(const Shell& a, const Shell& b, double* out, bool 
 
     if (a.l <= 2 && b.l <= 2) [[likely]] {
         compute_ovlp_kin_impl<IsKinetic, DerivOrder, 2>(
-            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst);
+            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst,
+            arena_scope.arena());
     } else {
         compute_ovlp_kin_impl<IsKinetic, DerivOrder, kMaxAngularMomentum>(
-            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst);
+            a, b, na, nb, set, X, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, primary_dst,
+            arena_scope.arena());
     }
 
     if (apply_norm) {
@@ -549,17 +634,13 @@ constexpr std::array<MultipoleTriple1e, 35> kMultipoleTriples1e = [] {
     return arr;
 }();
 
-template <int DerivOrder, int MaxDim, bool Overwrite, SimdReal Val>
-inline void eval_multipoles_batch_dim(
-    int la, int lb, int na, int nb, int order, int nmom,
-    Val pref, Val sigma, Val alpha, Val beta,
-    const Val pa[3], const Val pb[3],
-    const double bo[3],
-    Val* __restrict__ dst_base,
-    std::size_t dst_stride) noexcept
-{
-    constexpr int kRows = MaxDim + 1;
-    constexpr int kCols = MaxDim + kMaxMultipoleOrder + 1;
+template <int DerivOrder, int MaxDim, SimdReal Val>
+struct MultipoleWork {
+    static constexpr int kRows = MaxDim + 1;
+    static constexpr int kCols = MaxDim + kMaxMultipoleOrder + 1;
+    static constexpr int kSJ = 2 * MaxDim + kMaxMultipoleOrder + 3;
+    static constexpr int kSI = kCols * kSJ;
+    static constexpr int kEBufSz = kRows * kSI;
     using MomTable = Val[kRows][kCols];
 
     MomTable mom[3][kMaxMultipoleOrder + 1];
@@ -569,6 +650,29 @@ inline void eval_multipoles_batch_dim(
     std::conditional_t<(DerivOrder >= 2), MomTable, Unused1eTable> dbb[3][kMaxMultipoleOrder + 1];
     std::conditional_t<(DerivOrder >= 2), MomTable, Unused1eTable> dab[3][kMaxMultipoleOrder + 1];
 
+    Val E0[kEBufSz];
+    std::conditional_t<(DerivOrder >= 1), Val[kEBufSz], Unused1eTable> EA;
+    std::conditional_t<(DerivOrder >= 1), Val[kEBufSz], Unused1eTable> EB;
+    std::conditional_t<(DerivOrder >= 2), Val[kEBufSz], Unused1eTable> EAA;
+    std::conditional_t<(DerivOrder >= 2), Val[kEBufSz], Unused1eTable> EBB;
+    std::conditional_t<(DerivOrder >= 2), Val[kEBufSz], Unused1eTable> EAB;
+};
+
+template <int DerivOrder, int MaxDim, bool Overwrite, SimdReal Val>
+inline void eval_multipoles_batch_dim(
+    int la, int lb, int na, int nb, int order, int nmom,
+    Val pref, Val sigma, Val alpha, Val beta,
+    const Val pa[3], const Val pb[3],
+    const double bo[3],
+    Val* __restrict__ dst_base,
+    std::size_t dst_stride,
+    MultipoleWork<DerivOrder, MaxDim, Val>* arena_work) noexcept
+{
+    using Work = MultipoleWork<DerivOrder, MaxDim, Val>;
+    constexpr int kSJ = Work::kSJ;
+    constexpr int kSI = Work::kSI;
+    constexpr bool kUseArenaWork = (MaxDim > 1 || DerivOrder >= 1);
+
     const int la_eff = (MaxDim == 0) ? 0 : la;
     const int lb_eff = (MaxDim == 0) ? 0 : lb;
     const int jmax0 = lb_eff + order;
@@ -577,154 +681,164 @@ inline void eval_multipoles_batch_dim(
     const Val wb_pos = beta * two_sigma;
     const Val two_mu = (Val(2.0) * alpha) * wb_pos;
 
-    constexpr int kSJ = 2 * MaxDim + kMaxMultipoleOrder + 3;
-    constexpr int kSI = kCols * kSJ;
-    constexpr int kEBufSz = kRows * kSI;
+    auto run_with_work = [&](Work& work) noexcept {
+        for (int axis = 0; axis < 3; ++axis) {
+            const Val ga = (Val(2.0) * alpha) * pa[axis];
+            const Val gb = (Val(2.0) * beta) * pb[axis];
 
-    for (int axis = 0; axis < 3; ++axis) {
-        const Val ga = (Val(2.0) * alpha) * pa[axis];
-        const Val gb = (Val(2.0) * beta) * pb[axis];
-
-        Val E0[kEBufSz];
-        eval_hermite_e_1d(la_eff, jmax0, sigma, pa[axis], pb[axis], kSI, kSJ, E0);
-        for (int i = 0; i <= la_eff; ++i) {
-            for (int j = 0; j <= jmax0; ++j) {
-                mom[axis][0][i][j] = E0[i * kSI + j * kSJ];
-            }
-        }
-
-        if constexpr (DerivOrder >= 1) {
-            Val EA[kEBufSz];
-            Val EB[kEBufSz];
-            eval_hermite_e_deriv1_a_1d(
-                la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, ga, kSI, E0, kSI, kSJ, EA);
-            eval_hermite_e_deriv1_b_1d(
-                la_eff, jmax0, sigma, pa[axis], pb[axis], wb_pos, gb, kSI, kSJ, E0, kSI, kSJ, EB);
+            eval_hermite_e_1d(la_eff, jmax0, sigma, pa[axis], pb[axis], kSI, kSJ, work.E0);
             for (int i = 0; i <= la_eff; ++i) {
                 for (int j = 0; j <= jmax0; ++j) {
-                    da[axis][0][i][j] = EA[i * kSI + j * kSJ];
-                    db[axis][0][i][j] = EB[i * kSI + j * kSJ];
+                    work.mom[axis][0][i][j] = work.E0[i * kSI + j * kSJ];
                 }
             }
 
-            if constexpr (DerivOrder >= 2) {
-                Val EAA[kEBufSz];
-                Val EBB[kEBufSz];
-                Val EAB[kEBufSz];
-                eval_hermite_e_deriv2_aa_1d(
-                    la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, ga, two_mu,
-                    kSI, EA, kSI, kSJ, EAA);
-                eval_hermite_e_deriv2_bb_1d(
-                    la_eff, jmax0, sigma, pa[axis], pb[axis], wb_pos, gb, two_mu,
-                    kSI, kSJ, EB, kSI, kSJ, EBB);
-                eval_hermite_e_mixed_ab_1d(
-                    la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, wb_pos, ga, two_mu,
-                    kSI, kSJ, EA, kSI, EB, kSI, kSJ, EAB);
+            if constexpr (DerivOrder >= 1) {
+                eval_hermite_e_deriv1_a_1d(
+                    la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, ga, kSI, work.E0, kSI, kSJ,
+                    work.EA);
+                eval_hermite_e_deriv1_b_1d(
+                    la_eff, jmax0, sigma, pa[axis], pb[axis], wb_pos, gb, kSI, kSJ, work.E0, kSI,
+                    kSJ, work.EB);
                 for (int i = 0; i <= la_eff; ++i) {
                     for (int j = 0; j <= jmax0; ++j) {
-                        daa[axis][0][i][j] = EAA[i * kSI + j * kSJ];
-                        dbb[axis][0][i][j] = EBB[i * kSI + j * kSJ];
-                        dab[axis][0][i][j] = EAB[i * kSI + j * kSJ];
+                        work.da[axis][0][i][j] = work.EA[i * kSI + j * kSJ];
+                        work.db[axis][0][i][j] = work.EB[i * kSI + j * kSJ];
+                    }
+                }
+
+                if constexpr (DerivOrder >= 2) {
+                    eval_hermite_e_deriv2_aa_1d(
+                        la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, ga, two_mu,
+                        kSI, work.EA, kSI, kSJ, work.EAA);
+                    eval_hermite_e_deriv2_bb_1d(
+                        la_eff, jmax0, sigma, pa[axis], pb[axis], wb_pos, gb, two_mu,
+                        kSI, kSJ, work.EB, kSI, kSJ, work.EBB);
+                    eval_hermite_e_mixed_ab_1d(
+                        la_eff, jmax0, sigma, pa[axis], pb[axis], wa_pos, wb_pos, ga, two_mu,
+                        kSI, kSJ, work.EA, kSI, work.EB, kSI, kSJ, work.EAB);
+                    for (int i = 0; i <= la_eff; ++i) {
+                        for (int j = 0; j <= jmax0; ++j) {
+                            work.daa[axis][0][i][j] = work.EAA[i * kSI + j * kSJ];
+                            work.dbb[axis][0][i][j] = work.EBB[i * kSI + j * kSJ];
+                            work.dab[axis][0][i][j] = work.EAB[i * kSI + j * kSJ];
+                        }
+                    }
+                }
+            }
+
+            const Val vbo(bo[axis]);
+            for (int n = 1; n <= order; ++n) {
+                const int jlim = jmax0 - n;
+                for (int i = 0; i <= la_eff; ++i) {
+                    for (int j = 0; j <= jlim; ++j) {
+                        work.mom[axis][n][i][j] = simd_fmadd(
+                            vbo, work.mom[axis][n - 1][i][j], work.mom[axis][n - 1][i][j + 1]);
+                        if constexpr (DerivOrder >= 1) {
+                            work.da[axis][n][i][j] = simd_fmadd(
+                                vbo, work.da[axis][n - 1][i][j], work.da[axis][n - 1][i][j + 1]);
+                            work.db[axis][n][i][j] = simd_fmadd(
+                                vbo, work.db[axis][n - 1][i][j],
+                                work.db[axis][n - 1][i][j + 1] + work.mom[axis][n - 1][i][j]);
+                        }
+                        if constexpr (DerivOrder >= 2) {
+                            work.daa[axis][n][i][j] = simd_fmadd(
+                                vbo, work.daa[axis][n - 1][i][j], work.daa[axis][n - 1][i][j + 1]);
+                            work.dbb[axis][n][i][j] = simd_fmadd(
+                                vbo, work.dbb[axis][n - 1][i][j],
+                                work.dbb[axis][n - 1][i][j + 1] +
+                                    Val(2.0) * work.db[axis][n - 1][i][j]);
+                            work.dab[axis][n][i][j] = simd_fmadd(
+                                vbo, work.dab[axis][n - 1][i][j],
+                                work.dab[axis][n - 1][i][j + 1] + work.da[axis][n - 1][i][j]);
+                        }
                     }
                 }
             }
         }
 
-        const Val vbo(bo[axis]);
-        for (int n = 1; n <= order; ++n) {
-            const int jlim = jmax0 - n;
-            for (int i = 0; i <= la_eff; ++i) {
-                for (int j = 0; j <= jlim; ++j) {
-                    mom[axis][n][i][j] =
-                        simd_fmadd(vbo, mom[axis][n - 1][i][j], mom[axis][n - 1][i][j + 1]);
-                    if constexpr (DerivOrder >= 1) {
-                        da[axis][n][i][j] =
-                            simd_fmadd(vbo, da[axis][n - 1][i][j], da[axis][n - 1][i][j + 1]);
-                        db[axis][n][i][j] =
-                            simd_fmadd(vbo, db[axis][n - 1][i][j],
-                                       db[axis][n - 1][i][j + 1] + mom[axis][n - 1][i][j]);
-                    }
-                    if constexpr (DerivOrder >= 2) {
-                        daa[axis][n][i][j] =
-                            simd_fmadd(vbo, daa[axis][n - 1][i][j], daa[axis][n - 1][i][j + 1]);
-                        dbb[axis][n][i][j] =
-                            simd_fmadd(vbo, dbb[axis][n - 1][i][j],
-                                       dbb[axis][n - 1][i][j + 1] + Val(2.0) * db[axis][n - 1][i][j]);
-                        dab[axis][n][i][j] =
-                            simd_fmadd(vbo, dab[axis][n - 1][i][j],
-                                       dab[axis][n - 1][i][j + 1] + da[axis][n - 1][i][j]);
+        auto write_slot = [&](int d, int m, std::size_t elem, Val val) noexcept {
+            const std::size_t pos =
+                static_cast<std::size_t>(d * nmom + m) * dst_stride + elem;
+            if constexpr (Overwrite) {
+                dst_base[pos] = val;
+            } else {
+                dst_base[pos] += val;
+            }
+        };
+
+        const auto comps_a = cca_components(la);
+        const auto comps_b = cca_components(lb);
+
+        for (int m = 0; m < nmom; ++m) {
+            const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
+            const int kx = mt.kx, ky = mt.ky, kz = mt.kz;
+            for (int ia = 0; ia < na; ++ia) {
+                const auto ca = comps_a[static_cast<std::size_t>(ia)];
+                const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
+                for (int ib = 0; ib < nb; ++ib) {
+                    const auto cb = comps_b[static_cast<std::size_t>(ib)];
+                    const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
+                    const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
+
+                    const Val mx = work.mom[0][kx][ix][jx];
+                    const Val my = work.mom[1][ky][iy][jy];
+                    const Val mz = work.mom[2][kz][iz][jz];
+
+                    if constexpr (DerivOrder == 0) {
+                        write_slot(0, m, elem, pref * (mx * my * mz));
+                    } else if constexpr (DerivOrder == 1) {
+                        const Val ax = work.da[0][kx][ix][jx];
+                        const Val ay = work.da[1][ky][iy][jy];
+                        const Val az = work.da[2][kz][iz][jz];
+                        const Val bx = work.db[0][kx][ix][jx];
+                        const Val by = work.db[1][ky][iy][jy];
+                        const Val bz = work.db[2][kz][iz][jz];
+                        write_slot(0, m, elem, pref * (ax * my * mz));
+                        write_slot(1, m, elem, pref * (mx * ay * mz));
+                        write_slot(2, m, elem, pref * (mx * my * az));
+                        write_slot(3, m, elem, pref * (bx * my * mz));
+                        write_slot(4, m, elem, pref * (mx * by * mz));
+                        write_slot(5, m, elem, pref * (mx * my * bz));
+                    } else {
+                        const Val ax = work.da[0][kx][ix][jx];
+                        const Val ay = work.da[1][ky][iy][jy];
+                        const Val az = work.da[2][kz][iz][jz];
+                        const Val bx = work.db[0][kx][ix][jx];
+                        const Val by = work.db[1][ky][iy][jy];
+                        const Val bz = work.db[2][kz][iz][jz];
+                        write_slot(0,  m, elem, pref * (work.daa[0][kx][ix][jx] * my * mz));
+                        write_slot(1,  m, elem, pref * (ax * ay * mz));
+                        write_slot(2,  m, elem, pref * (ax * my * az));
+                        write_slot(3,  m, elem, pref * (work.dab[0][kx][ix][jx] * my * mz));
+                        write_slot(4,  m, elem, pref * (ax * by * mz));
+                        write_slot(5,  m, elem, pref * (ax * my * bz));
+                        write_slot(6,  m, elem, pref * (mx * work.daa[1][ky][iy][jy] * mz));
+                        write_slot(7,  m, elem, pref * (mx * ay * az));
+                        write_slot(8,  m, elem, pref * (bx * ay * mz));
+                        write_slot(9,  m, elem, pref * (mx * work.dab[1][ky][iy][jy] * mz));
+                        write_slot(10, m, elem, pref * (mx * ay * bz));
+                        write_slot(11, m, elem, pref * (mx * my * work.daa[2][kz][iz][jz]));
+                        write_slot(12, m, elem, pref * (bx * my * az));
+                        write_slot(13, m, elem, pref * (mx * by * az));
+                        write_slot(14, m, elem, pref * (mx * my * work.dab[2][kz][iz][jz]));
+                        write_slot(15, m, elem, pref * (work.dbb[0][kx][ix][jx] * my * mz));
+                        write_slot(16, m, elem, pref * (bx * by * mz));
+                        write_slot(17, m, elem, pref * (bx * my * bz));
+                        write_slot(18, m, elem, pref * (mx * work.dbb[1][ky][iy][jy] * mz));
+                        write_slot(19, m, elem, pref * (mx * by * bz));
+                        write_slot(20, m, elem, pref * (mx * my * work.dbb[2][kz][iz][jz]));
                     }
                 }
             }
-        }
-    }
-
-    auto write_slot = [&](int d, int m, std::size_t elem, Val val) noexcept {
-        const std::size_t pos =
-            static_cast<std::size_t>(d * nmom + m) * dst_stride + elem;
-        if constexpr (Overwrite) {
-            dst_base[pos] = val;
-        } else {
-            dst_base[pos] += val;
         }
     };
 
-    const auto comps_a = cca_components(la);
-    const auto comps_b = cca_components(lb);
-
-    for (int m = 0; m < nmom; ++m) {
-        const auto mt = kMultipoleTriples1e[static_cast<std::size_t>(m)];
-        const int kx = mt.kx, ky = mt.ky, kz = mt.kz;
-        for (int ia = 0; ia < na; ++ia) {
-            const auto ca = comps_a[static_cast<std::size_t>(ia)];
-            const int ix = ca.lx, iy = ca.ly, iz = ca.lz;
-            for (int ib = 0; ib < nb; ++ib) {
-                const auto cb = comps_b[static_cast<std::size_t>(ib)];
-                const int jx = cb.lx, jy = cb.ly, jz = cb.lz;
-                const std::size_t elem = static_cast<std::size_t>(ia) * nb + ib;
-
-                const Val mx = mom[0][kx][ix][jx];
-                const Val my = mom[1][ky][iy][jy];
-                const Val mz = mom[2][kz][iz][jz];
-
-                if constexpr (DerivOrder == 0) {
-                    write_slot(0, m, elem, pref * (mx * my * mz));
-                } else if constexpr (DerivOrder == 1) {
-                    const Val ax = da[0][kx][ix][jx], ay = da[1][ky][iy][jy], az = da[2][kz][iz][jz];
-                    const Val bx = db[0][kx][ix][jx], by = db[1][ky][iy][jy], bz = db[2][kz][iz][jz];
-                    write_slot(0, m, elem, pref * (ax * my * mz));
-                    write_slot(1, m, elem, pref * (mx * ay * mz));
-                    write_slot(2, m, elem, pref * (mx * my * az));
-                    write_slot(3, m, elem, pref * (bx * my * mz));
-                    write_slot(4, m, elem, pref * (mx * by * mz));
-                    write_slot(5, m, elem, pref * (mx * my * bz));
-                } else {
-                    const Val ax = da[0][kx][ix][jx], ay = da[1][ky][iy][jy], az = da[2][kz][iz][jz];
-                    const Val bx = db[0][kx][ix][jx], by = db[1][ky][iy][jy], bz = db[2][kz][iz][jz];
-                    write_slot(0,  m, elem, pref * (daa[0][kx][ix][jx] * my * mz));
-                    write_slot(1,  m, elem, pref * (ax * ay * mz));
-                    write_slot(2,  m, elem, pref * (ax * my * az));
-                    write_slot(3,  m, elem, pref * (dab[0][kx][ix][jx] * my * mz));
-                    write_slot(4,  m, elem, pref * (ax * by * mz));
-                    write_slot(5,  m, elem, pref * (ax * my * bz));
-                    write_slot(6,  m, elem, pref * (mx * daa[1][ky][iy][jy] * mz));
-                    write_slot(7,  m, elem, pref * (mx * ay * az));
-                    write_slot(8,  m, elem, pref * (bx * ay * mz));
-                    write_slot(9,  m, elem, pref * (mx * dab[1][ky][iy][jy] * mz));
-                    write_slot(10, m, elem, pref * (mx * ay * bz));
-                    write_slot(11, m, elem, pref * (mx * my * daa[2][kz][iz][jz]));
-                    write_slot(12, m, elem, pref * (bx * my * az));
-                    write_slot(13, m, elem, pref * (mx * by * az));
-                    write_slot(14, m, elem, pref * (mx * my * dab[2][kz][iz][jz]));
-                    write_slot(15, m, elem, pref * (dbb[0][kx][ix][jx] * my * mz));
-                    write_slot(16, m, elem, pref * (bx * by * mz));
-                    write_slot(17, m, elem, pref * (bx * my * bz));
-                    write_slot(18, m, elem, pref * (mx * dbb[1][ky][iy][jy] * mz));
-                    write_slot(19, m, elem, pref * (mx * by * bz));
-                    write_slot(20, m, elem, pref * (mx * my * dbb[2][kz][iz][jz]));
-                }
-            }
-        }
+    if constexpr (kUseArenaWork) {
+        run_with_work(*arena_work);
+    } else {
+        Work stack_work;
+        run_with_work(stack_work);
     }
 }
 
@@ -738,10 +852,12 @@ void compute_multipoles_impl(
     const double* __restrict__ cacb_raw,
     const double ab[3], double ab2,
     const double bo[3],
-    double* out, std::size_t stride)
+    double* out, std::size_t stride,
+    ScratchArena& arena)
 {
     constexpr int kNDeriv = (DerivOrder == 0) ? 1 : (DerivOrder == 1 ? 6 : 21);
     const int nsets = kNDeriv * nmom;
+    constexpr bool kUseArenaWork = (MaxDim > 1 || DerivOrder >= 1);
 
     if (npairs == 1) {
         const double va = alpha_raw[0];
@@ -762,13 +878,20 @@ void compute_multipoles_impl(
         const double wb = va * inv_z;
         const double pa[3] = {wa * ab[0], wa * ab[1], wa * ab[2]};
         const double pb[3] = {wb * ab[0], wb * ab[1], wb * ab[2]};
+        const auto mark1 = arena.mark();
+        MultipoleWork<DerivOrder, MaxDim, double>* work1 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work1 = arena.alloc_uninit<MultipoleWork<DerivOrder, MaxDim, double>>(1u);
+        }
         eval_multipoles_batch_dim<DerivOrder, MaxDim, /*Overwrite=*/true, double>(
-            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, out, stride);
+            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, out, stride, work1);
+        arena.rewind(mark1);
         return;
     }
 
     auto run_chunk = [&]<SimdReal Val>(
-                         Val va, Val vb, Val vc, Val* __restrict__ acc_buf) noexcept {
+                         Val va, Val vb, Val vc, Val* __restrict__ acc_buf,
+                         MultipoleWork<DerivOrder, MaxDim, Val>* work) noexcept {
         const Val inv_z = Val(1.0) / (va + vb);
         const Val scale = (ab2 == 0.0) ? vc : (vc * simd_exp((va * vb) * inv_z * Val(-ab2)));
         const Val x = Val(kPi) * inv_z;
@@ -779,15 +902,14 @@ void compute_multipoles_impl(
         const Val pa[3] = {wa * Val(ab[0]), wa * Val(ab[1]), wa * Val(ab[2])};
         const Val pb[3] = {wb * Val(ab[0]), wb * Val(ab[1]), wb * Val(ab[2])};
         eval_multipoles_batch_dim<DerivOrder, MaxDim, /*Overwrite=*/false, Val>(
-            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, acc_buf, block);
+            la, lb, na, nb, order, nmom, pref, sigma, va, vb, pa, pb, bo, acc_buf, block, work);
     };
 
     const std::size_t total_acc = static_cast<std::size_t>(nsets) * block;
     constexpr std::size_t kInlineAcc = (DerivOrder == 0 && MaxDim <= 1) ? (35u * 9u) : 1u;
-    ScratchArenaScope arena_scope;
-    SmallScratchBuffer<Simd, kInlineAcc> acc4_buf(total_acc, arena_scope.arena());
-    SmallScratchBuffer<Vec8d, kInlineAcc> acc8_buf(
-        npairs >= 8 ? total_acc : 0u, arena_scope.arena());
+    const auto mark_acc = arena.mark();
+    SmallScratchBuffer<Simd, kInlineAcc> acc4_buf(total_acc, arena);
+    SmallScratchBuffer<Vec8d, kInlineAcc> acc8_buf(npairs >= 8 ? total_acc : 0u, arena);
     Simd* const acc4 = acc4_buf.data();
     Vec8d* const acc8 = acc8_buf.data();
 
@@ -795,37 +917,53 @@ void compute_multipoles_impl(
 
     int p0 = 0;
     if (npairs >= 8) {
+        const auto mark8 = arena.mark();
+        MultipoleWork<DerivOrder, MaxDim, Vec8d>* work8 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work8 = arena.alloc_uninit<MultipoleWork<DerivOrder, MaxDim, Vec8d>>(1u);
+        }
         for (std::size_t k = 0; k < total_acc; ++k) acc8[k] = Vec8d(0.0);
         for (; p0 + 8 <= npairs; p0 += 8) {
             run_chunk(
                 Vec8d::loadu(alpha_raw + p0),
                 Vec8d::loadu(beta_raw + p0),
                 Vec8d::loadu(cacb_raw + p0),
-                acc8);
+                acc8,
+                work8);
         }
         for (std::size_t k = 0; k < total_acc; ++k) {
             acc4[k] += acc8[k].lo() + acc8[k].hi();
         }
+        arena.rewind(mark8);
     }
 
-    for (; p0 + 4 <= npairs; p0 += 4) {
-        run_chunk(
-            Vec4d::loadu(alpha_raw + p0),
-            Vec4d::loadu(beta_raw + p0),
-            Vec4d::loadu(cacb_raw + p0),
-            acc4);
-    }
-
-    const int rem = npairs - p0;
-    if (rem > 0) {
-        alignas(32) double a_tail[4], b_tail[4], c_tail[4];
-        for (int l = 0; l < 4; ++l) {
-            const int src_i = p0 + (l < rem ? l : 0);
-            a_tail[l] = alpha_raw[src_i];
-            b_tail[l] = beta_raw[src_i];
-            c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+    if (p0 < npairs) {
+        const auto mark4 = arena.mark();
+        MultipoleWork<DerivOrder, MaxDim, Vec4d>* work4 = nullptr;
+        if constexpr (kUseArenaWork) {
+            work4 = arena.alloc_uninit<MultipoleWork<DerivOrder, MaxDim, Vec4d>>(1u);
         }
-        run_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), acc4);
+        for (; p0 + 4 <= npairs; p0 += 4) {
+            run_chunk(
+                Vec4d::loadu(alpha_raw + p0),
+                Vec4d::loadu(beta_raw + p0),
+                Vec4d::loadu(cacb_raw + p0),
+                acc4,
+                work4);
+        }
+
+        const int rem = npairs - p0;
+        if (rem > 0) {
+            alignas(32) double a_tail[4], b_tail[4], c_tail[4];
+            for (int l = 0; l < 4; ++l) {
+                const int src_i = p0 + (l < rem ? l : 0);
+                a_tail[l] = alpha_raw[src_i];
+                b_tail[l] = beta_raw[src_i];
+                c_tail[l] = (l < rem) ? cacb_raw[src_i] : 0.0;
+            }
+            run_chunk(Vec4d::load(a_tail), Vec4d::load(b_tail), Vec4d::load(c_tail), acc4, work4);
+        }
+        arena.rewind(mark4);
     }
 
     for (int s = 0; s < nsets; ++s) {
@@ -837,6 +975,7 @@ void compute_multipoles_impl(
         }
         for (; k < block; ++k) dst[k] = hsum(src[k]);
     }
+    arena.rewind(mark_acc);
 }
 
 template <int DerivOrder>
@@ -895,26 +1034,27 @@ void compute_multipoles_unified(
         b.center[2] - origin[2],
     };
 
+    constexpr int kHighMaxDim = kMaxAngularMomentum - DerivOrder;
     if (a.l == 0 && b.l == 0) {
         compute_multipoles_impl<DerivOrder, 0>(
             0, 0, 1, 1, 1, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2, bo, out,
-            stride);
+            stride, arena_scope.arena());
         return;
     }
     if (a.l <= 1 && b.l <= 1) {
         compute_multipoles_impl<DerivOrder, 1>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
-            bo, out, stride);
+            bo, out, stride, arena_scope.arena());
         return;
     }
     if (a.l <= 2 && b.l <= 2) {
         compute_multipoles_impl<DerivOrder, 2>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
-            bo, out, stride);
+            bo, out, stride, arena_scope.arena());
     } else {
-        compute_multipoles_impl<DerivOrder, kMaxAngularMomentum>(
+        compute_multipoles_impl<DerivOrder, kHighMaxDim>(
             a.l, b.l, na, nb, block, order, nmom, npairs, alpha_raw, beta_raw, cacb_raw, ab, ab2,
-            bo, out, stride);
+            bo, out, stride, arena_scope.arena());
     }
 
     if (apply_norm) {

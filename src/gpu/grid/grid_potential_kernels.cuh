@@ -70,13 +70,13 @@ struct GpuGridPoolMeta {
     int stride_i = 0;
     int stride_j = 0;
     int e_base_sz = 0;
-    int off_zeta = 0;
-    int off_pref = 0;
-    int off_wa = 0;
-    int off_wb = 0;
-    int off_e = 0;
-    int off_de1 = 0;
-    int off_de2 = 0;
+    std::size_t off_zeta = 0;
+    std::size_t off_pref = 0;
+    std::size_t off_wa = 0;
+    std::size_t off_wb = 0;
+    std::size_t off_e = 0;
+    std::size_t off_de1 = 0;
+    std::size_t off_de2 = 0;
     double A[3]{};
     double B[3]{};
 };
@@ -202,8 +202,8 @@ inline GpuGridPoolMeta build_gpu_grid_hermite_pool(
     flat_out.clear();
     if (meta.npairs == 0) return meta;
 
-    auto append_vec = [&](const std::vector<double>& v) -> int {
-        const int off = static_cast<int>(flat_out.size());
+    auto append_vec = [&](const std::vector<double>& v) -> std::size_t {
+        const std::size_t off = flat_out.size();
         flat_out.insert(flat_out.end(), v.begin(), v.end());
         return off;
     };
@@ -271,7 +271,8 @@ LIBAOINT_GPU_HOST_DEVICE inline void accumulate_grid_elem_from_r_device(
             elem_acc[0] = std::fma(pref, R[0], elem_acc[0]);
             return;
         }
-        const int pbase = p * 3 * e_sz;
+        const std::size_t pbase =
+            static_cast<std::size_t>(p) * 3u * static_cast<std::size_t>(e_sz);
         const double* dex = pool_buf + meta.off_de1 + pbase;
         const double* dey = dex + e_sz;
         const double* dez = dey + e_sz;
@@ -321,7 +322,8 @@ LIBAOINT_GPU_HOST_DEVICE inline void accumulate_grid_elem_from_r_device(
     const int ty = ca.ly + cb.ly;
     const int tz = ca.lz + cb.lz;
 
-    const int pbase = p * 3 * e_sz;
+    const std::size_t pbase =
+        static_cast<std::size_t>(p) * 3u * static_cast<std::size_t>(e_sz);
     const double* ex = pool_buf + meta.off_e + pbase + ox;
     const double* ey = pool_buf + meta.off_e + pbase + e_sz + oy;
     const double* ez = pool_buf + meta.off_e + pbase + 2 * e_sz + oz;

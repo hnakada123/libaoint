@@ -1031,14 +1031,17 @@ void general_contract_3c_ri_exchange_deriv1_coord_range_gpu(
     const Gen2cPairTask* d_tasks_2c =
         tasks_2c.empty() ? nullptr : scratch.upload(tasks_2c.data(), tasks_2c.size());
 
-    const std::size_t max_b_elems = naux * nbf * mo_step;
+    const std::size_t max_b_elems =
+        checked_mul_size(checked_mul_size(naux, nbf, kCaller), mo_step, kCaller);
+    const std::size_t max_u_elems =
+        (!tasks_2c.empty()) ? checked_mul_size(3u, max_b_elems, kCaller) : 0u;
     double* d_C_sub = scratch.alloc<double>(nbf * mo_step);
     double* d_B0 = scratch.alloc<double>(max_b_elems);
     double* d_Bt_R = scratch.alloc<double>(max_b_elems);
     double* d_Bt_L = sym_metric ? nullptr : scratch.alloc<double>(max_b_elems);
-    double* d_U_R = (!tasks_2c.empty()) ? scratch.alloc<double>(3u * max_b_elems) : nullptr;
+    double* d_U_R = (!tasks_2c.empty()) ? scratch.alloc<double>(max_u_elems) : nullptr;
     double* d_U_L =
-        (!tasks_2c.empty() && !sym_metric) ? scratch.alloc<double>(3u * max_b_elems) : nullptr;
+        (!tasks_2c.empty() && !sym_metric) ? scratch.alloc<double>(max_u_elems) : nullptr;
     double* d_K_win = scratch.alloc<double>(coord_win_cap * nbf2);
 
     for (std::size_t c0 = coord_begin; c0 < coord_end; c0 += coord_win_cap) {

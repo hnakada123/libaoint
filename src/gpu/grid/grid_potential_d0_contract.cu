@@ -291,7 +291,7 @@ struct GpuGridDevicePhiPrimTask {
     double sigma = 0.0;
     double wa = 0.0;
     double wb = 0.0;
-    int phi_offset = 0;
+    std::size_t phi_offset = 0;
 };
 
 // Device-resident `Phi0` wave builder (`1 block = 1 canonical shell pair`).
@@ -441,6 +441,8 @@ void validate_grids_and_weights_raw(
     const char* caller)
 {
     if (ngrids == 0) return;
+    const std::size_t grids_doubles = checked_mul_size(3u, ngrids, caller);
+    (void)checked_mul_size(sizeof(double), grids_doubles, caller);
     if (grids_xyz == nullptr) {
         throw std::invalid_argument(
             std::string(caller) + (io_is_device ? ": null d_grids_xyz buffer" : ": null grids pointer"));
@@ -825,28 +827,44 @@ void execute_phi0_to_grids_device_gpu(
 
             if (pair_prims.empty()) continue;
 
-            const std::size_t pair_phi_need =
-                pair_prims.size() * static_cast<std::size_t>(nherm0);
-            if (wave_phi_doubles + pair_phi_need > kMaxPhiPoolWaveDoubles &&
-                !wave_metas.empty()) {
-                flush_wave_device();
-            }
+            const std::size_t nherm0_sz = static_cast<std::size_t>(nherm0);
+            const std::size_t max_prims_per_wave =
+                std::max<std::size_t>(1u, kMaxPhiPoolWaveDoubles / std::max<std::size_t>(1u, nherm0_sz));
+            std::size_t k = 0;
+            while (k < pair_prims.size()) {
+                if (!wave_metas.empty() &&
+                    (wave_phi_doubles + nherm0_sz > kMaxPhiPoolWaveDoubles ||
+                     wave_prim_tasks.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max() / 2))) {
+                    flush_wave_device();
+                }
+                const std::size_t avail_by_pool =
+                    (kMaxPhiPoolWaveDoubles > wave_phi_doubles)
+                        ? ((kMaxPhiPoolWaveDoubles - wave_phi_doubles) / std::max<std::size_t>(1u, nherm0_sz))
+                        : 0u;
+                const std::size_t take = std::max<std::size_t>(
+                    1u, std::min({pair_prims.size() - k, max_prims_per_wave,
+                                  avail_by_pool > 0u ? avail_by_pool : 1u}));
 
-            GpuGridDevicePhiPairTask pair_task{};
-            pair_task.i = i;
-            pair_task.j = j;
-            pair_task.prim_task_begin = static_cast<int>(wave_prim_tasks.size());
-            pair_task.prim_task_count = static_cast<int>(pair_prims.size());
-            wave_pair_tasks.push_back(pair_task);
+                GpuGridDevicePhiPairTask pair_task{};
+                pair_task.i = i;
+                pair_task.j = j;
+                pair_task.prim_task_begin = static_cast<int>(wave_prim_tasks.size());
+                pair_task.prim_task_count = static_cast<int>(take);
+                wave_pair_tasks.push_back(pair_task);
 
-            for (std::size_t k = 0; k < pair_prims.size(); ++k) {
-                pair_prims[k].phi_offset = static_cast<int>(wave_phi_doubles);
-                pair_metas[k].phi_offset = static_cast<int>(wave_phi_doubles);
-                wave_phi_doubles += static_cast<std::size_t>(nherm0);
-                wave_prim_tasks.push_back(pair_prims[k]);
-                wave_metas.push_back(pair_metas[k]);
+                for (std::size_t t = 0; t < take; ++t) {
+                    pair_prims[k + t].phi_offset = wave_phi_doubles;
+                    pair_metas[k + t].phi_offset = wave_phi_doubles;
+                    wave_phi_doubles += nherm0_sz;
+                    wave_prim_tasks.push_back(pair_prims[k + t]);
+                    wave_metas.push_back(pair_metas[k + t]);
+                }
+                wave_max_l_ext = std::max(wave_max_l_ext, l0 + deriv_order);
+                k += take;
+                if (k < pair_prims.size()) {
+                    flush_wave_device();
+                }
             }
-            wave_max_l_ext = std::max(wave_max_l_ext, l0 + deriv_order);
         }
     }
     flush_wave_device();
@@ -1005,29 +1023,35 @@ void contract_grid_potential_from_grids_gpu(
             d_w_chunk = d_weights_buf;
         }
 
-        if (max_l0 <= 4) {
-            grid_from_grids_coop_kernel<4><<<
-                max_blocks, kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
-        } else if (max_l0 <= 8) {
-            grid_from_grids_coop_kernel<8><<<
-                max_blocks, kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
-        } else {
-            grid_from_grids_coop_kernel<12><<<
-                max_blocks, kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
+        constexpr std::size_t kMaxPairLaunch = 16u * 1024u * 1024u;
+        for (std::size_t t0 = 0; t0 < pair_tasks.size(); t0 += kMaxPairLaunch) {
+            const std::size_t sub = std::min(kMaxPairLaunch, pair_tasks.size() - t0);
+            const unsigned int sub_blocks = static_cast<unsigned int>(
+                std::min<std::size_t>(sub, static_cast<std::size_t>(max_blocks)));
+            if (max_l0 <= 4) {
+                grid_from_grids_coop_kernel<4><<<
+                    sub_blocks, kGridContractThreads, 0, stream>>>(
+                    d_tasks + t0, static_cast<int>(sub),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_g_chunk, d_w_chunk,
+                    chunk_n, rsh, prescale, tables_view, nbf, d_V);
+            } else if (max_l0 <= 8) {
+                grid_from_grids_coop_kernel<8><<<
+                    sub_blocks, kGridContractThreads, 0, stream>>>(
+                    d_tasks + t0, static_cast<int>(sub),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_g_chunk, d_w_chunk,
+                    chunk_n, rsh, prescale, tables_view, nbf, d_V);
+            } else {
+                grid_from_grids_coop_kernel<12><<<
+                    sub_blocks, kGridContractThreads, 0, stream>>>(
+                    d_tasks + t0, static_cast<int>(sub),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_g_chunk, d_w_chunk,
+                    chunk_n, rsh, prescale, tables_view, nbf, d_V);
+            }
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
-        LIBAOINT_CUDA_CHECK(cudaGetLastError());
     }
 
     if (!io_is_device) {

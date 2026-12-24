@@ -385,11 +385,6 @@ void contract_fock_deriv1_batch_coord_range_common(
         detail::validate_shell_block_norms(*dn_ptr, basis, kCaller);
     }
 
-    if (total_out_elems > 0) {
-        if (want_J) std::fill_n(J_deriv_batch_out, total_out_elems, 0.0);
-        if (want_K) std::fill_n(K_deriv_batch_out, total_out_elems, 0.0);
-    }
-
     if (basis.max_l() > LIBAOINT_MAX_AM_DERIV1) {
         throw lmax_exceeded(
             kCaller,
@@ -403,6 +398,11 @@ void contract_fock_deriv1_batch_coord_range_common(
             ev, coord_begin, coord_end, ndens, D_batch,
             J_deriv_batch_out, K_deriv_batch_out, ws, cutoff, dnorms_envelope);
         return;
+    }
+
+    if (total_out_elems > 0) {
+        if (want_J) std::fill_n(J_deriv_batch_out, total_out_elems, 0.0);
+        if (want_K) std::fill_n(K_deriv_batch_out, total_out_elems, 0.0);
     }
 
     if (total_out_elems == 0 || zero_op) return;

@@ -527,12 +527,14 @@ Eri4cQuarter12BatchResult eval_eri4c_quarter12_batch_to_device(
     Eri4cQuarter1Task* d_q1_tasks =
         batch_scope.upload(all_tasks.data(), all_tasks.size());
 
-    if (n_t1 > 0) {
+    constexpr std::size_t kMaxQ1Launch = 16u * 1024u * 1024u;
+    for (std::size_t t0 = 0; t0 < n_t1; t0 += kMaxQ1Launch) {
+        const std::size_t sub = std::min(kMaxQ1Launch, n_t1 - t0);
         constexpr unsigned int kThreads = 128u;
         const unsigned int grid =
-            static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+            static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
         eri4c_quarter1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-            d_q1_tasks, static_cast<int>(n_t1),
+            d_q1_tasks + t0, static_cast<int>(sub),
             cache.d_shells.data(), cache.d_shell_pairs.data(),
             cache.d_prim_pairs.data(),
             rsh, prescale, tables_view,
@@ -543,13 +545,12 @@ Eri4cQuarter12BatchResult eval_eri4c_quarter12_batch_to_device(
     if (n_t2 > 0) {
         const std::size_t stride =
             static_cast<std::size_t>(std::max(1, max_t2_ncart4));
-        const unsigned int mem_cap_blocks = static_cast<unsigned int>(
-            std::max<std::size_t>(
-                1u, kMaxEri4cDeviceDoubles / (2u * stride)));
-        const unsigned int grid = std::min({
-            static_cast<unsigned int>(n_t2),
-            max_tier2_blocks,
-            mem_cap_blocks});
+        const std::size_t mem_cap_blocks =
+            std::max<std::size_t>(1u, kMaxEri4cDeviceDoubles / (2u * stride));
+        const unsigned int grid = static_cast<unsigned int>(std::min<std::size_t>({
+            n_t2,
+            static_cast<std::size_t>(max_tier2_blocks),
+            mem_cap_blocks}));
 
         GpuScratchScope q1_scope(ws_impl.scratch_arena, stream);
         double* d_q1_cart =
@@ -560,14 +561,19 @@ Eri4cQuarter12BatchResult eval_eri4c_quarter12_batch_to_device(
             ? q1_scope.alloc<double>(static_cast<std::size_t>(grid) * 3u * 2401u)
             : nullptr;
 
-        eri4c_quarter1_tier2_kernel<<<grid, kEri4cTier2Threads, 0, stream>>>(
-            d_q1_tasks + n_t1, static_cast<int>(n_t2),
-            cache.d_shells.data(), cache.d_shell_pairs.data(),
-            cache.d_prim_pairs.data(),
-            rsh, prescale, tables_view,
-            d_c4_ptr, s_len, nbf, stride,
-            d_q1_cart, d_q1_xform, d_q1_vrr, d_T);
-        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        for (std::size_t t0 = 0; t0 < n_t2; t0 += kMaxQ1Launch) {
+            const std::size_t sub = std::min(kMaxQ1Launch, n_t2 - t0);
+            const unsigned int sub_grid = static_cast<unsigned int>(
+                std::min<std::size_t>(sub, static_cast<std::size_t>(grid)));
+            eri4c_quarter1_tier2_kernel<<<sub_grid, kEri4cTier2Threads, 0, stream>>>(
+                d_q1_tasks + n_t1 + t0, static_cast<int>(sub),
+                cache.d_shells.data(), cache.d_shell_pairs.data(),
+                cache.d_prim_pairs.data(),
+                rsh, prescale, tables_view,
+                d_c4_ptr, s_len, nbf, stride,
+                d_q1_cart, d_q1_xform, d_q1_vrr, d_T);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        }
     }
 
     double* d_H_tilde = batch_scope.alloc<double>(m_rows * r_len);
@@ -1305,8 +1311,9 @@ void rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
                             m_b, max_t2_ncart4, need_vrr,
                             rsh, prescale, tables_view,
                             d_c3_ptr, c3_ldb, r_len, d_c4_ptr, s_len, nbf, max_tier2_blocks);
-                        const unsigned int s3_grid = std::min(
-                            static_cast<unsigned int>(batch_metas.size()), max_tier2_blocks);
+                        const unsigned int s3_grid = static_cast<unsigned int>(
+                            std::min<std::size_t>(
+                                batch_metas.size(), static_cast<std::size_t>(max_tier2_blocks)));
                         eri4c_stage3_bra_accum_kernel<<<s3_grid, 128u, 0, stream>>>(
                             q12.d_metas, static_cast<int>(batch_metas.size()),
                             q12.d_H_tilde, d_c1_ptr,
@@ -1405,6 +1412,9 @@ void rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
                 }
             }
         }
+    }
+    if (!io_is_device) {
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
 

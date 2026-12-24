@@ -87,13 +87,15 @@ __device__ LIBAOINT_GPU_FORCEINLINE void eval_dgemm_tile_device(
     double* __restrict__ C_b,
     std::size_t ldc,
     double (&s_A)[16][BM + 1],
-    double (&s_B)[16][BN + 1]) noexcept
+    double (&s_B)[16][BN + 1],
+    std::size_t row_offset = 0u) noexcept
 {
     static_assert((BM / RM) * (BN / RN) == Threads, "Tile/thread decomposition mismatch");
     constexpr int kNTX = BN / RN;
 
     const int tid = static_cast<int>(threadIdx.x);
-    const std::size_t row0 = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
+    const std::size_t row0 =
+        row_offset + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
     const std::size_t col0 = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(BN);
 
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
@@ -238,7 +240,8 @@ void gpu_dgemm_strided_batched_tiled_kernel(
     double* __restrict__ C,
     std::size_t ldc,
     std::size_t stride_c,
-    std::size_t batch_offset)
+    std::size_t batch_offset,
+    std::size_t row_offset)
 {
     __shared__ double s_A[16][BM + 1];
     __shared__ double s_B[16][BN + 1];
@@ -250,7 +253,7 @@ void gpu_dgemm_strided_batched_tiled_kernel(
         B + b_idx * stride_b, ldb,
         beta,
         C + b_idx * stride_c, ldc,
-        s_A, s_B);
+        s_A, s_B, row_offset);
 }
 
 template <bool EIsA, int BM, int BN, int Threads, int RM, int RN>
@@ -277,7 +280,8 @@ void gpu_dgemm_indexed_e_tilde_batched_kernel(
     double* __restrict__ C,
     std::size_t ldc,
     std::size_t stride_c,
-    std::size_t batch_offset)
+    std::size_t batch_offset,
+    std::size_t row_offset)
 {
     __shared__ double s_A[16][BM + 1];
     __shared__ double s_B[16][BN + 1];
@@ -296,7 +300,7 @@ void gpu_dgemm_indexed_e_tilde_batched_kernel(
             const int tx = tid % kNTX;
             const int ty = tid / kNTX;
             const std::size_t row0 =
-                static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
+                row_offset + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(BM);
             const std::size_t col0 =
                 static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(BN);
             LIBAOINT_GPU_UNROLL
@@ -320,10 +324,10 @@ void gpu_dgemm_indexed_e_tilde_batched_kernel(
 
     if constexpr (EIsA) {
         eval_dgemm_tile_device<true, false, BM, BN, Threads, RM, RN>(
-            M, N, K, alpha, E_b, M, W_b, ldw, beta, C_b, ldc, s_A, s_B);
+            M, N, K, alpha, E_b, M, W_b, ldw, beta, C_b, ldc, s_A, s_B, row_offset);
     } else {
         eval_dgemm_tile_device<false, false, BM, BN, Threads, RM, RN>(
-            M, N, K, alpha, W_b, ldw, E_b, N, beta, C_b, ldc, s_A, s_B);
+            M, N, K, alpha, W_b, ldw, E_b, N, beta, C_b, ldc, s_A, s_B, row_offset);
     }
 }
 
@@ -350,36 +354,41 @@ void launch_gpu_dgemm_strided_batched_shape(
 {
     const unsigned int gx = static_cast<unsigned int>(
         (N + static_cast<std::size_t>(BN - 1)) / static_cast<std::size_t>(BN));
-    const unsigned int gy = static_cast<unsigned int>(
-        (M + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+    constexpr std::size_t kMaxGridY = 65535u;
     constexpr std::size_t kMaxGridZ = 65535u;
+    const std::size_t m_chunk_cap = kMaxGridY * static_cast<std::size_t>(BM);
 
     for (std::size_t b0 = 0; b0 < batch_count; b0 += kMaxGridZ) {
         const unsigned int gz =
             static_cast<unsigned int>(std::min(kMaxGridZ, batch_count - b0));
-        const dim3 grid(gx, gy, gz);
-        if (!trans_a && !trans_b) {
-            gpu_dgemm_strided_batched_tiled_kernel<false, false, BM, BN, Threads, RM, RN>
-                <<<grid, Threads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else if (!trans_a && trans_b) {
-            gpu_dgemm_strided_batched_tiled_kernel<false, true, BM, BN, Threads, RM, RN>
-                <<<grid, Threads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else if (trans_a && !trans_b) {
-            gpu_dgemm_strided_batched_tiled_kernel<true, false, BM, BN, Threads, RM, RN>
-                <<<grid, Threads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
-        } else {
-            gpu_dgemm_strided_batched_tiled_kernel<true, true, BM, BN, Threads, RM, RN>
-                <<<grid, Threads, 0, stream>>>(
-                    M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
-                    beta, d_C, ldc, stride_c, b0);
+        for (std::size_t m0 = 0; m0 < M; m0 += m_chunk_cap) {
+            const std::size_t m_rem = std::min(m_chunk_cap, M - m0);
+            const unsigned int gy = static_cast<unsigned int>(
+                (m_rem + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+            const dim3 grid(gx, gy, gz);
+            if (!trans_a && !trans_b) {
+                gpu_dgemm_strided_batched_tiled_kernel<false, false, BM, BN, Threads, RM, RN>
+                    <<<grid, Threads, 0, stream>>>(
+                        M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                        beta, d_C, ldc, stride_c, b0, m0);
+            } else if (!trans_a && trans_b) {
+                gpu_dgemm_strided_batched_tiled_kernel<false, true, BM, BN, Threads, RM, RN>
+                    <<<grid, Threads, 0, stream>>>(
+                        M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                        beta, d_C, ldc, stride_c, b0, m0);
+            } else if (trans_a && !trans_b) {
+                gpu_dgemm_strided_batched_tiled_kernel<true, false, BM, BN, Threads, RM, RN>
+                    <<<grid, Threads, 0, stream>>>(
+                        M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                        beta, d_C, ldc, stride_c, b0, m0);
+            } else {
+                gpu_dgemm_strided_batched_tiled_kernel<true, true, BM, BN, Threads, RM, RN>
+                    <<<grid, Threads, 0, stream>>>(
+                        M, N, K, alpha, d_A, lda, stride_a, d_B, ldb, stride_b,
+                        beta, d_C, ldc, stride_c, b0, m0);
+            }
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
-        LIBAOINT_CUDA_CHECK(cudaGetLastError());
     }
 }
 
@@ -643,20 +652,25 @@ void launch_gpu_dgemm_indexed_e_tilde_batched(
         constexpr int RN = decltype(rn_tag)::value;
         const unsigned int gx = static_cast<unsigned int>(
             (N + static_cast<std::size_t>(BN - 1)) / static_cast<std::size_t>(BN));
-        const unsigned int gy = static_cast<unsigned int>(
-            (M + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+        constexpr std::size_t kMaxGridY = 65535u;
         constexpr std::size_t kMaxGridZ = 65535u;
+        const std::size_t m_chunk_cap = kMaxGridY * static_cast<std::size_t>(BM);
         for (std::size_t b0 = 0; b0 < batch_count; b0 += kMaxGridZ) {
             const unsigned int gz =
                 static_cast<unsigned int>(std::min(kMaxGridZ, batch_count - b0));
-            gpu_dgemm_indexed_e_tilde_batched_kernel<EIsA, BM, BN, Threads, RM, RN>
-                <<<dim3(gx, gy, gz), Threads, 0, stream>>>(
-                    M, N, K, alpha,
-                    static_cast<const char*>(d_cands), cand_bytes, pair_idx_byte_off,
-                    static_cast<const char*>(d_shell_pairs), sp_bytes, nprim_byte_off,
-                    d_pair_e_offsets, d_e_tilde, k_prim, e_prim_stride,
-                    d_W, ldw, stride_w, beta, d_C, ldc, stride_c, b0);
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            for (std::size_t m0 = 0; m0 < M; m0 += m_chunk_cap) {
+                const std::size_t m_rem = std::min(m_chunk_cap, M - m0);
+                const unsigned int gy = static_cast<unsigned int>(
+                    (m_rem + static_cast<std::size_t>(BM - 1)) / static_cast<std::size_t>(BM));
+                gpu_dgemm_indexed_e_tilde_batched_kernel<EIsA, BM, BN, Threads, RM, RN>
+                    <<<dim3(gx, gy, gz), Threads, 0, stream>>>(
+                        M, N, K, alpha,
+                        static_cast<const char*>(d_cands), cand_bytes, pair_idx_byte_off,
+                        static_cast<const char*>(d_shell_pairs), sp_bytes, nprim_byte_off,
+                        d_pair_e_offsets, d_e_tilde, k_prim, e_prim_stride,
+                        d_W, ldw, stride_w, beta, d_C, ldc, stride_c, b0, m0);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
         }
     };
     if (M <= 20u) {

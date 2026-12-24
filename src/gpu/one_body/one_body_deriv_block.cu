@@ -1372,9 +1372,13 @@ void compute_one_body_block_gpu(
         }
 
         if (!tasks.empty()) {
+            if (tasks.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::overflow_error(
+                    std::string(caller) + ": shell pair task count exceeds int limit");
+            }
             OneBodyPairTask* d_tasks = chunk_scope.upload(tasks.data(), tasks.size());
-            const unsigned int grid =
-                std::min(static_cast<unsigned int>(tasks.size()), max_coop_blocks);
+            const unsigned int grid = static_cast<unsigned int>(
+                std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_coop_blocks)));
             const int num_tasks = static_cast<int>(tasks.size());
 
             if (oper == Operator::overlap || oper == Operator::kinetic) {

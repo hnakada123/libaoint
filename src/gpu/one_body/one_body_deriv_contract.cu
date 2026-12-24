@@ -1376,6 +1376,10 @@ void contract_1body_deriv_gpu(
     const double* d_D = io_is_device ? D : scope.upload(D, d_elems);
     double* d_out = io_is_device ? out_buf : scope.zero<double>(out_len);
 
+    if (tasks.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            std::string(caller) + ": shell pair task count exceeds int limit");
+    }
     const GpuMathTablesView tables_view = *ws_impl.tables;
     const unsigned int max_blocks =
         static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
@@ -1397,8 +1401,8 @@ void contract_1body_deriv_gpu(
               : (oper == Operator::emultipole2) ? 2
               : (oper == Operator::emultipole3) ? 3 : 4;
             const int nmom = gpu_num_multipoles(order);
-            const unsigned int grid =
-                std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
+            const unsigned int grid = static_cast<unsigned int>(
+                std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_blocks)));
             std::size_t wmom_stride = 0;
             double* d_wmom = nullptr;
             if (nmom * max_cart_sz > kFastMultipoleBufDoubles) {
@@ -1412,8 +1416,8 @@ void contract_1body_deriv_gpu(
                 d_D, nbf, prescale, tables_view, d_wmom, wmom_stride, d_out);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         } else {
-            const unsigned int grid =
-                std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
+            const unsigned int grid = static_cast<unsigned int>(
+                std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_blocks)));
             if (oper == Operator::opVop) {
                 one_body_nuclear_opvop_deriv1_kernel<true><<<grid, kOneBodyBlockThreads, 0, stream>>>(
                     d_tasks, num_tasks,
@@ -1447,8 +1451,8 @@ void contract_1body_deriv_gpu(
               : (oper == Operator::emultipole2) ? 2
               : (oper == Operator::emultipole3) ? 3 : 4;
             const int nmom = gpu_num_multipoles(order);
-            const unsigned int grid =
-                std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
+            const unsigned int grid = static_cast<unsigned int>(
+                std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_blocks)));
             std::size_t wmom_stride = 0;
             double* d_wmom = nullptr;
             if (nmom * max_cart_sz > kFastMultipoleBufDoubles) {
@@ -1462,8 +1466,8 @@ void contract_1body_deriv_gpu(
                 d_D, nbf, ncoords, prescale, tables_view, d_wmom, wmom_stride, d_out);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         } else {
-            const unsigned int grid =
-                std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
+            const unsigned int grid = static_cast<unsigned int>(
+                std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_blocks)));
             if (oper == Operator::opVop) {
                 one_body_nuclear_opvop_deriv2_kernel<true><<<grid, kOneBodyBlockThreads, 0, stream>>>(
                     d_tasks, num_tasks,

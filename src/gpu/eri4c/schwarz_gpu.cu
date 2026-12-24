@@ -113,6 +113,10 @@ void build_unpruned_pair_schwarz_host_inputs(
             const double dz = si.O[2] - sj.O[2];
             const double ab2 = dx * dx + dy * dy + dz * dz;
 
+            if (h_prim_pairs.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::overflow_error(
+                    "libaoint::gpu::schwarz: primitive pair count exceeds int limit");
+            }
             const int pp_start = static_cast<int>(h_prim_pairs.size());
             for (std::size_t pa = 0; pa < ai.size(); ++pa) {
                 const double ex1 = ai[pa];
@@ -128,6 +132,11 @@ void build_unpruned_pair_schwarz_host_inputs(
                     const double ea = (ab2 == 0.0) ? 0.0 : (ex1 * ex2 * ab2 * inv_zeta);
                     const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
                     if (exp_ab == 0.0) continue;
+                    if (h_prim_pairs.size() >=
+                        static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                        throw std::overflow_error(
+                            "libaoint::gpu::schwarz: primitive pair count exceeds int limit");
+                    }
 
                     GpuRysPreparedPair gp{};
                     gp.zeta = zeta;
@@ -191,7 +200,7 @@ __device__ double reduce_block_max_diag_device(
 // (`42.50 KB < 48 KB`).
 __global__ __launch_bounds__(kSchwarzBlockThreads) void gpu_pair_schwarz_diag_kernel(
     const GpuSchwarzPairTask* __restrict__ tasks,
-    int num_tasks,
+    std::size_t num_tasks,
     const GpuShellData* __restrict__ shells,
     const GpuRysPreparedPair* __restrict__ prim_pairs,
     const ::libaoint::detail::GpuKernelTerm* __restrict__ d_terms,
@@ -219,9 +228,9 @@ __global__ __launch_bounds__(kSchwarzBlockThreads) void gpu_pair_schwarz_diag_ke
     double* cart1 = global_xform_scratch + static_cast<std::size_t>(blockIdx.x) * cart_stride;
     const int zero4[4] = {0, 0, 0, 0};
 
-    for (int t_idx = static_cast<int>(blockIdx.x);
+    for (std::size_t t_idx = static_cast<std::size_t>(blockIdx.x);
          t_idx < num_tasks;
-         t_idx += static_cast<int>(gridDim.x)) {
+         t_idx += static_cast<std::size_t>(gridDim.x)) {
         const GpuSchwarzPairTask task = tasks[t_idx];
         if (task.nprim_pairs <= 0) {
             if (threadIdx.x == 0) {
@@ -552,7 +561,7 @@ void run_pair_schwarz_norms_gpu(
 
     gpu_pair_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
         d_tasks,
-        static_cast<int>(npairs),
+        npairs,
         d_shells,
         d_prims,
         ws_impl.d_kernel_terms.data(),
@@ -692,9 +701,25 @@ void compute_auto_d0_pair_schwarz_norms_gpu(
     std::size_t nterms,
     std::vector<double>& out_tri_norms)
 {
+    const char* const kCaller = "libaoint::gpu::compute_auto_d0_pair_schwarz_norms_gpu";
+    if (!basis.empty() && basis.max_l() > max_am(0)) {
+        throw lmax_exceeded(
+            "eri",
+            static_cast<std::size_t>(max_am(0) + 1),
+            static_cast<std::size_t>(basis.max_l()));
+    }
     const int nsh = basis.nshells();
+    if (h_shells.size() != static_cast<std::size_t>(std::max(0, nsh))) {
+        throw std::invalid_argument(std::string(kCaller) + ": h_shells size mismatch");
+    }
+    if (nterms > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(std::string(kCaller) + ": too many kernel terms");
+    }
+    const auto nsh_u = static_cast<std::size_t>(std::max(0, nsh));
     const std::size_t npairs =
-        static_cast<std::size_t>(nsh) * (static_cast<std::size_t>(nsh) + 1u) / 2u;
+        (nsh_u % 2u == 0u)
+            ? checked_mul_size(nsh_u / 2u, nsh_u + 1u, kCaller)
+            : checked_mul_size(nsh_u, (nsh_u + 1u) / 2u, kCaller);
     out_tri_norms.assign(npairs, 0.0);
     if (npairs == 0 || nterms == 0 || terms == nullptr) return;
 
@@ -740,7 +765,7 @@ void compute_auto_d0_pair_schwarz_norms_gpu(
 
     gpu_pair_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
         d_tasks.data(),
-        static_cast<int>(npairs),
+        npairs,
         d_shells.data(),
         d_prims.data(),
         d_terms.data(),

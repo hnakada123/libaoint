@@ -187,6 +187,10 @@ DeviceBasisCache::WindowETildeView DeviceBasisCache::build_window_e_tilde_scratc
         const int p = pair_begin + rel;
         const std::size_t need = pair_e_tilde_doubles(p, low_order_only);
         if (need == 0u) continue;
+        if (need > std::numeric_limits<std::size_t>::max() - total_doubles) {
+            throw std::overflow_error(
+                "libaoint::gpu::DeviceBasisCache::build_window_e_tilde_scratch: size overflow");
+        }
         h_offsets[static_cast<std::size_t>(rel)] = static_cast<std::int64_t>(total_doubles);
         total_doubles += need;
         total_prims += static_cast<std::size_t>(
@@ -223,27 +227,33 @@ DeviceBasisCache::WindowETildeView DeviceBasisCache::build_window_e_tilde_scratc
         }
     }
 
+    ScopedCudaDevice dev_guard(device_id);
     std::int64_t* d_off = scope.upload(h_offsets.data(), h_offsets.size());
     double* d_e = scope.alloc<double>(total_doubles);
     GpuETildePrimTask* d_tasks = scope.upload(prim_tasks.data(), prim_tasks.size());
 
-    const unsigned int max_blocks =
-        static_cast<unsigned int>(std::max(1, 64 * multi_processor_count));
-    const unsigned int needed_blocks = static_cast<unsigned int>(
-        (prim_tasks.size() + static_cast<std::size_t>(kETildeBuildWarps) - 1u) /
-        static_cast<std::size_t>(kETildeBuildWarps));
-    const unsigned int grid = std::min(needed_blocks, max_blocks);
+    const std::size_t max_blocks =
+        static_cast<std::size_t>(std::max(1, 64 * multi_processor_count));
+    constexpr std::size_t kMaxETildeTasksPerLaunch = 16u * 1024u * 1024u;
+    for (std::size_t t0 = 0; t0 < prim_tasks.size(); t0 += kMaxETildeTasksPerLaunch) {
+        const std::size_t sub = std::min(kMaxETildeTasksPerLaunch, prim_tasks.size() - t0);
+        const std::size_t needed_blocks =
+            (sub + static_cast<std::size_t>(kETildeBuildWarps) - 1u) /
+            static_cast<std::size_t>(kETildeBuildWarps);
+        const unsigned int grid =
+            static_cast<unsigned int>(std::min<std::size_t>(needed_blocks, max_blocks));
 
-    build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
-        d_tasks,
-        static_cast<int>(prim_tasks.size()),
-        low_order_only,
-        d_shells.data(),
-        d_shell_pairs.data(),
-        d_prim_pairs.data(),
-        tables_view,
-        d_e);
-    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
+            d_tasks + t0,
+            static_cast<int>(sub),
+            low_order_only,
+            d_shells.data(),
+            d_shell_pairs.data(),
+            d_prim_pairs.data(),
+            tables_view,
+            d_e);
+        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    }
 
     view.d_pair_offsets = d_off;
     view.d_e_tilde = d_e;
@@ -328,23 +338,28 @@ bool DeviceBasisCache::ensure_e_tilde_cache(
     d_e_tilde.ensure(total_doubles, stream);
     d_e_tilde_tasks.upload(prim_tasks.data(), prim_tasks.size(), stream);
 
-    const unsigned int max_blocks =
-        static_cast<unsigned int>(std::max(1, 64 * multi_processor_count));
-    const unsigned int needed_blocks = static_cast<unsigned int>(
-        (prim_tasks.size() + static_cast<std::size_t>(kETildeBuildWarps) - 1u) /
-        static_cast<std::size_t>(kETildeBuildWarps));
-    const unsigned int grid = std::min(needed_blocks, max_blocks);
+    const std::size_t max_blocks =
+        static_cast<std::size_t>(std::max(1, 64 * multi_processor_count));
+    constexpr std::size_t kMaxETildeTasksPerLaunch = 16u * 1024u * 1024u;
+    for (std::size_t t0 = 0; t0 < prim_tasks.size(); t0 += kMaxETildeTasksPerLaunch) {
+        const std::size_t sub = std::min(kMaxETildeTasksPerLaunch, prim_tasks.size() - t0);
+        const std::size_t needed_blocks =
+            (sub + static_cast<std::size_t>(kETildeBuildWarps) - 1u) /
+            static_cast<std::size_t>(kETildeBuildWarps);
+        const unsigned int grid =
+            static_cast<unsigned int>(std::min<std::size_t>(needed_blocks, max_blocks));
 
-    build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
-        d_e_tilde_tasks.data(),
-        static_cast<int>(prim_tasks.size()),
-        /*low_order_only=*/false,
-        d_shells.data(),
-        d_shell_pairs.data(),
-        d_prim_pairs.data(),
-        tables_view,
-        d_e_tilde.data());
-    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        build_cached_e_tilde_kernel<<<grid, kETildeBuildThreads, 0, stream>>>(
+            d_e_tilde_tasks.data() + t0,
+            static_cast<int>(sub),
+            /*low_order_only=*/false,
+            d_shells.data(),
+            d_shell_pairs.data(),
+            d_prim_pairs.data(),
+            tables_view,
+            d_e_tilde.data());
+        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    }
 
     e_tilde_available = true;
     return true;

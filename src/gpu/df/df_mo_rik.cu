@@ -442,13 +442,19 @@ void rys_or_general_contract_3c_mo_transform_aux_range_gpu(
             },
             [&](const Df3cContractTask* d_t2, std::size_t n_t2, int max_nc3,
                 GpuScratchScope& wave_scope) {
-                const unsigned int grid =
-                    std::min(static_cast<unsigned int>(n_t2), max_tier2_blocks);
+                std::size_t cap_blocks = static_cast<std::size_t>(max_tier2_blocks);
                 std::size_t stride = 0;
                 double* d_cart_scr = nullptr;
                 double* d_xform_scr = nullptr;
                 if (max_nc3 > kDf3cHalfSmallCartCap) {
                     stride = static_cast<std::size_t>(max_nc3);
+                    const std::size_t mem_cap = std::max<std::size_t>(
+                        1u, kMaxDf3cBatchDeviceDoubles / (2u * stride));
+                    cap_blocks = std::min(cap_blocks, mem_cap);
+                }
+                const unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_t2, cap_blocks));
+                if (stride > 0) {
                     const std::size_t need = static_cast<std::size_t>(grid) * stride;
                     d_cart_scr = wave_scope.alloc<double>(need);
                     d_xform_scr = wave_scope.alloc<double>(need);

@@ -983,7 +983,7 @@ def contract_q128_table(res):
             r = rmap[key]
             label = meta[1] if LANG == "en" else meta[2]
             rows.append([
-                ("th", label), ("num", str(r["deriv"])), ("num", num(r["elements"])),
+                ("th", label), ("num", html.escape(str(r["deriv"]))), ("num", num(r["elements"])),
                 ("num", val(r["max_val"])), ("num", e(r["max_abs"])),
                 ("num", e(r["rms_abs"])), ("num", e(r["max_rel"])),
             ])
@@ -1018,7 +1018,7 @@ def contract_real_table(res):
         is_norm = "schwarz" in r["name"]
         rows.append([
             ("th", f"{cap(sysname(r['mol'], r['basis']))} ({num(r['nbf'])})"),
-            ("nw", qnames.get(r["name"], r["name"])),
+            ("nw", qnames.get(r["name"], html.escape(str(r["name"])))),
             ("num", val(r["max_val"])),
             ("num", e(r["max_abs"])), ("num", e(r["rms_abs"])), ("num", e(r["max_rel"])),
             ("num", "—" if is_norm else e(r["atomic_max_abs"])),
@@ -1163,8 +1163,8 @@ def build(res):
             [("th", "libaoint"), et["version"]],
             [("th", T("Basis set data", "基底関数データ")), et["basis"]],
             [("th", T("Execution", "実行構成")),
-             T(f"1 CUDA stream (gpu::Workspace on device {res.device.get('device_id', 0)}) + {threads} CPU threads for __float128 reference evaluation",
-               f"1 CUDA ストリーム（デバイス {res.device.get('device_id', 0)} の gpu::Workspace）＋ __float128 参照値計算に CPU {threads} スレッド")],
+             T(f"1 CUDA stream (gpu::Workspace on device {html.escape(str(res.device.get('device_id', 0)))}) + {html.escape(str(threads))} CPU threads for __float128 reference evaluation",
+               f"1 CUDA ストリーム（デバイス {html.escape(str(res.device.get('device_id', 0)))} の gpu::Workspace）＋ __float128 参照値計算に CPU {html.escape(str(threads))} スレッド")],
             [("th", T("Elapsed time", "所要時間")),
              T(f"About {minutes(wall)} ({wall:.0f} s wall time; {ref_cpu / 60:.1f} CPU-minutes spent in __float128 reference evaluation)",
                f"約 {max(1, round(wall / 60))} 分（実時間 {wall:.0f} 秒、うち __float128 参照値の計算が CPU 時間合計 {ref_cpu / 60:.1f} 分）")],
@@ -1240,7 +1240,8 @@ def build(res):
         role = (T("Auxiliary basis (DF / 3c overlap)", "補助基底（DF・3 中心重なり）")
                 if (mol, basis) in aux_set else T(", ", "、").join(used.get((mol, basis), [])))
         sys_rows.append([
-            ("th", cap(MOL[LANG][mol])), BASIS.get(basis, basis),
+            ("th", cap(MOL[LANG].get(mol, html.escape(str(mol))))),
+            BASIS.get(basis, html.escape(str(basis))),
             ("num", num(b["atoms"])), ("num", num(b["shells"])), ("num", num(b["functions"])),
             ("num", paren(b["max_l"], AM[b["max_l"]])), ("num", num(b["max_nprim"])), role,
         ])

@@ -990,17 +990,19 @@ void rys_or_general_compute2c_block_gpu(
             GpuScratchScope task_scope(ws_impl.scratch_arena, stream);
             Df2cTask* d_tasks = task_scope.upload(all_tasks.data(), all_tasks.size());
 
-            const unsigned int max_blocks =
-                static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
+            const std::size_t max_blocks =
+                static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count));
+            constexpr std::size_t kMax2cLaunch = 16u * 1024u * 1024u;
 
             if (deriv == 0) {
-                if (n_t1 > 0) {
+                for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t1 - t0);
                     constexpr unsigned int kThreads = 128;
                     const unsigned int grid =
-                        static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                        static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
                     df_2c_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                        d_tasks,
-                        static_cast<int>(n_t1),
+                        d_tasks + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1009,12 +1011,13 @@ void rys_or_general_compute2c_block_gpu(
                         nbf_sub_ket, d_dst);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
-                if (n_t2 > 0) {
-                    const unsigned int grid = std::min(
-                        static_cast<unsigned int>(n_t2), max_blocks);
+                for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t2 - t0);
+                    const unsigned int grid =
+                        static_cast<unsigned int>(std::min<std::size_t>(sub, max_blocks));
                     df_2c_tier2_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
-                        d_tasks + n_t1,
-                        static_cast<int>(n_t2),
+                        d_tasks + n_t1 + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1024,13 +1027,14 @@ void rys_or_general_compute2c_block_gpu(
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else if (deriv == 1) {
-                if (n_t1 > 0) {
+                for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t1 - t0);
                     constexpr unsigned int kThreads = 128;
                     const unsigned int grid =
-                        static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                        static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
                     df_2c_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                        d_tasks,
-                        static_cast<int>(n_t1),
+                        d_tasks + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1039,12 +1043,13 @@ void rys_or_general_compute2c_block_gpu(
                         nbf_sub_ket, chunk_plane, d_dst);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
-                if (n_t2 > 0) {
-                    const unsigned int grid = std::min(
-                        static_cast<unsigned int>(n_t2), max_blocks);
+                for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t2 - t0);
+                    const unsigned int grid =
+                        static_cast<unsigned int>(std::min<std::size_t>(sub, max_blocks));
                     df_2c_d1_tier2_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
-                        d_tasks + n_t1,
-                        static_cast<int>(n_t2),
+                        d_tasks + n_t1 + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1054,13 +1059,14 @@ void rys_or_general_compute2c_block_gpu(
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else {
-                if (n_t1 > 0) {
+                for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t1 - t0);
                     constexpr unsigned int kThreads = 128;
                     const unsigned int grid =
-                        static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                        static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
                     df_2c_d2_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                        d_tasks,
-                        static_cast<int>(n_t1),
+                        d_tasks + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1069,12 +1075,13 @@ void rys_or_general_compute2c_block_gpu(
                         nbf_sub_ket, chunk_plane, d_dst);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
-                if (n_t2 > 0) {
-                    const unsigned int grid = std::min(
-                        static_cast<unsigned int>(n_t2), max_blocks);
+                for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax2cLaunch) {
+                    const std::size_t sub = std::min(kMax2cLaunch, n_t2 - t0);
+                    const unsigned int grid =
+                        static_cast<unsigned int>(std::min<std::size_t>(sub, max_blocks));
                     df_2c_d2_tier2_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
-                        d_tasks + n_t1,
-                        static_cast<int>(n_t2),
+                        d_tasks + n_t1 + t0,
+                        static_cast<int>(sub),
                         bra_cache.d_shells.data(),
                         bra_cache.d_prim_pairs.data(),
                         ket_cache.d_shells.data(),
@@ -1163,18 +1170,23 @@ void contract_2c_deriv_common(
     const std::size_t naux = aux_basis.nbf();
     const std::size_t naux2 = detail::checked_mul_size(naux, naux, caller);
 
-    if (out_len > 0) {
-        if (out_buf == nullptr) {
-            throw std::invalid_argument(std::string(caller) + ": null output buffer");
-        }
-        std::fill_n(out_buf, out_len, 0.0);
+    if (out_len > 0 && out_buf == nullptr) {
+        throw std::invalid_argument(std::string(caller) + ": null output buffer");
     }
     if (naux > 0 && D_aux == nullptr) {
         throw std::invalid_argument(std::string(caller) + ": null D_aux buffer");
     }
-    if (dnorms != nullptr &&
-        (dnorms->nshells != aux_basis.nshells() || dnorms->nbf != naux)) {
-        throw std::invalid_argument(std::string(caller) + ": dnorms dimension mismatch");
+    if (out_len > 0 && naux2 > 0 &&
+        detail::buffers_overlap(D_aux, naux2, out_buf, out_len)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": D_aux and output buffers must not overlap");
+    }
+    if (dnorms != nullptr) {
+        detail::validate_shell_block_norms(*dnorms, aux_basis, caller);
+    }
+    detail::validate_host_finite(D_aux, naux2, "D_aux", caller);
+    if (out_len > 0) {
+        std::fill_n(out_buf, out_len, 0.0);
     }
     if (out_len == 0 || naux == 0) return;
 
@@ -1234,7 +1246,8 @@ void contract_2c_deriv_common(
             if (eff_cutoff > 0.0 && sb != nullptr && sb->has_aux() && norms != nullptr) {
                 const double w_l1 =
                     ((p == q) ? 1.0 : 2.0) *
-                    norms->pair_l1[static_cast<std::size_t>(p * nsh + q)];
+                    norms->pair_l1[static_cast<std::size_t>(p) * static_cast<std::size_t>(nsh) +
+                                   static_cast<std::size_t>(q)];
                 const double bnd =
                     (required_deriv == 1) ? sb->max_aux_pair_bound_d1(p, q)
                                           : sb->max_aux_pair_bound_d2(p, q);
@@ -1265,18 +1278,20 @@ void contract_2c_deriv_common(
     double* d_D = scope.upload(D_aux, naux2);
 
     const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-    const unsigned int max_blocks =
-        static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
+    const std::size_t max_blocks =
+        static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count));
+    constexpr std::size_t kMax2cLaunch = 16u * 1024u * 1024u;
 
     if (required_deriv == 1) {
         double* d_grad = scope.zero<double>(out_len);
-        if (n_t1 > 0) {
+        for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax2cLaunch) {
+            const std::size_t sub = std::min(kMax2cLaunch, n_t1 - t0);
             constexpr unsigned int kThreads = 128;
             const unsigned int grid =
-                static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
             detail::df_2c_contract_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                d_tasks,
-                static_cast<int>(n_t1),
+                d_tasks + t0,
+                static_cast<int>(sub),
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
                 d_D,
@@ -1284,12 +1299,13 @@ void contract_2c_deriv_common(
                 d_grad);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
-        if (n_t2 > 0) {
-            const unsigned int grid = std::min(
-                static_cast<unsigned int>(n_t2), max_blocks);
+        for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax2cLaunch) {
+            const std::size_t sub = std::min(kMax2cLaunch, n_t2 - t0);
+            const unsigned int grid =
+                static_cast<unsigned int>(std::min<std::size_t>(sub, max_blocks));
             detail::df_2c_contract_d1_tier2_kernel<<<grid, detail::kDfTier2Threads, 0, stream>>>(
-                d_tasks + n_t1,
-                static_cast<int>(n_t2),
+                d_tasks + n_t1 + t0,
+                static_cast<int>(sub),
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
                 d_D,
@@ -1300,13 +1316,14 @@ void contract_2c_deriv_common(
         scope.copy_d2h(out_buf, d_grad, out_len);
     } else {
         double* d_hess = scope.zero<double>(out_len);
-        if (n_t1 > 0) {
+        for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax2cLaunch) {
+            const std::size_t sub = std::min(kMax2cLaunch, n_t1 - t0);
             constexpr unsigned int kThreads = 128;
             const unsigned int grid =
-                static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
             detail::df_2c_contract_d2_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                d_tasks,
-                static_cast<int>(n_t1),
+                d_tasks + t0,
+                static_cast<int>(sub),
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
                 d_D,
@@ -1314,12 +1331,13 @@ void contract_2c_deriv_common(
                 d_hess);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
-        if (n_t2 > 0) {
-            const unsigned int grid = std::min(
-                static_cast<unsigned int>(n_t2), max_blocks);
+        for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax2cLaunch) {
+            const std::size_t sub = std::min(kMax2cLaunch, n_t2 - t0);
+            const unsigned int grid =
+                static_cast<unsigned int>(std::min<std::size_t>(sub, max_blocks));
             detail::df_2c_contract_d2_tier2_kernel<<<grid, detail::kDfTier2Threads, 0, stream>>>(
-                d_tasks + n_t1,
-                static_cast<int>(n_t2),
+                d_tasks + n_t1 + t0,
+                static_cast<int>(sub),
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
                 d_D,

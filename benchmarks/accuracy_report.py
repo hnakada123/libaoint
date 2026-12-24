@@ -1686,9 +1686,12 @@ def build(res, cause):
             continue
         role = (T("Auxiliary basis (3- and 2-center)", "補助基底（3・2 中心）") if (mol, basis) in aux
                 else T(", ", "、").join(used.get((mol, basis), [])))
-        sys_rows.append([("th", cap(MOL[LANG][mol])), BASIS.get(basis, basis), ("num", num(b["atoms"])),
-                         ("num", num(b["shells"])), ("num", num(b["functions"])),
-                         ("num", paren(b["max_l"], AM[b["max_l"]])), ("num", num(b["max_nprim"])), role])
+        sys_rows.append([
+            ("th", cap(MOL[LANG].get(mol, html.escape(str(mol))))),
+            BASIS.get(basis, html.escape(str(basis))), ("num", num(b["atoms"])),
+            ("num", num(b["shells"])), ("num", num(b["functions"])),
+            ("num", paren(b["max_l"], AM[b["max_l"]])), ("num", num(b["max_nprim"])), role,
+        ])
     systems = table([[T("Molecule", "分子"), T("Basis set", "基底関数"), N(T("Atoms", "原子")), N(T("Shells", "シェル")),
                       N(T("Basis functions", "基底関数の数")), N(T("Maximum ℓ", "最大の ℓ")),
                       N(T("Maximum number of primitives", "原始関数の最大数")), T("Used in", "使った測定")]], sys_rows,

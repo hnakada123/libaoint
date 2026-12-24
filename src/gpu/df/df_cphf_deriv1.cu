@@ -790,7 +790,6 @@ void contract_2c_deriv1_to_aux_coord_range(
             throw std::invalid_argument(
                 std::string(kCaller) + ": c_aux and w_aux_deriv_out buffers must not overlap");
         }
-        std::fill_n(w_aux_deriv_out, out_elems, 0.0);
     } else if (naux > 0 && c_aux == nullptr) {
         throw std::invalid_argument(std::string(kCaller) + ": null c_aux buffer");
     }
@@ -801,6 +800,7 @@ void contract_2c_deriv1_to_aux_coord_range(
             static_cast<std::size_t>(LIBAOINT_MAX_AM_FITTING_DERIV1 + 1),
             static_cast<std::size_t>(aux_basis.max_l()));
     }
+    detail::validate_host_finite(c_aux, naux, "c_aux", kCaller);
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
@@ -809,6 +809,9 @@ void contract_2c_deriv1_to_aux_coord_range(
         return;
     }
 
+    if (out_elems > 0) {
+        std::fill_n(w_aux_deriv_out, out_elems, 0.0);
+    }
     if (out_elems == 0 || zero_op) return;
 
     const std::vector<double> c_l1 =
@@ -844,6 +847,31 @@ void contract_2c_deriv1_to_aux_coord_range(
         const std::size_t sub_c1 = std::min(coord_end, sub_c0 + coords_per_win);
         const std::size_t win_elems = (sub_c1 - sub_c0) * naux;
         double* d_w_out = win_scope.zero<double>(win_elems);
+
+        auto flush_2c_batch = [&]() {
+            waves.flush(
+                ws_impl.scratch_arena, stream,
+                [&](const detail::Df2cTask* d_t1, std::size_t n_t1, detail::GpuScratchScope&) {
+                    const unsigned int grid = static_cast<unsigned int>(
+                        (n_t1 + detail::kDfCphfThreads - 1u) / detail::kDfCphfThreads);
+                    detail::df_2c_deriv1_to_aux_tier1_kernel<<<
+                        grid, detail::kDfCphfThreads, 0, stream>>>(
+                        d_t1, static_cast<int>(n_t1), sub_c0, sub_c1,
+                        aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
+                        d_c_aux, naux, ctx.rsh, ctx.prescale, tables_view, d_w_out);
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                },
+                [&](const detail::Df2cTask* d_t2, std::size_t n_t2, int, detail::GpuScratchScope&) {
+                    const unsigned int grid = static_cast<unsigned int>(
+                        std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_blocks)));
+                    detail::df_2c_deriv1_to_aux_tier2_kernel<<<
+                        grid, detail::kDfCphfThreads, 0, stream>>>(
+                        d_t2, static_cast<int>(n_t2), sub_c0, sub_c1,
+                        aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
+                        d_c_aux, naux, ctx.rsh, ctx.prescale, tables_view, d_w_out);
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+                });
+        };
 
         for (int p = 0; p < nsh; ++p) {
             const auto& sp = aux_cache.host_shells[static_cast<std::size_t>(p)];
@@ -882,31 +910,13 @@ void contract_2c_deriv1_to_aux_coord_range(
                 } else {
                     waves.push_tier2(t);
                 }
+                if (waves.size() >= detail::kMaxDfCphfTasksPerBatch) {
+                    flush_2c_batch();
+                }
             }
         }
 
-        waves.flush(
-            ws_impl.scratch_arena, stream,
-            [&](const detail::Df2cTask* d_t1, std::size_t n_t1, detail::GpuScratchScope&) {
-                const unsigned int grid = static_cast<unsigned int>(
-                    (n_t1 + detail::kDfCphfThreads - 1u) / detail::kDfCphfThreads);
-                detail::df_2c_deriv1_to_aux_tier1_kernel<<<
-                    grid, detail::kDfCphfThreads, 0, stream>>>(
-                    d_t1, static_cast<int>(n_t1), sub_c0, sub_c1,
-                    aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
-                    d_c_aux, naux, ctx.rsh, ctx.prescale, tables_view, d_w_out);
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
-            },
-            [&](const detail::Df2cTask* d_t2, std::size_t n_t2, int, detail::GpuScratchScope&) {
-                const unsigned int grid =
-                    std::min(static_cast<unsigned int>(n_t2), max_blocks);
-                detail::df_2c_deriv1_to_aux_tier2_kernel<<<
-                    grid, detail::kDfCphfThreads, 0, stream>>>(
-                    d_t2, static_cast<int>(n_t2), sub_c0, sub_c1,
-                    aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
-                    d_c_aux, naux, ctx.rsh, ctx.prescale, tables_view, d_w_out);
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
-            });
+        flush_2c_batch();
 
         win_scope.copy_d2h(w_aux_deriv_out + (sub_c0 - coord_begin) * naux, d_w_out, win_elems);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -988,7 +998,6 @@ void contract_3c_deriv1_to_aux_coord_range(
             throw std::invalid_argument(
                 std::string(kCaller) + ": D and v_aux_deriv_out buffers must not overlap");
         }
-        std::fill_n(v_aux_deriv_out, out_elems, 0.0);
     } else if (nbf2 > 0 && D == nullptr) {
         throw std::invalid_argument(std::string(kCaller) + ": null D buffer");
     }
@@ -1005,6 +1014,7 @@ void contract_3c_deriv1_to_aux_coord_range(
             static_cast<std::size_t>(LIBAOINT_MAX_AM_DERIV1 + 1),
             static_cast<std::size_t>(obs_basis.max_l()));
     }
+    detail::validate_host_finite(D, nbf2, "D", kCaller);
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
@@ -1013,6 +1023,9 @@ void contract_3c_deriv1_to_aux_coord_range(
         return;
     }
 
+    if (out_elems > 0) {
+        std::fill_n(v_aux_deriv_out, out_elems, 0.0);
+    }
     if (out_elems == 0 || nbf == 0 || zero_op) return;
 
     ShellBlockNorms local_dn;
@@ -1098,7 +1111,8 @@ void contract_3c_deriv1_to_aux_coord_range(
             const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
             const double obs_w_l1 =
                 ((kp.i == kp.j) ? 1.0 : 2.0) *
-                dn.pair_l1[static_cast<std::size_t>(kp.i * nsh_obs + kp.j)];
+                dn.pair_l1[static_cast<std::size_t>(kp.i) * static_cast<std::size_t>(nsh_obs) +
+                           static_cast<std::size_t>(kp.j)];
             if (!(obs_w_l1 > 0.0)) continue;
 
             const int atom_hi = obs_basis.shell_atom(kp.i);
@@ -1213,7 +1227,6 @@ void contract_3c_deriv1_from_aux_coord_range(
             throw std::invalid_argument(
                 std::string(kCaller) + ": c_aux and J_3c_deriv_out buffers must not overlap");
         }
-        std::fill_n(J_3c_deriv_out, out_elems, 0.0);
     } else if (naux > 0 && c_aux == nullptr) {
         throw std::invalid_argument(std::string(kCaller) + ": null c_aux buffer");
     }
@@ -1230,6 +1243,7 @@ void contract_3c_deriv1_from_aux_coord_range(
             static_cast<std::size_t>(LIBAOINT_MAX_AM_DERIV1 + 1),
             static_cast<std::size_t>(obs_basis.max_l()));
     }
+    detail::validate_host_finite(c_aux, naux, "c_aux", kCaller);
 
     double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
@@ -1238,6 +1252,9 @@ void contract_3c_deriv1_from_aux_coord_range(
         return;
     }
 
+    if (out_elems > 0) {
+        std::fill_n(J_3c_deriv_out, out_elems, 0.0);
+    }
     if (out_elems == 0 || naux == 0 || zero_op) return;
 
     const std::vector<double> c_l1 =

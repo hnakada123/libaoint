@@ -165,23 +165,21 @@ void eri4c_symmetrize_ket_planes_kernel(
     const int ty = static_cast<int>(threadIdx.y);  // 0..7
     const std::size_t n_ket_sz = static_cast<std::size_t>(n_ket);
     const std::size_t plane_stride = n_ket_sz * n_ket_sz;
-    const int n_planes = bra_lower_tri_only
-        ? (n_bra1 * (n_bra1 + 1) / 2)
-        : (n_bra1 * n_bra2);
+    const std::size_t n_planes = bra_lower_tri_only
+        ? (static_cast<std::size_t>(n_bra1) * (static_cast<std::size_t>(n_bra1) + 1u) / 2u)
+        : (static_cast<std::size_t>(n_bra1) * static_cast<std::size_t>(n_bra2));
 
-    for (int p = static_cast<int>(blockIdx.y);
+    for (std::size_t p = static_cast<std::size_t>(blockIdx.y);
          p < n_planes;
-         p += static_cast<int>(gridDim.y)) {
-        std::size_t plane_idx = static_cast<std::size_t>(p);
+         p += static_cast<std::size_t>(gridDim.y)) {
+        std::size_t plane_idx = p;
         if (bra_lower_tri_only) {
-            int i1 =
-                static_cast<int>((std::sqrt(8.0 * static_cast<double>(p) + 1.0) - 1.0) * 0.5);
-            while ((i1 + 1) * (i1 + 2) / 2 <= p) ++i1;
-            while (i1 * (i1 + 1) / 2 > p) --i1;
-            const int i2 = p - i1 * (i1 + 1) / 2;
-            plane_idx =
-                static_cast<std::size_t>(i1) * static_cast<std::size_t>(n_bra2) +
-                static_cast<std::size_t>(i2);
+            std::size_t i1 = static_cast<std::size_t>(
+                (std::sqrt(8.0 * static_cast<double>(p) + 1.0) - 1.0) * 0.5);
+            while ((i1 + 1u) * (i1 + 2u) / 2u <= p) ++i1;
+            while (i1 * (i1 + 1u) / 2u > p) --i1;
+            const std::size_t i2 = p - i1 * (i1 + 1u) / 2u;
+            plane_idx = i1 * static_cast<std::size_t>(n_bra2) + i2;
         }
         double* plane = d_out + plane_idx * plane_stride;
         const int c = col0 + tx;
@@ -215,31 +213,25 @@ void eri4c_symmetrize_bra_slabs_kernel(
     int n_bra,
     std::size_t slab_elems)
 {
-    const int n_strict = (n_bra * (n_bra - 1)) / 2;
+    const std::size_t n_bra_sz = static_cast<std::size_t>(n_bra);
+    const std::size_t n_strict = (n_bra_sz > 0u) ? (n_bra_sz * (n_bra_sz - 1u) / 2u) : 0u;
     const std::size_t elem0 =
         static_cast<std::size_t>(blockIdx.x) * 256u +
         static_cast<std::size_t>(threadIdx.x);
     const std::size_t elem_step =
         static_cast<std::size_t>(gridDim.x) * 256u;
-    const std::size_t n_bra_sz = static_cast<std::size_t>(n_bra);
 
-    for (int tri = static_cast<int>(blockIdx.y);
+    for (std::size_t tri = static_cast<std::size_t>(blockIdx.y);
          tri < n_strict;
-         tri += static_cast<int>(gridDim.y)) {
-        int r0 =
-            static_cast<int>((std::sqrt(8.0 * static_cast<double>(tri) + 1.0) - 1.0) * 0.5);
-        while ((r0 + 1) * (r0 + 2) / 2 <= tri) ++r0;
-        while (r0 * (r0 + 1) / 2 > tri) --r0;
-        const int i2 = tri - r0 * (r0 + 1) / 2;
-        const int i1 = r0 + 1;
-        const double* src =
-            d_out + (static_cast<std::size_t>(i1) * n_bra_sz +
-                     static_cast<std::size_t>(i2)) *
-                        slab_elems;
-        double* dst =
-            d_out + (static_cast<std::size_t>(i2) * n_bra_sz +
-                     static_cast<std::size_t>(i1)) *
-                        slab_elems;
+         tri += static_cast<std::size_t>(gridDim.y)) {
+        std::size_t r0 = static_cast<std::size_t>(
+            (std::sqrt(8.0 * static_cast<double>(tri) + 1.0) - 1.0) * 0.5);
+        while ((r0 + 1u) * (r0 + 2u) / 2u <= tri) ++r0;
+        while (r0 * (r0 + 1u) / 2u > tri) --r0;
+        const std::size_t i2 = tri - r0 * (r0 + 1u) / 2u;
+        const std::size_t i1 = r0 + 1u;
+        const double* src = d_out + (i1 * n_bra_sz + i2) * slab_elems;
+        double* dst = d_out + (i2 * n_bra_sz + i1) * slab_elems;
         for (std::size_t k = elem0; k < slab_elems; k += elem_step) {
             dst[k] = src[k];
         }
@@ -276,6 +268,14 @@ inline int max_in_dim_for_out_4c(int dim_o) noexcept
     if (dim_o <= 32) return 112;
     if (dim_o <= 48) return 72;
     if (dim_o <= 64) return 56;
+    return 0;
+}
+
+inline int mid_max_in_dim_for_out_4c(int dim_o, int L_tot) noexcept
+{
+    if (dim_o <= 16) return 96;   // Ntx=32, MaxC=3
+    if (dim_o <= 32) return 64;   // Ntx=16, MaxC=4
+    if (dim_o <= 64) return (L_tot >= 9) ? 56 : 40;  // Ntx=8, MaxC=7 or 5
     return 0;
 }
 
@@ -619,9 +619,11 @@ void dispatch_eri4c_d0_hermite_general(
         pick_multi_to(kb.dim_pair, bb.dim_pair, w_per_q_ket_out, kb.count);
     const bool bra_fits_mid =
         can_bra_out && L_tot <= 9 && bb.dim_pair <= 64 &&
+        kb.dim_pair <= mid_max_in_dim_for_out_4c(bb.dim_pair, L_tot) &&
         (2 * w_per_q_bra_out <= mid_w_cap);
     const bool ket_fits_mid =
         can_ket_out && L_tot <= 9 && kb.dim_pair <= 64 &&
+        bb.dim_pair <= mid_max_in_dim_for_out_4c(kb.dim_pair, L_tot) &&
         (2 * w_per_q_ket_out <= mid_w_cap);
 
     bool outer_is_bra = true;
@@ -674,7 +676,9 @@ void dispatch_eri4c_d0_hermite_general(
     const int w_per_q = outer_is_bra ? w_per_q_bra_out : w_per_q_ket_out;
     const bool use_mid_cached =
         (chosen_multi_to == 0 && o_has_e && i_has_e &&
-         L_tot <= 9 && ob.dim_pair <= 64 && 2 * w_per_q <= mid_w_cap);
+         L_tot <= 9 && ob.dim_pair <= 64 &&
+         ib_info.dim_pair <= mid_max_in_dim_for_out_4c(ob.dim_pair, L_tot) &&
+         2 * w_per_q <= mid_w_cap);
 
     if (chosen_multi_to > 0) {
         launch_eri4c_d0_hermite_multi_out(
@@ -822,30 +826,30 @@ void launch_eri4c_d0_post_symmetrize(
         const int n_b1_i = static_cast<int>(chunk_n1);
         const int n_b2_i = static_cast<int>(n2);
         const int n_k_i = static_cast<int>(n3);
-        const int n_ket_tiles = (n_k_i + 31) / 32;
-        const unsigned int n_tri_tiles =
-            static_cast<unsigned int>(n_ket_tiles * (n_ket_tiles + 1) / 2);
-        const int n_planes = post_sym_bra
-            ? (n_b1_i * (n_b1_i + 1) / 2)
-            : (n_b1_i * n_b2_i);
-        const unsigned int gy_sym = std::min<unsigned int>(
-            65535u, static_cast<unsigned int>(std::max(0, n_planes)));
+        const std::size_t n_ket_tiles = (n3 + 31u) / 32u;
+        const std::size_t n_tri_tiles_sz = n_ket_tiles * (n_ket_tiles + 1u) / 2u;
+        const unsigned int n_tri_tiles = static_cast<unsigned int>(n_tri_tiles_sz);
+        const std::size_t n_planes = post_sym_bra
+            ? (chunk_n1 * (chunk_n1 + 1u) / 2u)
+            : (chunk_n1 * n2);
+        const unsigned int gy_sym = static_cast<unsigned int>(
+            std::min<std::size_t>(65535u, n_planes));
         if (n_tri_tiles > 0u && gy_sym > 0u) {
             eri4c_symmetrize_ket_planes_kernel<<<
                 dim3(n_tri_tiles, gy_sym), dim3(32u, 8u), 0, stream>>>(
-                d_chunk_dst, n_b1_i, n_b2_i, n_k_i, n_ket_tiles, post_sym_bra);
+                d_chunk_dst, n_b1_i, n_b2_i, n_k_i, static_cast<int>(n_ket_tiles), post_sym_bra);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
     }
 
     if (post_sym_bra) {
         const int n_b_i = static_cast<int>(chunk_n1);
-        const int n_strict = (n_b_i * (n_b_i - 1)) / 2;
-        if (n_strict > 0 && n34 > 0u) {
-            const unsigned int gx_sym = std::min<unsigned int>(
-                1024u, static_cast<unsigned int>((n34 + 255u) / 256u));
-            const unsigned int gy_sym = std::min<unsigned int>(
-                65535u, static_cast<unsigned int>(n_strict));
+        const std::size_t n_strict = (chunk_n1 > 0u) ? (chunk_n1 * (chunk_n1 - 1u) / 2u) : 0u;
+        if (n_strict > 0u && n34 > 0u) {
+            const unsigned int gx_sym = static_cast<unsigned int>(
+                std::min<std::size_t>(1024u, (n34 + 255u) / 256u));
+            const unsigned int gy_sym = static_cast<unsigned int>(
+                std::min<std::size_t>(65535u, n_strict));
             eri4c_symmetrize_bra_slabs_kernel<<<
                 dim3(gx_sym, gy_sym), 256u, 0, stream>>>(
                 d_chunk_dst, n_b_i, n34);

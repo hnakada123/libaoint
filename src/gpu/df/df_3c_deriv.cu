@@ -560,14 +560,16 @@ void launch_df3c_block_deriv_chunk_gpu(
     all_tasks.insert(all_tasks.end(), tier2_tasks.begin(), tier2_tasks.end());
     Df3cTask* d_tasks = scratch.upload(all_tasks.data(), all_tasks.size());
 
+    constexpr std::size_t kMax3cDerivLaunch = 16u * 1024u * 1024u;
     if (deriv == 1) {
-        if (n_t1 > 0) {
+        for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax3cDerivLaunch) {
+            const std::size_t sub = std::min(kMax3cDerivLaunch, n_t1 - t0);
             constexpr unsigned int kThreads = 128;
             const unsigned int grid =
-                static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
             df_3c_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                d_tasks,
-                static_cast<int>(n_t1),
+                d_tasks + t0,
+                static_cast<int>(sub),
                 is_xs_xx,
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
@@ -579,45 +581,52 @@ void launch_df3c_block_deriv_chunk_gpu(
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
         if (n_t2 > 0) {
-            const unsigned int max_d1_blocks = static_cast<unsigned int>(
+            const std::size_t max_d1_blocks = static_cast<std::size_t>(
                 std::max(1, 16 * ws_impl.multi_processor_count));
-            unsigned int grid =
-                std::min(static_cast<unsigned int>(n_t2), max_d1_blocks);
+            std::size_t cap_blocks = std::min<std::size_t>(n_t2, max_d1_blocks);
             std::size_t stride = 0;
             double* d_cart = nullptr;
             double* d_xform = nullptr;
             if (max_tier2_ncart3 > 512) {
                 stride = static_cast<std::size_t>(max_tier2_ncart3);
-                const unsigned int mem_cap = static_cast<unsigned int>(
-                    std::max<std::size_t>(
-                        1u, kMaxDfDeviceDoubles / (7u * stride)));
-                grid = std::min(grid, mem_cap);
-                d_cart = scratch.alloc<double>(grid * 6u * stride);
-                d_xform = scratch.alloc<double>(grid * stride);
+                const std::size_t mem_cap = std::max<std::size_t>(
+                    1u, kMaxDfDeviceDoubles / (7u * stride));
+                cap_blocks = std::min(cap_blocks, mem_cap);
             }
-            df_3c_d1_tier2_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
-                d_tasks + n_t1,
-                static_cast<int>(n_t2),
-                is_xs_xx,
-                aux_cache.d_shells.data(),
-                aux_cache.d_prim_pairs.data(),
-                obs_cache.d_shells.data(),
-                obs_cache.d_shell_pairs.data(),
-                obs_cache.d_prim_pairs.data(),
-                rsh, prescale, tables_view,
-                n2, n3, chunk_vol,
-                d_cart, d_xform, stride,
-                d_dst);
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            const unsigned int grid = static_cast<unsigned int>(cap_blocks);
+            if (stride > 0) {
+                d_cart = scratch.alloc<double>(static_cast<std::size_t>(grid) * 6u * stride);
+                d_xform = scratch.alloc<double>(static_cast<std::size_t>(grid) * stride);
+            }
+            for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax3cDerivLaunch) {
+                const std::size_t sub = std::min(kMax3cDerivLaunch, n_t2 - t0);
+                const unsigned int sub_grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(sub, static_cast<std::size_t>(grid)));
+                df_3c_d1_tier2_kernel<<<sub_grid, kDfTier2Threads, 0, stream>>>(
+                    d_tasks + n_t1 + t0,
+                    static_cast<int>(sub),
+                    is_xs_xx,
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shells.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    rsh, prescale, tables_view,
+                    n2, n3, chunk_vol,
+                    d_cart, d_xform, stride,
+                    d_dst);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
         }
     } else {
-        if (n_t1 > 0) {
+        for (std::size_t t0 = 0; t0 < n_t1; t0 += kMax3cDerivLaunch) {
+            const std::size_t sub = std::min(kMax3cDerivLaunch, n_t1 - t0);
             constexpr unsigned int kThreads = 128;
             const unsigned int grid =
-                static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
+                static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
             df_3c_d2_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                d_tasks,
-                static_cast<int>(n_t1),
+                d_tasks + t0,
+                static_cast<int>(sub),
                 is_xs_xx,
                 aux_cache.d_shells.data(),
                 aux_cache.d_prim_pairs.data(),
@@ -629,30 +638,41 @@ void launch_df3c_block_deriv_chunk_gpu(
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
         if (n_t2 > 0) {
-            const unsigned int grid = std::min(
-                static_cast<unsigned int>(n_t2), max_tier2_blocks);
+            std::size_t cap_blocks = std::min<std::size_t>(
+                n_t2, static_cast<std::size_t>(max_tier2_blocks));
             std::size_t stride = 0;
             double* d_cart = nullptr;
             double* d_xform = nullptr;
             if (max_tier2_ncart3 > kSmallCartCapD2) {
                 stride = static_cast<std::size_t>(max_tier2_ncart3);
-                d_cart = scratch.alloc<double>(grid * 21u * stride);
-                d_xform = scratch.alloc<double>(grid * stride);
+                const std::size_t mem_cap = std::max<std::size_t>(
+                    1u, kMaxDfDeviceDoubles / (22u * stride));
+                cap_blocks = std::min(cap_blocks, mem_cap);
             }
-            df_3c_d2_tier2_kernel<<<grid, kDfTier2Threads, 0, stream>>>(
-                d_tasks + n_t1,
-                static_cast<int>(n_t2),
-                is_xs_xx,
-                aux_cache.d_shells.data(),
-                aux_cache.d_prim_pairs.data(),
-                obs_cache.d_shells.data(),
-                obs_cache.d_shell_pairs.data(),
-                obs_cache.d_prim_pairs.data(),
-                rsh, prescale, tables_view,
-                n2, n3, chunk_vol,
-                d_cart, d_xform, stride,
-                d_dst);
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            const unsigned int grid = static_cast<unsigned int>(cap_blocks);
+            if (stride > 0) {
+                d_cart = scratch.alloc<double>(static_cast<std::size_t>(grid) * 21u * stride);
+                d_xform = scratch.alloc<double>(static_cast<std::size_t>(grid) * stride);
+            }
+            for (std::size_t t0 = 0; t0 < n_t2; t0 += kMax3cDerivLaunch) {
+                const std::size_t sub = std::min(kMax3cDerivLaunch, n_t2 - t0);
+                const unsigned int sub_grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(sub, static_cast<std::size_t>(grid)));
+                df_3c_d2_tier2_kernel<<<sub_grid, kDfTier2Threads, 0, stream>>>(
+                    d_tasks + n_t1 + t0,
+                    static_cast<int>(sub),
+                    is_xs_xx,
+                    aux_cache.d_shells.data(),
+                    aux_cache.d_prim_pairs.data(),
+                    obs_cache.d_shells.data(),
+                    obs_cache.d_shell_pairs.data(),
+                    obs_cache.d_prim_pairs.data(),
+                    rsh, prescale, tables_view,
+                    n2, n3, chunk_vol,
+                    d_cart, d_xform, stride,
+                    d_dst);
+                LIBAOINT_CUDA_CHECK(cudaGetLastError());
+            }
         }
     }
 }

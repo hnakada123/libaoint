@@ -57,6 +57,12 @@ struct DeviceBasisCache {
     bool cached_has_deriv1_schwarz = false;
     bool cached_has_deriv2_schwarz = false;
     const SchwarzBounds* cached_ext_sb = nullptr;
+    Operator cached_ext_sb_oper = Operator::invalid;
+    bool cached_ext_sb_has_d1 = false;
+    bool cached_ext_sb_has_d2 = false;
+    double cached_ext_sb_emax = 0.0;
+    double cached_ext_sb_dmax = 0.0;
+    double cached_ext_sb_hmax = 0.0;
     double cached_rsh_full = 0.0;
     double cached_rsh_erf = 0.0;
     double cached_rsh_omega = 0.0;
@@ -109,6 +115,12 @@ struct DeviceBasisCache {
         cached_has_deriv1_schwarz = false;
         cached_has_deriv2_schwarz = false;
         cached_ext_sb = nullptr;
+        cached_ext_sb_oper = Operator::invalid;
+        cached_ext_sb_has_d1 = false;
+        cached_ext_sb_has_d2 = false;
+        cached_ext_sb_emax = 0.0;
+        cached_ext_sb_dmax = 0.0;
+        cached_ext_sb_hmax = 0.0;
         cached_is_general_kernel = false;
         cached_kernel_terms.clear();
         nshells = 0;

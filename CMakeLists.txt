@@ -492,6 +492,68 @@ if(LIBAOINT_ENABLE_CUDA)
   endif()
   target_compile_options(libaoint_gpu PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+  if(LIBAOINT_ENABLE_HARDENING)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_definitions(libaoint_gpu PRIVATE _GLIBCXX_ASSERTIONS)
+      if(LIBAOINT_USING_LIBCXX)
+        target_compile_definitions(libaoint_gpu PRIVATE _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
+      endif()
+      if(LIBAOINT_HAVE_STACK_PROTECTOR)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:-fstack-protector-strong>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fstack-protector-strong>)
+      endif()
+      if(LIBAOINT_HAVE_STACK_CLASH_PROTECTION)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:-fstack-clash-protection>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fstack-clash-protection>)
+      endif()
+      if(LIBAOINT_HAVE_CF_PROTECTION)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:-fcf-protection=full>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fcf-protection=full>)
+      endif()
+      if(LIBAOINT_HAVE_FORTIFY3)
+        target_compile_options(libaoint_gpu PRIVATE
+          "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3>"
+          "$<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-Xcompiler=-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3>")
+      endif()
+      if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(LIBAOINT_HAVE_LD_RELRO_NOW)
+          target_link_options(libaoint_gpu PRIVATE "LINKER:-z,relro,-z,now")
+        endif()
+        if(LIBAOINT_HAVE_LD_NOEXECSTACK)
+          target_link_options(libaoint_gpu PRIVATE "LINKER:-z,noexecstack")
+        endif()
+      endif()
+    elseif(MSVC)
+      if(LIBAOINT_HAVE_MSVC_GS)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:/GS>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/GS>)
+      endif()
+      if(LIBAOINT_HAVE_MSVC_SDL)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:/sdl>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/sdl>)
+      endif()
+      if(LIBAOINT_HAVE_MSVC_GUARD_CF)
+        target_compile_options(libaoint_gpu PRIVATE
+          $<$<COMPILE_LANGUAGE:CXX>:/guard:cf>
+          $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/guard:cf>)
+        target_link_options(libaoint_gpu PRIVATE /GUARD:CF)
+      endif()
+      if(LIBAOINT_HAVE_LD_DYNAMICBASE)
+        target_link_options(libaoint_gpu PRIVATE /DYNAMICBASE)
+      endif()
+      if(LIBAOINT_HAVE_LD_NXCOMPAT)
+        target_link_options(libaoint_gpu PRIVATE /NXCOMPAT)
+      endif()
+      if(LIBAOINT_HAVE_LD_CETCOMPAT)
+        target_link_options(libaoint_gpu PRIVATE /CETCOMPAT)
+      endif()
+    endif()
+  endif()
   if(LIBAOINT_ENABLE_WARNINGS)
     if(MSVC)
       target_compile_options(libaoint_gpu PRIVATE

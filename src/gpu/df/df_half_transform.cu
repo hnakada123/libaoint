@@ -63,21 +63,21 @@ __global__ __launch_bounds__(128) void df_3c_compute_device_mo_shell_l1_kernel(
         for (int a = 0; a < dim; ++a) {
             l1 += std::fabs(gpu_ldg(d_C + (bf0 + static_cast<std::size_t>(a)) * sub_nmo + m));
         }
-        if (l1 > local_max) local_max = l1;
+        if (std::isnan(l1) || l1 > local_max) local_max = l1;
     }
 
     for (int off = 16; off >= 1; off >>= 1) {
         const double other = __shfl_down_sync(0xffffffffu, local_max, off);
-        if (other > local_max) local_max = other;
+        if (std::isnan(other) || other > local_max) local_max = other;
     }
     if (lane == 0) s_warp_max[warp_id] = local_max;
     __syncthreads();
 
     if (tid == 0) {
         double mx = s_warp_max[0];
-        if (s_warp_max[1] > mx) mx = s_warp_max[1];
-        if (s_warp_max[2] > mx) mx = s_warp_max[2];
-        if (s_warp_max[3] > mx) mx = s_warp_max[3];
+        if (std::isnan(s_warp_max[1]) || s_warp_max[1] > mx) mx = s_warp_max[1];
+        if (std::isnan(s_warp_max[2]) || s_warp_max[2] > mx) mx = s_warp_max[2];
+        if (std::isnan(s_warp_max[3]) || s_warp_max[3] > mx) mx = s_warp_max[3];
         out_shell_l1[s] = mx;
     }
 }
@@ -331,7 +331,8 @@ void eval_df3c_half_transform_chunk_to_device(
 
     // Fast path: strip-tiled 2D AO-Hermite `(P_strip | mu nu)` + register-tiled DGEMM
     const std::size_t max_aux_dim = max_aux_shell_size(aux_basis, aux_sh_begin, aux_sh_end);
-    const std::size_t nbf2 = nbf * nbf;
+    const std::size_t nbf2 =
+        checked_mul_size(nbf, nbf, "libaoint::gpu::eval_df3c_half_transform_chunk_to_device");
     if (nbf2 > 0 && (nbf >= 48 || sub_nmo >= 8) && max_aux_dim <= kMaxDf3cStripDoubles / nbf2) {
         GpuScratchScope scratch(ws_impl.scratch_arena, stream);
 
@@ -429,13 +430,19 @@ void eval_df3c_half_transform_chunk_to_device(
             },
             [&](const Df3cContractTask* d_t2, std::size_t n_t2, int max_nc3,
                 GpuScratchScope& wave_scope) {
-                const unsigned int grid =
-                    std::min(static_cast<unsigned int>(n_t2), max_tier2_blocks);
+                std::size_t cap_blocks = static_cast<std::size_t>(max_tier2_blocks);
                 std::size_t stride = 0;
                 double* cart_scr = nullptr;
                 double* xform_scr = nullptr;
                 if (max_nc3 > kDf3cHalfSmallCartCap) {
                     stride = static_cast<std::size_t>(max_nc3);
+                    const std::size_t mem_cap = std::max<std::size_t>(
+                        1u, kMaxDf3cBatchDeviceDoubles / (2u * stride));
+                    cap_blocks = std::min(cap_blocks, mem_cap);
+                }
+                const unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_t2, cap_blocks));
+                if (stride > 0) {
                     cart_scr = wave_scope.alloc<double>(static_cast<std::size_t>(grid) * stride);
                     xform_scr = wave_scope.alloc<double>(static_cast<std::size_t>(grid) * stride);
                 }

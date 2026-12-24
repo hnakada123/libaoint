@@ -650,6 +650,63 @@ void test_fock_deriv1_vjp_device_zero_copy(cudaStream_t stream)
     if (st.failed > 0) ++g_failed;
 }
 
+void test_security_nan_propagation_device(cudaStream_t stream)
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gws = gpu::Workspace::from_cuda_stream(0, stream, gpu::FallbackPolicy::error);
+
+    const std::vector<Shell> sh{
+        Shell{{1.5}, {{0, false, {1.0}}}, {0.0, 0.0, 0.0}},
+        Shell{{0.9}, {{1, false, {1.0}}}, {0.7, -0.3, 0.4}},
+    };
+    const BasisContext ctx(sh, std::vector<int>{0, 1});
+    const std::size_t nbf = ctx.nbf();
+    const std::size_t mat = nbf * nbf;
+
+    std::vector<double> D_nan(mat, 0.0);
+    D_nan[0] = std::numeric_limits<double>::quiet_NaN();
+    DevBuf<double> d_D(mat, stream);
+    d_D.upload(D_nan);
+
+    // [H-5] 4c contract_fock_device must propagate NaN through device L1 screening
+    {
+        Evaluator ev(ctx, Operator::coulomb, 0, 1e-12);
+        DevBuf<double> d_J(mat, stream, 0.0), d_K(mat, stream, 0.0);
+        gpu::contract_fock_device(ev, d_D.data(), d_J.data(), d_K.data(), gws, 1e-10, nullptr);
+        const auto h_J = d_J.download();
+        const auto h_K = d_K.download();
+        bool j_has_nan = false, k_has_nan = false;
+        for (double v : h_J) {
+            if (std::isnan(v)) j_has_nan = true;
+        }
+        for (double v : h_K) {
+            if (std::isnan(v)) k_has_nan = true;
+        }
+        st.check(j_has_nan ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                 "[H-5] contract_fock_device propagates NaN in J under screening");
+        st.check(k_has_nan ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                 "[H-5] contract_fock_device propagates NaN in K under screening");
+    }
+
+    // [H-5] 3c contract_3c_to_aux_device must propagate NaN through device L1 screening
+    {
+        Evaluator ev3(ctx, ctx, Operator::coulomb, 0, 1e-12, default_parameters{}, BraKet::xs_xx);
+        DevBuf<double> d_v(nbf, stream, 0.0);
+        gpu::contract_3c_to_aux_device(ev3, d_D.data(), d_v.data(), gws, 1e-10, nullptr);
+        const auto h_v = d_v.download();
+        bool v_has_nan = false;
+        for (double v : h_v) {
+            if (std::isnan(v)) v_has_nan = true;
+        }
+        st.check(v_has_nan ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                 "[H-5] contract_3c_to_aux_device propagates NaN under screening");
+    }
+
+    st.report("Zero-Copy Device API: Security NaN-Propagation Regressions ([H-5])");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -670,6 +727,7 @@ int main()
         test_grid_potential_device_zero_copy(stream);
         test_one_body_deriv_device_zero_copy(stream);
         test_fock_deriv1_vjp_device_zero_copy(stream);
+        test_security_nan_propagation_device(stream);
     } catch (...) {
         cudaStreamDestroy(stream);
         libaoint::finalize();

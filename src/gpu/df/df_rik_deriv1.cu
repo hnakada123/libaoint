@@ -1017,12 +1017,18 @@ void contract_3c_ri_exchange_deriv1_coord_range(
             ev_ref.cartesian_shell_normalization(),
             ev_ref.solid_harmonics_ordering(),
             stream);
+        const int req_sb_deriv =
+            (ev_ref.deriv_order() >= 1 &&
+             ev_ref.schwarz_bounds() != nullptr &&
+             ev_ref.schwarz_bounds()->has_deriv1())
+                ? 1
+                : 0;
         ws_impl.basis_cache.prepare(
             obs_basis, ev_ref.precision(),
             ev_ref.cartesian_shell_normalization(),
             ev_ref.solid_harmonics_ordering(),
             ev_ref.schwarz_bounds(), /*want_auto_schwarz=*/false,
-            rf, re, rw, stream, /*required_schwarz_deriv_order=*/0);
+            rf, re, rw, stream, req_sb_deriv);
     };
 
     prepare_3c_caches(ev_3c_d0, rf0, re0, rw0);
@@ -1039,7 +1045,9 @@ void contract_3c_ri_exchange_deriv1_coord_range(
     const bool same_3c_cache_cfg =
         (ev_3c_d0.precision() == ev_3c_d1.precision() &&
          ev_3c_d0.cartesian_shell_normalization() == ev_3c_d1.cartesian_shell_normalization() &&
-         ev_3c_d0.solid_harmonics_ordering() == ev_3c_d1.solid_harmonics_ordering());
+         ev_3c_d0.solid_harmonics_ordering() == ev_3c_d1.solid_harmonics_ordering() &&
+         ev_3c_d0.schwarz_bounds() == ev_3c_d1.schwarz_bounds() &&
+         rf0 == rf1 && re0 == re1 && rw0 == rw1);
 
     const auto& aux_sh2bf = aux_basis.shell2bf();
     const std::size_t max_aux_sh_dim =

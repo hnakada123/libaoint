@@ -25,7 +25,7 @@ namespace {
 
 inline constexpr int kEri4cTier2Threads = 256;
 inline constexpr int kEri4cD1SharedVrrMaxAxis = 1365;  // 3 * 1365 * 8 = 32,760 B
-inline constexpr int kEri4cD2SharedVrrMaxAxis = 1365;
+inline constexpr int kEri4cD2SharedVrrMaxAxis = 1715;  // 3 * 1715 * 8 = 41,160 B (fits (gg|gg) d2)
 inline constexpr std::size_t kMaxEri4cDeviceDoubles = 32u * 1024u * 1024u;  // 256 MB
 
 // ---------------------------------------------------------------------------
@@ -961,41 +961,44 @@ void launch_eri4c_block_deriv_gpu(
 
             if (n_t1 > 0) {
                 constexpr unsigned int kThreads = 128u;
-                const unsigned int grid =
-                    static_cast<unsigned int>((n_t1 + kThreads - 1u) / kThreads);
-                if (deriv == 1) {
-                    eri4c_block_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                        d_block_tasks, static_cast<int>(n_t1),
-                        bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
-                        bra_cache.d_prim_pairs.data(),
-                        ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
-                        ket_cache.d_prim_pairs.data(),
-                        rsh, prescale, tables_view, n2, n3, n4, chunk_vol, d_chunk_dst);
-                } else {
-                    eri4c_block_d2_tier1_kernel<<<grid, kThreads, 0, stream>>>(
-                        d_block_tasks, static_cast<int>(n_t1),
-                        bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
-                        bra_cache.d_prim_pairs.data(),
-                        ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
-                        ket_cache.d_prim_pairs.data(),
-                        rsh, prescale, tables_view, n2, n3, n4, chunk_vol, d_chunk_dst);
+                constexpr std::size_t kMaxTaskLaunch = 16u * 1024u * 1024u;
+                for (std::size_t t0 = 0; t0 < n_t1; t0 += kMaxTaskLaunch) {
+                    const std::size_t sub = std::min(kMaxTaskLaunch, n_t1 - t0);
+                    const unsigned int grid =
+                        static_cast<unsigned int>((sub + kThreads - 1u) / kThreads);
+                    if (deriv == 1) {
+                        eri4c_block_d1_tier1_kernel<<<grid, kThreads, 0, stream>>>(
+                            d_block_tasks + t0, static_cast<int>(sub),
+                            bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
+                            bra_cache.d_prim_pairs.data(),
+                            ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
+                            ket_cache.d_prim_pairs.data(),
+                            rsh, prescale, tables_view, n2, n3, n4, chunk_vol, d_chunk_dst);
+                    } else {
+                        eri4c_block_d2_tier1_kernel<<<grid, kThreads, 0, stream>>>(
+                            d_block_tasks + t0, static_cast<int>(sub),
+                            bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
+                            bra_cache.d_prim_pairs.data(),
+                            ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
+                            ket_cache.d_prim_pairs.data(),
+                            rsh, prescale, tables_view, n2, n3, n4, chunk_vol, d_chunk_dst);
+                    }
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
 
             if (n_t2 > 0) {
                 const std::size_t stride =
                     static_cast<std::size_t>(std::max(1, max_tier2_ncart4));
                 const std::size_t per_block_doubles = (n_kept_sets + 1u) * stride;
-                const unsigned int mem_cap_blocks = static_cast<unsigned int>(
-                    std::max<std::size_t>(
-                        1u,
-                        kMaxEri4cDeviceDoubles /
-                            std::max<std::size_t>(1u, per_block_doubles)));
-                const unsigned int grid = std::min({
-                    static_cast<unsigned int>(n_t2),
-                    max_tier2_blocks,
-                    mem_cap_blocks});
+                const std::size_t mem_cap_blocks = std::max<std::size_t>(
+                    1u,
+                    kMaxEri4cDeviceDoubles /
+                        std::max<std::size_t>(1u, per_block_doubles));
+                const unsigned int grid = static_cast<unsigned int>(std::min<std::size_t>({
+                    n_t2,
+                    static_cast<std::size_t>(max_tier2_blocks),
+                    mem_cap_blocks}));
 
                 GpuScratchScope t2_scope(ws_impl.scratch_arena, stream);
                 double* d_t2_cart = t2_scope.alloc<double>(
@@ -1006,33 +1009,39 @@ void launch_eri4c_block_deriv_gpu(
                     ? t2_scope.alloc<double>(static_cast<std::size_t>(grid) * 3u * 2058u)
                     : nullptr;
 
-                if (deriv == 1) {
-                    eri4c_block_d1_tier2_kernel<<<
-                        grid, kEri4cTier2Threads, 0, stream>>>(
-                        d_block_tasks + n_t1, static_cast<int>(n_t2),
-                        bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
-                        bra_cache.d_prim_pairs.data(),
-                        ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
-                        ket_cache.d_prim_pairs.data(),
-                        rsh, prescale, tables_view, n2, n3, n4, chunk_vol, stride,
-                        d_t2_cart,
-                        d_t2_xform,
-                        d_t2_vrr,
-                        d_chunk_dst);
-                } else {
-                    eri4c_block_d2_tier2_kernel<<<
-                        grid, kEri4cTier2Threads, 0, stream>>>(
-                        d_block_tasks + n_t1, static_cast<int>(n_t2),
-                        bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
-                        bra_cache.d_prim_pairs.data(),
-                        ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
-                        ket_cache.d_prim_pairs.data(),
-                        rsh, prescale, tables_view, n2, n3, n4, chunk_vol, stride,
-                        d_t2_cart,
-                        d_t2_xform,
-                        d_chunk_dst);
+                constexpr std::size_t kMaxTaskLaunch = 16u * 1024u * 1024u;
+                for (std::size_t t0 = 0; t0 < n_t2; t0 += kMaxTaskLaunch) {
+                    const std::size_t sub = std::min(kMaxTaskLaunch, n_t2 - t0);
+                    const unsigned int sub_grid = static_cast<unsigned int>(
+                        std::min<std::size_t>(sub, static_cast<std::size_t>(grid)));
+                    if (deriv == 1) {
+                        eri4c_block_d1_tier2_kernel<<<
+                            sub_grid, kEri4cTier2Threads, 0, stream>>>(
+                            d_block_tasks + n_t1 + t0, static_cast<int>(sub),
+                            bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
+                            bra_cache.d_prim_pairs.data(),
+                            ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
+                            ket_cache.d_prim_pairs.data(),
+                            rsh, prescale, tables_view, n2, n3, n4, chunk_vol, stride,
+                            d_t2_cart,
+                            d_t2_xform,
+                            d_t2_vrr,
+                            d_chunk_dst);
+                    } else {
+                        eri4c_block_d2_tier2_kernel<<<
+                            sub_grid, kEri4cTier2Threads, 0, stream>>>(
+                            d_block_tasks + n_t1 + t0, static_cast<int>(sub),
+                            bra_cache.d_shells.data(), bra_cache.d_shell_pairs.data(),
+                            bra_cache.d_prim_pairs.data(),
+                            ket_cache.d_shells.data(), ket_cache.d_shell_pairs.data(),
+                            ket_cache.d_prim_pairs.data(),
+                            rsh, prescale, tables_view, n2, n3, n4, chunk_vol, stride,
+                            d_t2_cart,
+                            d_t2_xform,
+                            d_chunk_dst);
+                    }
+                    LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
         }
 

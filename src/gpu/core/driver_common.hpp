@@ -71,9 +71,18 @@ inline bool buffers_overlap(
     if (a == nullptr || b == nullptr || na == 0 || nb == 0) return false;
     const auto a0 = reinterpret_cast<std::uintptr_t>(a);
     const auto b0 = reinterpret_cast<std::uintptr_t>(b);
-    const std::uintptr_t a_bytes = static_cast<std::uintptr_t>(na) * sizeof(T);
-    const std::uintptr_t b_bytes = static_cast<std::uintptr_t>(nb) * sizeof(U);
-    return (b0 < a0 + a_bytes) && (a0 < b0 + b_bytes);
+    constexpr std::uintptr_t kMaxPtr = std::numeric_limits<std::uintptr_t>::max();
+    const std::uintptr_t a_bytes =
+        (na > static_cast<std::size_t>(kMaxPtr / sizeof(T)))
+            ? kMaxPtr
+            : static_cast<std::uintptr_t>(na) * sizeof(T);
+    const std::uintptr_t b_bytes =
+        (nb > static_cast<std::size_t>(kMaxPtr / sizeof(U)))
+            ? kMaxPtr
+            : static_cast<std::uintptr_t>(nb) * sizeof(U);
+    const std::uintptr_t a_end = (a_bytes > kMaxPtr - a0) ? kMaxPtr : (a0 + a_bytes);
+    const std::uintptr_t b_end = (b_bytes > kMaxPtr - b0) ? kMaxPtr : (b0 + b_bytes);
+    return (b0 < a_end) && (a0 < b_end);
 }
 
 inline void validate_host_finite(

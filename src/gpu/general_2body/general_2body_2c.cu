@@ -754,8 +754,10 @@ void run_general_2c_deriv_gpu(
         for (int q = 0; q < p; ++q) {
             if (basis.shell_atom(p) == basis.shell_atom(q)) continue;
             const double w_pq = (dn_ptr != nullptr)
-                ? (dn_ptr->pair_l1[static_cast<std::size_t>(p * nsh + q)] +
-                   dn_ptr->pair_l1[static_cast<std::size_t>(q * nsh + p)])
+                ? (dn_ptr->pair_l1[static_cast<std::size_t>(p) * static_cast<std::size_t>(nsh) +
+                                   static_cast<std::size_t>(q)] +
+                   dn_ptr->pair_l1[static_cast<std::size_t>(q) * static_cast<std::size_t>(nsh) +
+                                   static_cast<std::size_t>(p)])
                 : 1.0;
             if (!(w_pq > 0.0)) continue;
             if (use_sb) {

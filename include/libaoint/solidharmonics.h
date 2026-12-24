@@ -383,8 +383,18 @@ void tform(const Shell& shell_row, const Shell& shell_col, const Real* source_bl
         if (shell_row.l < 0 || shell_row.l > 8 || shell_col.l < 0 || shell_col.l > 8) {
             throw std::out_of_range("libaoint::solidharmonics: only 0 <= l <= 8 is supported");
         }
-        std::copy_n(source_blk, shell_row.cartesian_size() * shell_col.cartesian_size(),
-                    target_blk);
+        const std::size_t n = shell_row.cartesian_size() * shell_col.cartesian_size();
+        if (n == 0) return;
+        if (source_blk == nullptr || target_blk == nullptr) {
+            throw std::invalid_argument("libaoint::solidharmonics: null source or target pointer");
+        }
+        if (source_blk == target_blk) return;
+        std::less<const Real*> lt{};
+        if (lt(source_blk, target_blk) && lt(target_blk, source_blk + n)) {
+            std::copy_backward(source_blk, source_blk + n, target_blk + n);
+        } else {
+            std::copy_n(source_blk, n, target_blk);
+        }
     }
 }
 

@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 #if !defined(_WIN32)
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1336,6 +1337,183 @@ void test_batch_audit_remediations()
     }
 }
 
+void test_audit_2026_remediations()
+{
+    using namespace libaoint;
+    std::printf("test_audit_2026_remediations\n");
+
+    const Shell s0({1.5, 0.4}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}});
+    const Shell s1({1.1, 0.3}, {{1, false, {0.7, 0.4}}}, {{0.5, -0.4, 0.3}});
+
+    // [M-1] Moved-from Engine (and copies of moved-from Engine) throw instead of null-dereferencing baked_
+    {
+        Engine e1(Operator::overlap, 4, 2);
+        Engine e1_dst(std::move(e1));
+        Engine e1_copy(e1);
+
+        Engine e2(Operator::coulomb, 4, 2);
+        Engine e2_dst(std::move(e2));
+        Engine e2_copy(e2);
+
+        Engine e3(Operator::overlap, 4, 2);
+        Engine e4(Operator::kinetic, 4, 2);
+        e4 = std::move(e3);
+
+        const auto& r1 = e1_dst.compute(s0, s1);
+        const auto& r2 = e2_dst.compute(s0, s1, s0, s1);
+        const auto& r4 = e4.compute(s0, s1);
+        const bool dst_ok =
+            (!r1.empty() && r1[0] != nullptr && std::isfinite(r1[0][0])) &&
+            (!r2.empty() && r2[0] != nullptr && std::isfinite(r2[0][0])) &&
+            (!r4.empty() && r4[0] != nullptr && std::isfinite(r4[0][0]));
+
+        const bool moved_throws =
+            throws<Engine::using_default_initialized>([&] { (void)e1.compute(s0, s1); }) &&
+            throws<Engine::using_default_initialized>([&] { (void)e1.compute1(s0, s1); }) &&
+            throws<Engine::using_default_initialized>([&] { (void)e1_copy.compute(s0, s1); }) &&
+            throws<Engine::using_default_initialized>([&] { (void)e2.compute(s0, s1, s0, s1); }) &&
+            throws<Engine::using_default_initialized>([&] { (void)e2_copy.compute(s0, s1, s0, s1); }) &&
+            throws<Engine::using_default_initialized>([&] { (void)e3.compute(s0, s1); });
+
+        // Reviving a moved-from Engine via set(Operator) works cleanly
+        e1.set(Operator::overlap);
+        e1.set_max_l(2);
+        const auto& r_revived = e1.compute(s0, s1);
+        const bool revived_ok =
+            (!r_revived.empty() && r_revived[0] != nullptr &&
+             std::abs(r_revived[0][0] - r1[0][0]) <= 1e-15);
+
+        expect(dst_ok && moved_throws && revived_ok,
+               "[M-1] Moved-from Engine resets state cleanly and throws using_default_initialized");
+    }
+
+    // [M-2] High-L d2/d1/d0 md_1e (emultipole3, kinetic, overlap with npairs >= 8) fits in a 256 KiB thread stack
+    {
+        const Shell g_shell_a(
+            {3.1, 1.4, 0.65, 0.28},
+            {{4, false, {0.25, 0.35, 0.30, 0.20}}},
+            {{0.0, 0.0, 0.0}});
+        const Shell g_shell_b(
+            {2.9, 1.3, 0.60, 0.25},
+            {{4, false, {0.20, 0.35, 0.25, 0.20}}},
+            {{0.6, -0.35, 0.45}});
+        const Shell h_shell(
+            {2.7, 1.2, 0.55, 0.24},
+            {{5, false, {0.20, 0.30, 0.30, 0.20}}},
+            {{-0.4, 0.5, -0.3}});
+        const Shell i_shell(
+            {2.8, 1.2, 0.55, 0.22},
+            {{6, false, {0.20, 0.30, 0.35, 0.25}}},
+            {{0.6, -0.35, 0.45}});
+
+        // Reference values computed on main thread (all hit MaxDim > 2 && npairs = 16 >= 8)
+        Engine ref_mp2(Operator::emultipole3, 4, 4, 2);
+        Engine ref_kin2(Operator::kinetic, 4, 4, 2);
+        Engine ref_kin1(Operator::kinetic, 4, 5, 1);
+        Engine ref_ov0(Operator::overlap, 4, 6, 0);
+        const double mp2_ref = ref_mp2.compute(g_shell_a, g_shell_b)[0][0];
+        const double kin2_ref = ref_kin2.compute(g_shell_a, g_shell_b)[0][0];
+        const double kin1_ref = ref_kin1.compute(h_shell, g_shell_b)[0][0];
+        const double ov0_ref = ref_ov0.compute(i_shell, g_shell_a)[0][0];
+
+        bool stack_ok = std::isfinite(mp2_ref) && std::isfinite(kin2_ref) &&
+                        std::isfinite(kin1_ref) && std::isfinite(ov0_ref);
+#if !defined(_WIN32)
+        struct StackTestCtx {
+            const Shell* ga;
+            const Shell* gb;
+            const Shell* h;
+            const Shell* i;
+            double mp2_ref;
+            double kin2_ref;
+            double kin1_ref;
+            double ov0_ref;
+            bool ok;
+        };
+        StackTestCtx sctx{
+            &g_shell_a, &g_shell_b, &h_shell, &i_shell,
+            mp2_ref, kin2_ref, kin1_ref, ov0_ref, false};
+        auto worker = [](void* arg) -> void* {
+            auto* c = static_cast<StackTestCtx*>(arg);
+            try {
+                Engine e_mp2(Operator::emultipole3, 4, 4, 2);
+                Engine e_kin2(Operator::kinetic, 4, 4, 2);
+                Engine e_kin1(Operator::kinetic, 4, 5, 1);
+                Engine e_ov0(Operator::overlap, 4, 6, 0);
+                const auto& r_mp2 = e_mp2.compute(*c->ga, *c->gb);
+                const auto& r_kin2 = e_kin2.compute(*c->ga, *c->gb);
+                const auto& r_kin1 = e_kin1.compute(*c->h, *c->gb);
+                const auto& r_ov0 = e_ov0.compute(*c->i, *c->ga);
+                c->ok = (!r_mp2.empty() && r_mp2[0] != nullptr &&
+                         std::abs(r_mp2[0][0] - c->mp2_ref) <= 1e-13) &&
+                        (!r_kin2.empty() && r_kin2[0] != nullptr &&
+                         std::abs(r_kin2[0][0] - c->kin2_ref) <= 1e-13) &&
+                        (!r_kin1.empty() && r_kin1[0] != nullptr &&
+                         std::abs(r_kin1[0][0] - c->kin1_ref) <= 1e-13) &&
+                        (!r_ov0.empty() && r_ov0[0] != nullptr &&
+                         std::abs(r_ov0[0][0] - c->ov0_ref) <= 1e-13);
+            } catch (...) {
+                c->ok = false;
+            }
+            return nullptr;
+        };
+
+        pthread_attr_t attr;
+        if (::pthread_attr_init(&attr) == 0) {
+            const long min_st = ::sysconf(_SC_THREAD_STACK_MIN);
+            const std::size_t stack_sz = std::max<std::size_t>(
+                256u * 1024u,
+                (min_st > 0) ? (2u * static_cast<std::size_t>(min_st)) : 0u);
+            if (::pthread_attr_setstacksize(&attr, stack_sz) == 0) {
+                pthread_t tid{};
+                if (::pthread_create(&tid, &attr, worker, &sctx) == 0) {
+                    ::pthread_join(tid, nullptr);
+                    stack_ok = stack_ok && sctx.ok;
+                } else {
+                    stack_ok = false;
+                }
+            }
+            ::pthread_attr_destroy(&attr);
+        }
+#endif
+        expect(stack_ok,
+               "[M-2] High-L d2 emultipole3/kinetic/overlap (npairs >= 8) run safely on a 256 KiB thread stack");
+    }
+
+    // [Low] solidharmonics::tform Cartesian-Cartesian nullptr and overlapping buffer safety
+    {
+        const Shell::Contraction c_cart{2, false, {1.0}};  // 6 Cartesian functions
+        const std::size_t n = c_cart.cartesian_size() * c_cart.cartesian_size();  // 36
+        std::vector<double> orig(n);
+        for (std::size_t k = 0; k < n; ++k) orig[k] = 1.5 + 0.25 * static_cast<double>(k);
+
+        std::vector<double> inplace = orig;
+        solidharmonics::tform(c_cart, c_cart, inplace.data(), inplace.data());
+
+        std::vector<double> fwd_overlap(n + 5, -1.0);
+        std::copy(orig.begin(), orig.end(), fwd_overlap.begin());
+        solidharmonics::tform(c_cart, c_cart, fwd_overlap.data(), fwd_overlap.data() + 3);
+
+        std::vector<double> bwd_overlap(n + 5, -1.0);
+        std::copy(orig.begin(), orig.end(), bwd_overlap.begin() + 3);
+        solidharmonics::tform(c_cart, c_cart, bwd_overlap.data() + 3, bwd_overlap.data());
+
+        bool cart_ok = (inplace == orig);
+        for (std::size_t k = 0; k < n; ++k) {
+            if (fwd_overlap[k + 3] != orig[k] || bwd_overlap[k] != orig[k]) cart_ok = false;
+        }
+        const bool null_rejected =
+            throws<std::invalid_argument>([&] {
+                solidharmonics::tform<double>(c_cart, c_cart, nullptr, inplace.data());
+            }) &&
+            throws<std::invalid_argument>([&] {
+                solidharmonics::tform<double>(c_cart, c_cart, orig.data(), nullptr);
+            });
+        expect(cart_ok && null_rejected,
+               "[Low] solidharmonics::tform Cartesian-Cartesian handles in-place/overlap and rejects nullptr");
+    }
+}
+
 }  // namespace
 
 int main()
@@ -1354,6 +1532,7 @@ int main()
     test_shell_am_and_renorm_guards();
     test_header_compat_and_moved_from_pimpl();
     test_batch_audit_remediations();
+    test_audit_2026_remediations();
     libaoint::finalize();
     expect(&libaoint::verbose_stream() == &std::clog,
            "[L-04] verbose_stream() returns std::clog when finalized");

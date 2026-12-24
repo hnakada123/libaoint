@@ -107,6 +107,16 @@ void DeviceBasisCache::prepare(
         return true;
     };
 
+    const bool same_ext_sb =
+        (cached_ext_sb == ext_sb) &&
+        (ext_sb == nullptr ||
+         (cached_ext_sb_oper == ext_sb->oper() &&
+          cached_ext_sb_has_d1 == ext_sb->has_deriv1() &&
+          cached_ext_sb_has_d2 == ext_sb->has_deriv2() &&
+          cached_ext_sb_emax == ext_sb->emax() &&
+          cached_ext_sb_dmax == ext_sb->dmax() &&
+          cached_ext_sb_hmax == ext_sb->hmax()));
+
     if (!cached_basis.empty() &&
         cached_basis.same_shells(basis) &&
         cached_basis.shell2atom() == basis.shell2atom() &&
@@ -116,17 +126,25 @@ void DeviceBasisCache::prepare(
         cached_has_schwarz == use_schwarz &&
         (!expect_d1 || cached_has_deriv1_schwarz) &&
         (!expect_d2 || cached_has_deriv2_schwarz) &&
-        cached_ext_sb == ext_sb &&
+        same_ext_sb &&
         (!use_schwarz ||
-         (ext_sb != nullptr &&
-          (!expect_d1 || ext_sb->has_deriv1()) &&
-          (!expect_d2 || ext_sb->has_deriv2())) ||
          (cached_is_general_kernel == is_gen &&
           (is_gen ? same_gen_terms()
                   : (cached_rsh_full == rsh_full &&
                      cached_rsh_erf == rsh_erf &&
                      cached_rsh_omega == rsh_omega))))) {
         return;
+    }
+
+    if (!basis.empty() && basis.max_l() > kGpuMaxL) {
+        throw lmax_exceeded(
+            "libaoint::gpu::DeviceBasisCache",
+            static_cast<std::size_t>(kGpuMaxL + 1),
+            static_cast<std::size_t>(basis.max_l()));
+    }
+    if (basis.nbf() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            "libaoint::gpu::DeviceBasisCache: basis function count exceeds int limit");
     }
 
     const int nsh = basis.nshells();
@@ -248,6 +266,10 @@ void DeviceBasisCache::prepare(
             const double dz = si.O[2] - sj.O[2];
             const double ab2 = dx * dx + dy * dy + dz * dz;
 
+            if (h_prim_pairs.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::overflow_error(
+                    "libaoint::gpu::DeviceBasisCache: primitive pair count exceeds int limit");
+            }
             const int pp_start = static_cast<int>(h_prim_pairs.size());
             for (std::size_t pa = 0; pa < ai.size(); ++pa) {
                 const double ex1 = ai[pa];
@@ -262,6 +284,11 @@ void DeviceBasisCache::prepare(
                     const double ea = (ab2 == 0.0) ? 0.0 : (ex1 * ex2 * ab2 * inv_zeta);
                     const double exp_ab = (ea == 0.0) ? 1.0 : std::exp(-ea);
                     if (!(std::abs(c_prod) * exp_ab >= eff_prec)) continue;
+                    if (h_prim_pairs.size() >=
+                        static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                        throw std::overflow_error(
+                            "libaoint::gpu::DeviceBasisCache: primitive pair count exceeds int limit");
+                    }
 
                     GpuRysPreparedPair gp{};
                     gp.zeta = zeta;
@@ -367,6 +394,11 @@ void DeviceBasisCache::prepare(
                     return lhs.schwarz_norm > rhs.schwarz_norm;
                 });
         }
+        if (vec.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) -
+                             host_shell_pairs.size()) {
+            throw std::overflow_error(
+                "libaoint::gpu::DeviceBasisCache: shell pair count exceeds int limit");
+        }
         const int off = static_cast<int>(host_shell_pairs.size());
         bucket_offsets[static_cast<std::size_t>(b)] = off;
         bucket_counts[static_cast<std::size_t>(b)] = static_cast<int>(vec.size());
@@ -406,6 +438,21 @@ void DeviceBasisCache::prepare(
     cached_has_deriv1_schwarz = (sb_d1 != nullptr);
     cached_has_deriv2_schwarz = (sb_d2 != nullptr);
     cached_ext_sb = ext_sb;
+    if (ext_sb != nullptr) {
+        cached_ext_sb_oper = ext_sb->oper();
+        cached_ext_sb_has_d1 = ext_sb->has_deriv1();
+        cached_ext_sb_has_d2 = ext_sb->has_deriv2();
+        cached_ext_sb_emax = ext_sb->emax();
+        cached_ext_sb_dmax = ext_sb->dmax();
+        cached_ext_sb_hmax = ext_sb->hmax();
+    } else {
+        cached_ext_sb_oper = Operator::invalid;
+        cached_ext_sb_has_d1 = false;
+        cached_ext_sb_has_d2 = false;
+        cached_ext_sb_emax = 0.0;
+        cached_ext_sb_dmax = 0.0;
+        cached_ext_sb_hmax = 0.0;
+    }
     cached_rsh_full = rsh_full;
     cached_rsh_erf = rsh_erf;
     cached_rsh_omega = rsh_omega;
@@ -440,6 +487,10 @@ void DeviceAuxBasisCache::prepare(
         return;
     }
 
+    if (aux_basis.nbf() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            "libaoint::gpu::DeviceAuxBasisCache: basis function count exceeds int limit");
+    }
     const int nsh = aux_basis.nshells();
     const auto& shells = aux_basis.shells();
     const auto& shell2bf = aux_basis.shell2bf();
@@ -460,12 +511,21 @@ void DeviceAuxBasisCache::prepare(
         const auto& alpha = sh.alpha;
         const auto& coeff = sh.contr[0].coeff;
 
+        if (h_prim_pairs.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::overflow_error(
+                "libaoint::gpu::DeviceAuxBasisCache: primitive count exceeds int limit");
+        }
         const int pp_start = static_cast<int>(h_prim_pairs.size());
         for (std::size_t p = 0; p < alpha.size(); ++p) {
             const double ex = alpha[p];
             const double c = coeff[p];
             if (!(ex > 0.0)) continue;
             if (!(std::abs(c) >= eff_prec)) continue;
+            if (h_prim_pairs.size() >=
+                static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::overflow_error(
+                    "libaoint::gpu::DeviceAuxBasisCache: primitive count exceeds int limit");
+            }
 
             const double inv_zeta = 1.0 / ex;
             GpuRysPreparedPair gp{};
@@ -532,6 +592,10 @@ void DeviceOneBodyBasisCache::prepare(
         return;
     }
 
+    if (basis.nbf() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            "libaoint::gpu::DeviceOneBodyBasisCache: basis function count exceeds int limit");
+    }
     const int nsh = basis.nshells();
     const auto& shells = basis.shells();
     const auto& shell2bf = basis.shell2bf();
@@ -550,11 +614,19 @@ void DeviceOneBodyBasisCache::prepare(
         const auto& alpha = sh.alpha;
         const auto& coeff = sh.contr[0].coeff;
 
+        if (h_prims.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::overflow_error(
+                "libaoint::gpu::DeviceOneBodyBasisCache: primitive count exceeds int limit");
+        }
         const int p_start = static_cast<int>(h_prims.size());
         for (std::size_t p = 0; p < alpha.size(); ++p) {
             const double ex = alpha[p];
             const double c = coeff[p];
             if (!(ex > 0.0) || c == 0.0) continue;
+            if (h_prims.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                throw std::overflow_error(
+                    "libaoint::gpu::DeviceOneBodyBasisCache: primitive count exceeds int limit");
+            }
             GpuOneBodyPrim gp{};
             gp.alpha = ex;
             gp.coeff = c;

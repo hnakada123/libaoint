@@ -424,10 +424,8 @@ public:
         if (aligned_req > std::numeric_limits<std::size_t>::max() - current_total_bytes_) {
             throw std::overflow_error("libaoint::gpu::GpuScratchArena: cumulative size overflow");
         }
-        current_total_bytes_ += aligned_req;
-        if (current_total_bytes_ > peak_bytes_) {
-            peak_bytes_ = current_total_bytes_;
-        }
+        const std::size_t next_total_bytes = current_total_bytes_ + aligned_req;
+        const std::size_t next_peak_bytes = std::max(peak_bytes_, next_total_bytes);
 
         // Top-level empty arena: coalesce any prior overflow slabs into slab 0.
         if (active_slab_ == 0 && active_offset_ == 0) {
@@ -439,8 +437,10 @@ public:
                 }
                 slabs_.resize(1);
             }
-            const std::size_t target = std::max(aligned_req, peak_bytes_);
+            const std::size_t target = std::max(aligned_req, next_peak_bytes);
             slabs_[0].ensure(target, stream);
+            current_total_bytes_ = next_total_bytes;
+            peak_bytes_ = next_peak_bytes;
             active_offset_ = aligned_req;
             return slabs_[0].data();
         }
@@ -450,6 +450,8 @@ public:
             const std::size_t off = align_up_gpu_arena(active_offset_);
             if (off <= slabs_[active_slab_].capacity() &&
                 aligned_req <= slabs_[active_slab_].capacity() - off) {
+                current_total_bytes_ = next_total_bytes;
+                peak_bytes_ = next_peak_bytes;
                 active_offset_ = off + aligned_req;
                 return slabs_[active_slab_].data() + off;
             }
@@ -461,6 +463,8 @@ public:
             slabs_.emplace_back(device_id_);
         }
         slabs_[next_idx].ensure(aligned_req, stream);
+        current_total_bytes_ = next_total_bytes;
+        peak_bytes_ = next_peak_bytes;
         active_slab_ = next_idx;
         active_offset_ = aligned_req;
         return slabs_[next_idx].data();

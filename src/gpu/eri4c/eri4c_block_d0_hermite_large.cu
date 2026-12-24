@@ -88,7 +88,7 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
     __shared__ std::uint8_t s_p_odd[128];
     __shared__ std::uint8_t s_active_in[32];
     __shared__ std::uint8_t s_batch_w[kMaxBatchR];
-    __shared__ std::uint8_t s_batch_ii[kMaxBatchR];
+    __shared__ int s_batch_ii[kMaxBatchR];
     __shared__ std::uint8_t s_grp_w[kMaxBatchR];
     __shared__ std::uint8_t s_grp_b0[kMaxBatchR];
     __shared__ std::uint8_t s_grp_b1[kMaxBatchR];
@@ -218,7 +218,7 @@ void eri4c_block_d0_hermite_mid_cached_kernel(
                         const int b_start = bc;
                         while (cii < np_i && bc < r_cap) {
                             s_batch_w[bc] = static_cast<std::uint8_t>(cw);
-                            s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                            s_batch_ii[bc] = cii;
                             ++bc;
                             ++cii;
                         }
@@ -607,7 +607,7 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
     __shared__ std::uint8_t s_tuv[165][3];
     __shared__ std::uint8_t s_active_in[32];
     __shared__ std::uint8_t s_batch_w[12];
-    __shared__ std::uint8_t s_batch_ii[12];
+    __shared__ int s_batch_ii[12];
     __shared__ int s_n_active;
     __shared__ int s_batch_cnt;
 
@@ -755,7 +755,7 @@ void eri4c_block_d0_hermite_large_quartet_kernel(
                             const int np_i = inner_pairs[ic_pair_idx].nprim_pairs;
                             if (cii < np_i) {
                                 s_batch_w[bc] = static_cast<std::uint8_t>(cw);
-                                s_batch_ii[bc] = static_cast<std::uint8_t>(cii);
+                                s_batch_ii[bc] = cii;
                                 ++bc;
                                 ++cii;
                             }

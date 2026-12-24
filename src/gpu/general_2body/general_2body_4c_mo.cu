@@ -339,7 +339,7 @@ namespace {
 void launch_gen_4c_mo_stage1_batch(
     GpuScratchScope& batch_scope,
     const DeviceBasisCache& bcache,
-    const GpuWorkspaceImpl& ws_impl,
+    GpuWorkspaceImpl& ws_impl,
     int nterms,
     double prescale,
     const double* d_c3_ptr,
@@ -358,8 +358,6 @@ void launch_gen_4c_mo_stage1_batch(
     d_metas_out = batch_scope.upload(metas.data(), metas.size());
     if (s1_tasks.empty()) return;
 
-    const Gen4cMoStage1Task* d_s1_tasks =
-        batch_scope.upload(s1_tasks.data(), s1_tasks.size());
     const unsigned int blocks = choose_bounded_blocks(
         s1_tasks.size(), ws_impl.multi_processor_count, max_y_stride + 2u * max_ncart4);
     double* d_vrr =
@@ -369,18 +367,26 @@ void launch_gen_4c_mo_stage1_batch(
     double* d_xform =
         batch_scope.alloc<double>(static_cast<std::size_t>(blocks) * max_ncart4);
 
-    gen_4c_mo_stage1_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
-        d_s1_tasks, static_cast<int>(s1_tasks.size()),
-        bcache.d_shells.data(), bcache.d_shell_pairs.data(),
-        bcache.d_prim_pairs.data(),
-        ws_impl.d_kernel_terms.data(), nterms,
-        prescale, *ws_impl.tables,
-        d_c3_ptr, r_len, nbf,
-        d_vrr, max_y_stride,
-        d_cart, max_ncart4,
-        d_xform,
-        d_Q1_out);
-    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    constexpr std::size_t kMaxS1TasksPerChunk = 16u * 1024u * 1024u;
+    for (std::size_t t0 = 0; t0 < s1_tasks.size(); t0 += kMaxS1TasksPerChunk) {
+        const std::size_t sub = std::min(kMaxS1TasksPerChunk, s1_tasks.size() - t0);
+        GpuScratchScope task_scope(ws_impl.scratch_arena, stream);
+        const Gen4cMoStage1Task* d_s1_tasks = task_scope.upload(s1_tasks.data() + t0, sub);
+        const unsigned int sub_blocks = static_cast<unsigned int>(
+            std::min<std::size_t>(sub, static_cast<std::size_t>(blocks)));
+        gen_4c_mo_stage1_kernel<<<sub_blocks, kGen4cBlockThreads, 0, stream>>>(
+            d_s1_tasks, static_cast<int>(sub),
+            bcache.d_shells.data(), bcache.d_shell_pairs.data(),
+            bcache.d_prim_pairs.data(),
+            ws_impl.d_kernel_terms.data(), nterms,
+            prescale, *ws_impl.tables,
+            d_c3_ptr, r_len, nbf,
+            d_vrr, max_y_stride,
+            d_cart, max_ncart4,
+            d_xform,
+            d_Q1_out);
+        LIBAOINT_CUDA_CHECK(cudaGetLastError());
+    }
 }
 
 }  // namespace

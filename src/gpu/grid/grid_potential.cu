@@ -364,6 +364,10 @@ void execute_grid_potential_gpu(
     const std::size_t s1_sz = s1.size();
     const std::size_t s2_sz = s2.size();
     const std::size_t nsets = eng.nderiv_sets();
+    const std::size_t grids_doubles =
+        checked_mul_size(3u, ngrids, "libaoint::gpu::compute_grid_potential");
+    (void)checked_mul_size(
+        sizeof(std::array<double, 3>), ngrids, "libaoint::gpu::compute_grid_potential");
     const std::size_t out_sz = checked_mul_size(s1_sz, s2_sz, "libaoint::gpu::compute_grid_potential");
     const std::size_t sets_x_grids =
         checked_mul_size(nsets, ngrids, "libaoint::gpu::compute_grid_potential");
@@ -371,6 +375,11 @@ void execute_grid_potential_gpu(
         checked_mul_size(sets_x_grids, out_sz, "libaoint::gpu::compute_grid_potential");
 
     if (ngrids == 0) return;
+
+    if (buffers_overlap(grids[0].data(), grids_doubles, out, total_elems)) {
+        throw std::invalid_argument(
+            "libaoint::gpu::compute_grid_potential: grids and output buffers must not overlap");
+    }
 
     for (std::size_t g = 0; g < ngrids; ++g) {
         if (!std::isfinite(grids[g][0]) || !std::isfinite(grids[g][1]) ||

@@ -952,11 +952,15 @@ void compute_1body_deriv1_matrices_coord_range_gpu(
         : nullptr;
     detail::OneBodyPairTask* d_tasks = scope.upload(tasks.data(), tasks.size());
 
+    if (tasks.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            std::string(kCaller) + ": shell pair task count exceeds int limit");
+    }
     const detail::GpuMathTablesView tables_view = *ws_impl.tables;
     const unsigned int max_blocks =
         static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
-    const unsigned int grid =
-        std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
+    const unsigned int grid = static_cast<unsigned int>(
+        std::min<std::size_t>(tasks.size(), static_cast<std::size_t>(max_blocks)));
     const int num_tasks = static_cast<int>(tasks.size());
 
     // Bounded 256 MB VRAM coordinate sub-windowing on host output (`32M` doubles = 256 MB);

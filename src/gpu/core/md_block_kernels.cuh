@@ -150,14 +150,15 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE double eval_boys_f0_cheb7_devi
     double T,
     const double* __restrict__ boys_grid_flat) noexcept
 {
-    if (T < 1.0e-11) {
-        return std::fma(-1.0 / 3.0, T, 1.0);
+    if (!(T >= 1.0e-11)) {
+        return std::isnan(T) ? T : std::fma(-1.0 / 3.0, T, 1.0);
     }
     if (T >= kGpuBoysTMax) {
         return (0.5 * kGpuSqrtPi) * gpu_rsqrt(T);
     }
     const double scaled = T * kGpuBoysInvDelta;
     int ig = static_cast<int>(scaled);
+    if (ig < 0) ig = 0;
     if (ig >= kGpuBoysNGrid) ig = kGpuBoysNGrid - 1;
     const double u = scaled - static_cast<double>(ig);
     const double* c = boys_grid_flat + ig * ((kGpuBoysMaxM + 1) * (kGpuBoysOrder + 1));

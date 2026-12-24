@@ -391,6 +391,29 @@ inline void propagate_hermite_pq_1d(
     }
 }
 
+// Scratch buffers for `eval_ovlp_kin_1d_a_tables`, sized strictly to the tables
+// needed by `(IsKinetic, DerivOrder)` so callers can host large high-L / higher-
+// derivative instances in `ScratchArena` instead of the thread stack.
+template <bool IsKinetic, int DerivOrder, int MaxDim, class Val>
+struct OvlpKin1dEScratch {
+    static constexpr int kMaxT = 2 * MaxDim + 5;
+    static constexpr int kSJ = kMaxT;
+    static constexpr int kSI = (MaxDim + 1) * kSJ;
+    static constexpr int kBufSz = (MaxDim + 1) * kSI;
+
+    struct UnusedBuf {};
+
+    Val E00[kBufSz];
+    std::conditional_t<(DerivOrder >= 1 || IsKinetic), Val[kBufSz], UnusedBuf> E10;
+    std::conditional_t<(DerivOrder >= 2 || (IsKinetic && DerivOrder >= 1)), Val[kBufSz], UnusedBuf>
+        E20;
+    std::conditional_t<IsKinetic, Val[kBufSz], UnusedBuf> E01;
+    std::conditional_t<IsKinetic, Val[kBufSz], UnusedBuf> E11;
+    std::conditional_t<(IsKinetic && DerivOrder >= 1), Val[kBufSz], UnusedBuf> E21;
+    std::conditional_t<(IsKinetic && DerivOrder >= 2), Val[kBufSz], UnusedBuf> E30;
+    std::conditional_t<(IsKinetic && DerivOrder >= 2), Val[kBufSz], UnusedBuf> E31;
+};
+
 // Cancellation-free 1D overlap (`S0, S1, S2`) and optional kinetic (`D0, D1, D2`)
 // tables differentiated up to `DerivOrder` (`0..2`) with respect to center `A`
 // (`X == 0`; for `X == 1`, swap `(la, lb)`, `(xpa, xpb)`, `(wa, wb)`, `(ga, gb)`
@@ -407,6 +430,7 @@ inline void eval_ovlp_kin_1d_a_tables(
     Val ga,
     Val gb,
     Val two_mu,
+    OvlpKin1dEScratch<IsKinetic, DerivOrder, MaxDim, Val>& work,
     Val (&S0)[MaxDim + 1][MaxDim + 1],
     std::conditional_t<(DerivOrder >= 1), Val[MaxDim + 1][MaxDim + 1], UnusedTbl>& S1,
     std::conditional_t<(DerivOrder >= 2), Val[MaxDim + 1][MaxDim + 1], UnusedTbl>& S2,
@@ -414,97 +438,89 @@ inline void eval_ovlp_kin_1d_a_tables(
     std::conditional_t<(IsKinetic && DerivOrder >= 1), Val[MaxDim + 1][MaxDim + 1], UnusedTbl>& D1,
     std::conditional_t<(IsKinetic && DerivOrder >= 2), Val[MaxDim + 1][MaxDim + 1], UnusedTbl>& D2) noexcept
 {
-    constexpr int kMaxT = 2 * MaxDim + 5;
-    constexpr int kSJ = kMaxT;
-    constexpr int kSI = (MaxDim + 1) * kSJ;
-    constexpr int kBufSz = (MaxDim + 1) * kSI;
+    using Scratch = OvlpKin1dEScratch<IsKinetic, DerivOrder, MaxDim, Val>;
+    constexpr int kSJ = Scratch::kSJ;
+    constexpr int kSI = Scratch::kSI;
 
-    Val E00[kBufSz];
-    eval_hermite_e_1d(la, lb, sigma, xpa, xpb, kSI, kSJ, E00);
+    eval_hermite_e_1d(la, lb, sigma, xpa, xpb, kSI, kSJ, work.E00);
     for (int i = 0; i <= la; ++i) {
         for (int j = 0; j <= lb; ++j) {
-            S0[i][j] = E00[i * kSI + j * kSJ];
+            S0[i][j] = work.E00[i * kSI + j * kSJ];
         }
     }
 
-    Val E10[kBufSz];
     if constexpr (DerivOrder >= 1 || IsKinetic) {
-        eval_hermite_e_deriv1_a_1d(la, lb, sigma, xpa, xpb, wa, ga, kSI, E00, kSI, kSJ, E10);
+        eval_hermite_e_deriv1_a_1d(
+            la, lb, sigma, xpa, xpb, wa, ga, kSI, work.E00, kSI, kSJ, work.E10);
         if constexpr (DerivOrder >= 1) {
             for (int i = 0; i <= la; ++i) {
                 for (int j = 0; j <= lb; ++j) {
-                    S1[i][j] = E10[i * kSI + j * kSJ];
+                    S1[i][j] = work.E10[i * kSI + j * kSJ];
                 }
             }
         }
     }
 
-    Val E20[kBufSz];
     if constexpr (DerivOrder >= 2 || (IsKinetic && DerivOrder >= 1)) {
         eval_hermite_e_deriv2_aa_1d(
-            la, lb, sigma, xpa, xpb, wa, ga, two_mu, kSI, E10, kSI, kSJ, E20);
+            la, lb, sigma, xpa, xpb, wa, ga, two_mu, kSI, work.E10, kSI, kSJ, work.E20);
         if constexpr (DerivOrder >= 2) {
             for (int i = 0; i <= la; ++i) {
                 for (int j = 0; j <= lb; ++j) {
-                    S2[i][j] = E20[i * kSI + j * kSJ];
+                    S2[i][j] = work.E20[i * kSI + j * kSJ];
                 }
             }
         }
     }
 
     if constexpr (IsKinetic) {
-        Val E01[kBufSz];
         eval_hermite_e_deriv1_b_1d(
-            la, 0, sigma, xpa, xpb, wb, gb, kSI, kSJ, E00, kSI, kSJ, E01);
+            la, 0, sigma, xpa, xpb, wb, gb, kSI, kSJ, work.E00, kSI, kSJ, work.E01);
 
-        Val E11[kBufSz];
         eval_hermite_e_mixed_ab_1d(
             la, lb, sigma, xpa, xpb, wa, wb, ga, two_mu,
-            kSI, kSJ, E10, kSI, E01, kSI, kSJ, E11);
+            kSI, kSJ, work.E10, kSI, work.E01, kSI, kSJ, work.E11);
         for (int i = 0; i <= la; ++i) {
             for (int j = 0; j <= lb; ++j) {
-                D0[i][j] = E11[i * kSI + j * kSJ];
+                D0[i][j] = work.E11[i * kSI + j * kSJ];
             }
         }
 
         if constexpr (DerivOrder >= 1) {
             const Val ga2 = ga * ga;
             const Val wa2 = wa * wa;
-            Val E21[kBufSz];
-            E21[0] = ga * (Val(3.0) * two_mu - ga2);
-            E21[1] = (ga2 - two_mu) * (wb - Val(2.0) * wa);
-            E21[2] = ga * wa * (Val(2.0) * wb - wa);
-            E21[3] = wa2 * wb;
+            work.E21[0] = ga * (Val(3.0) * two_mu - ga2);
+            work.E21[1] = (ga2 - two_mu) * (wb - Val(2.0) * wa);
+            work.E21[2] = ga * wa * (Val(2.0) * wb - wa);
+            work.E21[3] = wa2 * wb;
             propagate_hermite_pq_1d<2, 1>(
-                la, lb, sigma, xpa, xpb, kSI, E11, kSI, kSJ, E20, kSI, kSJ, E21);
+                la, lb, sigma, xpa, xpb, kSI, work.E11, kSI, kSJ, work.E20, kSI, kSJ, work.E21);
             for (int i = 0; i <= la; ++i) {
                 for (int j = 0; j <= lb; ++j) {
-                    D1[i][j] = E21[i * kSI + j * kSJ];
+                    D1[i][j] = work.E21[i * kSI + j * kSJ];
                 }
             }
 
             if constexpr (DerivOrder >= 2) {
                 const Val three_2mu = Val(3.0) * two_mu;
-                Val E30[kBufSz];
-                E30[0] = ga * (ga2 - three_2mu);
-                E30[1] = Val(3.0) * wa * (ga2 - two_mu);
-                E30[2] = Val(3.0) * ga * wa2;
-                E30[3] = wa2 * wa;
+                work.E30[0] = ga * (ga2 - three_2mu);
+                work.E30[1] = Val(3.0) * wa * (ga2 - two_mu);
+                work.E30[2] = Val(3.0) * ga * wa2;
+                work.E30[3] = wa2 * wa;
                 propagate_hermite_pq_1d<3, 0, Val>(
-                    la, lb, sigma, xpa, xpb, kSI, E20, 0, 0,
-                    static_cast<const Val*>(nullptr), kSI, kSJ, E30);
+                    la, lb, sigma, xpa, xpb, kSI, work.E20, 0, 0,
+                    static_cast<const Val*>(nullptr), kSI, kSJ, work.E30);
 
-                Val E31[kBufSz];
-                E31[0] = (Val(6.0) * two_mu - ga2) * ga2 - Val(3.0) * (two_mu * two_mu);
-                E31[1] = ga * (ga2 - three_2mu) * (wb - Val(3.0) * wa);
-                E31[2] = Val(3.0) * wa * (ga2 - two_mu) * (wb - wa);
-                E31[3] = ga * wa2 * (Val(3.0) * wb - wa);
-                E31[4] = (wa2 * wa) * wb;
+                work.E31[0] = (Val(6.0) * two_mu - ga2) * ga2 - Val(3.0) * (two_mu * two_mu);
+                work.E31[1] = ga * (ga2 - three_2mu) * (wb - Val(3.0) * wa);
+                work.E31[2] = Val(3.0) * wa * (ga2 - two_mu) * (wb - wa);
+                work.E31[3] = ga * wa2 * (Val(3.0) * wb - wa);
+                work.E31[4] = (wa2 * wa) * wb;
                 propagate_hermite_pq_1d<3, 1>(
-                    la, lb, sigma, xpa, xpb, kSI, E21, kSI, kSJ, E30, kSI, kSJ, E31);
+                    la, lb, sigma, xpa, xpb, kSI, work.E21, kSI, kSJ, work.E30, kSI, kSJ, work.E31);
                 for (int i = 0; i <= la; ++i) {
                     for (int j = 0; j <= lb; ++j) {
-                        D2[i][j] = E31[i * kSI + j * kSJ];
+                        D2[i][j] = work.E31[i * kSI + j * kSJ];
                     }
                 }
             }

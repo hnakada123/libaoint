@@ -235,16 +235,15 @@ int c_set_erfx(Handle* h, double omega, double lambda, double sigma, const char*
 template <class Handle>
 int c_set_origin(Handle* h, const double origin[3], const char* fn)
 {
-    if (!origin) {
-        return record_last_error(
-            LIBAOINT_ERR_INVALID_ARG, (std::string(fn) + ": null argument").c_str());
-    }
-    libaoint_params_desc_t d{};
-    d.kind = LIBAOINT_PARAM_ORIGIN;
-    d.origin[0] = origin[0];
-    d.origin[1] = origin[1];
-    d.origin[2] = origin[2];
-    return c_set_params_desc(h, &d, fn);
+    return guard([&] {
+        if (!h || !origin) throw std::invalid_argument(std::string(fn) + ": null argument");
+        libaoint_params_desc_t d{};
+        d.kind = LIBAOINT_PARAM_ORIGIN;
+        d.origin[0] = origin[0];
+        d.origin[1] = origin[1];
+        d.origin[2] = origin[2];
+        dispatch_params_desc(&d, fn, [&](const auto& p) { h->impl.set_params_checked(p); });
+    });
 }
 
 template <class Handle>
@@ -268,18 +267,20 @@ int c_set_gaussian_charges(
     const double* zetas,
     const char* fn)
 {
-    if (ncharges > 0 && zetas == nullptr) {
-        return record_last_error(
-            LIBAOINT_ERR_INVALID_ARG,
-            (std::string(fn) + ": zetas must not be null when ncharges > 0").c_str());
-    }
-    libaoint_params_desc_t d{};
-    d.kind = LIBAOINT_PARAM_CHARGES;
-    d.ncharges = ncharges;
-    d.charges = charges;
-    d.coords_xyz = coords_xyz;
-    d.zetas = zetas;
-    return c_set_params_desc(h, &d, fn);
+    return guard([&] {
+        if (!h) throw std::invalid_argument(std::string(fn) + ": null argument");
+        if (ncharges > 0 && zetas == nullptr) {
+            throw std::invalid_argument(
+                std::string(fn) + ": zetas must not be null when ncharges > 0");
+        }
+        libaoint_params_desc_t d{};
+        d.kind = LIBAOINT_PARAM_CHARGES;
+        d.ncharges = ncharges;
+        d.charges = charges;
+        d.coords_xyz = coords_xyz;
+        d.zetas = zetas;
+        dispatch_params_desc(&d, fn, [&](const auto& p) { h->impl.set_params_checked(p); });
+    });
 }
 
 template <class Handle>

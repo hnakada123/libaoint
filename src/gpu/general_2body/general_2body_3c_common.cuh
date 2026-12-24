@@ -482,7 +482,9 @@ inline std::vector<Df3cContractTask> build_3c_canonical_tasks(
             double weight_fac = aux_fac;
             if (obs_dnorms != nullptr) {
                 const double l1 =
-                    obs_dnorms->pair_l1[static_cast<std::size_t>(op.i * nsh_obs + op.j)];
+                    obs_dnorms->pair_l1[static_cast<std::size_t>(op.i) *
+                                            static_cast<std::size_t>(nsh_obs) +
+                                        static_cast<std::size_t>(op.j)];
                 const double d_fac = (op.i == op.j) ? l1 : (2.0 * l1);
                 if (!(d_fac > 0.0)) continue;
                 weight_fac *= d_fac;

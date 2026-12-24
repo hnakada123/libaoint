@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace libaoint {
@@ -44,7 +45,26 @@ Engine::Engine(const Engine& other)
 {
 }
 
-Engine::Engine(Engine&& other) noexcept = default;
+Engine::Engine(Engine&& other) noexcept
+    : oper_(std::exchange(other.oper_, Operator::invalid)),
+      braket_(std::exchange(other.braket_, BraKet::invalid)),
+      params_(std::move(other.params_)),
+      baked_(std::move(other.baked_)),
+      deriv_order_(std::exchange(other.deriv_order_, 0)),
+      max_l_(std::exchange(other.max_l_, 0)),
+      max_nprim_(std::exchange(other.max_nprim_, 0)),
+      screening_method_(std::exchange(other.screening_method_, ScreeningMethod::Original)),
+      precision_(other.precision_),
+      log_precision_(other.log_precision_),
+      prescale_(other.prescale_),
+      cartesian_normalization_(other.cartesian_normalization_),
+      solid_harmonics_ordering_(other.solid_harmonics_ordering_),
+      storage_(std::move(other.storage_)),
+      targets_(std::move(other.targets_))
+{
+    other.storage_.clear();
+    other.targets_.clear();
+}
 
 Engine& Engine::operator=(const Engine& other)
 {
@@ -68,7 +88,29 @@ Engine& Engine::operator=(const Engine& other)
     return *this;
 }
 
-Engine& Engine::operator=(Engine&& other) noexcept = default;
+Engine& Engine::operator=(Engine&& other) noexcept
+{
+    if (this != &other) {
+        oper_ = std::exchange(other.oper_, Operator::invalid);
+        braket_ = std::exchange(other.braket_, BraKet::invalid);
+        params_ = std::move(other.params_);
+        baked_ = std::move(other.baked_);
+        deriv_order_ = std::exchange(other.deriv_order_, 0);
+        max_l_ = std::exchange(other.max_l_, 0);
+        max_nprim_ = std::exchange(other.max_nprim_, 0);
+        screening_method_ = std::exchange(other.screening_method_, ScreeningMethod::Original);
+        precision_ = other.precision_;
+        log_precision_ = other.log_precision_;
+        prescale_ = other.prescale_;
+        cartesian_normalization_ = other.cartesian_normalization_;
+        solid_harmonics_ordering_ = other.solid_harmonics_ordering_;
+        storage_ = std::move(other.storage_);
+        targets_ = std::move(other.targets_);
+        other.storage_.clear();
+        other.targets_.clear();
+    }
+    return *this;
+}
 
 void Engine::validate(Operator oper, BraKet braket, int deriv_order, int max_l)
 {
@@ -303,7 +345,7 @@ const std::vector<Engine::compute2_ptr_type>& Engine::compute2_ptrs() const
 
 const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
 {
-    if (oper_ == Operator::invalid) throw using_default_initialized();
+    if (oper_ == Operator::invalid || !baked_) throw using_default_initialized();
     if (!detail::is_1body_operator(oper_)) {
         throw std::logic_error(
             "libaoint::Engine::compute1: the engine holds a two-body operator");
@@ -428,7 +470,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
                                                     const ShellPair* spbra,
                                                     const ShellPair* spket)
 {
-    if (oper_ == Operator::invalid) throw using_default_initialized();
+    if (oper_ == Operator::invalid || !baked_) throw using_default_initialized();
     if (detail::is_1body_operator(oper_)) {
         throw std::logic_error(
             "libaoint::Engine::compute2: the engine holds a one-body operator");

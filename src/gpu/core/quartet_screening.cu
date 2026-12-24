@@ -16,10 +16,15 @@ namespace {
 
 inline constexpr unsigned int kQuartetScreenThreads = 256u;
 
+LIBAOINT_GPU_HOST_DEVICE inline double max2_nan_prop_f64(double a, double b) noexcept
+{
+    return (std::isnan(a) || a > b) ? a : b;
+}
+
 LIBAOINT_GPU_HOST_DEVICE inline double max3_screen_f64(double a, double b, double c) noexcept
 {
-    const double ab = (a > b) ? a : b;
-    return (ab > c) ? ab : c;
+    const double ab = max2_nan_prop_f64(a, b);
+    return max2_nan_prop_f64(ab, c);
 }
 
 // Density-weighted Schwarz factors (exact mirror of `src/schwarz.cpp`)
@@ -37,10 +42,10 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_fock_bra_bound(
     if (want_k) {
         const double ri = gpu_ldg(row_l1_max + i);
         const double rj = gpu_ldg(row_l1_max + j);
-        k_bnd = (ri > rj) ? ri : rj;
+        k_bnd = max2_nan_prop_f64(ri, rj);
     }
     (void)nshells;
-    return 4.0 * ((j_bnd > k_bnd) ? j_bnd : k_bnd);
+    return 4.0 * max2_nan_prop_f64(j_bnd, k_bnd);
 }
 
 LIBAOINT_GPU_HOST_DEVICE inline double gpu_fock_quartet_factor(
@@ -53,23 +58,28 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_fock_quartet_factor(
     bool want_j,
     bool want_k) noexcept
 {
+    const auto ns = static_cast<std::size_t>(nshells);
+    const auto iu = static_cast<std::size_t>(i);
+    const auto ju = static_cast<std::size_t>(j);
+    const auto ku = static_cast<std::size_t>(k);
+    const auto lu = static_cast<std::size_t>(l);
     double j_fac = 0.0;
     if (want_j) {
-        const double pij = gpu_ldg(pair_l1 + i * nshells + j);
-        const double pkl = gpu_ldg(pair_l1 + k * nshells + l);
-        j_fac = (pij > pkl) ? pij : pkl;
+        const double pij = gpu_ldg(pair_l1 + iu * ns + ju);
+        const double pkl = gpu_ldg(pair_l1 + ku * ns + lu);
+        j_fac = max2_nan_prop_f64(pij, pkl);
     }
     double k_fac = 0.0;
     if (want_k) {
-        const double pik = gpu_ldg(pair_l1 + i * nshells + k);
-        const double pil = gpu_ldg(pair_l1 + i * nshells + l);
-        const double pjk = gpu_ldg(pair_l1 + j * nshells + k);
-        const double pjl = gpu_ldg(pair_l1 + j * nshells + l);
-        const double m0 = (pik > pil) ? pik : pil;
-        const double m1 = (pjk > pjl) ? pjk : pjl;
-        k_fac = (m0 > m1) ? m0 : m1;
+        const double pik = gpu_ldg(pair_l1 + iu * ns + ku);
+        const double pil = gpu_ldg(pair_l1 + iu * ns + lu);
+        const double pjk = gpu_ldg(pair_l1 + ju * ns + ku);
+        const double pjl = gpu_ldg(pair_l1 + ju * ns + lu);
+        const double m0 = max2_nan_prop_f64(pik, pil);
+        const double m1 = max2_nan_prop_f64(pjk, pjl);
+        k_fac = max2_nan_prop_f64(m0, m1);
     }
-    return 4.0 * ((j_fac > k_fac) ? j_fac : k_fac);
+    return 4.0 * max2_nan_prop_f64(j_fac, k_fac);
 }
 
 LIBAOINT_GPU_HOST_DEVICE inline double gpu_energy_bra_bound(
@@ -82,7 +92,8 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_energy_bra_bound(
     double abs_j_scale,
     double abs_k_scale) noexcept
 {
-    const double pij = gpu_ldg(pair_l1 + i * nshells + j);
+    const auto ns = static_cast<std::size_t>(nshells);
+    const double pij = gpu_ldg(pair_l1 + static_cast<std::size_t>(i) * ns + static_cast<std::size_t>(j));
     const double ri = gpu_ldg(row_l1_max + i);
     const double rj = gpu_ldg(row_l1_max + j);
     return 4.0 * (abs_j_scale * pij * global_l1_max + abs_k_scale * ri * rj);
@@ -98,13 +109,18 @@ LIBAOINT_GPU_HOST_DEVICE inline double gpu_energy_quartet_factor(
     double abs_j_scale,
     double abs_k_scale) noexcept
 {
+    const auto ns = static_cast<std::size_t>(nshells);
+    const auto iu = static_cast<std::size_t>(i);
+    const auto ju = static_cast<std::size_t>(j);
+    const auto ku = static_cast<std::size_t>(k);
+    const auto lu = static_cast<std::size_t>(l);
     const double mult = gpu_canonical_multiplicity(i, j, k, l);
-    const double pij = gpu_ldg(pair_l1 + i * nshells + j);
-    const double pkl = gpu_ldg(pair_l1 + k * nshells + l);
-    const double pik = gpu_ldg(pair_l1 + i * nshells + k);
-    const double pjl = gpu_ldg(pair_l1 + j * nshells + l);
-    const double pil = gpu_ldg(pair_l1 + i * nshells + l);
-    const double pjk = gpu_ldg(pair_l1 + j * nshells + k);
+    const double pij = gpu_ldg(pair_l1 + iu * ns + ju);
+    const double pkl = gpu_ldg(pair_l1 + ku * ns + lu);
+    const double pik = gpu_ldg(pair_l1 + iu * ns + ku);
+    const double pjl = gpu_ldg(pair_l1 + ju * ns + lu);
+    const double pil = gpu_ldg(pair_l1 + iu * ns + lu);
+    const double pjk = gpu_ldg(pair_l1 + ju * ns + ku);
     return 0.5 * mult *
            (abs_j_scale * pij * pkl +
             0.5 * abs_k_scale * (pik * pjl + pil * pjk));
@@ -137,7 +153,7 @@ __global__ void screen_4c_fock_window_kernel(
 {
     const double global_l1_max =
         (d_global_l1_max_opt != nullptr) ? *d_global_l1_max_opt : host_global_l1_max;
-    if (!(global_l1_max > 0.0)) return;
+    if (global_l1_max == 0.0) return;
     if (use_schwarz && !is_deriv1 && eff_cutoff > 0.0 && bucket_max_prod_abs_ps >= 0.0 &&
         (bucket_max_prod_abs_ps * (4.0 * global_l1_max) < eff_cutoff)) {
         return;
@@ -159,13 +175,13 @@ __global__ void screen_4c_fock_window_kernel(
     if (use_schwarz && !is_deriv1 && eff_cutoff > 0.0) {
         const double bra_d_max = gpu_fock_bra_bound(
             bp.i, bp.j, nshells, row_l1_max, global_l1_max, want_j, want_k);
-        if (!(bra_d_max > 0.0)) return;
+        if (bra_d_max == 0.0) return;
         if (bp.schwarz_norm * kp.schwarz_norm * abs_ps * bra_d_max < eff_cutoff) return;
     }
 
     const double dfac = gpu_fock_quartet_factor(
         bp.i, bp.j, kp.i, kp.j, nshells, pair_l1, want_j, want_k);
-    if (!(dfac > 0.0)) return;
+    if (dfac == 0.0) return;
 
     if (use_schwarz && eff_cutoff > 0.0) {
         if (!is_deriv1) {
@@ -219,7 +235,7 @@ __global__ void screen_4c_energy_deriv_window_kernel(
     if (has_bra_bounds) {
         global_l1_max =
             (d_global_l1_max_opt != nullptr) ? *d_global_l1_max_opt : host_global_l1_max;
-        if (!(global_l1_max > 0.0)) return;
+        if (global_l1_max == 0.0) return;
         if (use_schwarz_deriv && eff_cutoff > 0.0 && bkt_max_scaled_ps >= 0.0) {
             const double max_global_efac =
                 4.0 * (abs_j_scale + abs_k_scale) * global_l1_max * global_l1_max;
@@ -252,7 +268,7 @@ __global__ void screen_4c_energy_deriv_window_kernel(
         const double bra_e_max = gpu_energy_bra_bound(
             bp.i, bp.j, nshells, pair_l1, row_l1_max, global_l1_max,
             abs_j_scale, abs_k_scale);
-        if (!(bra_e_max > 0.0)) return;
+        if (bra_e_max == 0.0) return;
         double bra_max = 0.0;
         if (deriv_order == 1) {
             const double c1 = bp.max_d1_norm * ket_bucket_max_s0;
@@ -269,7 +285,7 @@ __global__ void screen_4c_energy_deriv_window_kernel(
 
     const double l1_bnd = gpu_energy_quartet_factor(
         bp.i, bp.j, kp.i, kp.j, nshells, pair_l1, abs_j_scale, abs_k_scale);
-    if (!(l1_bnd > 0.0)) return;
+    if (l1_bnd == 0.0) return;
 
     if (use_schwarz_deriv && eff_cutoff > 0.0) {
         double q_bnd = 0.0;
@@ -353,7 +369,7 @@ __global__ void screen_4c_cphf_deriv1_window_kernel(
     if (use_schwarz_d1 && third_eff_cutoff > 0.0) {
         const double bra_d_max = gpu_fock_bra_bound(
             bp.i, bp.j, nshells, row_l1_max, global_l1_max, want_j, want_k);
-        if (!(bra_d_max > 0.0)) return;
+        if (bra_d_max == 0.0) return;
         const double b_cand1 = bp.max_d1_norm * ket_bucket_max_s0;
         const double b_cand2 = bp.schwarz_norm * ket_bucket_max_s1;
         const double bra_max_d1 = (b_cand1 > b_cand2) ? b_cand1 : b_cand2;
@@ -362,7 +378,7 @@ __global__ void screen_4c_cphf_deriv1_window_kernel(
 
     const double dfac = gpu_fock_quartet_factor(
         bp.i, bp.j, kp.i, kp.j, nshells, pair_l1, want_j, want_k);
-    if (!(dfac > 0.0)) return;
+    if (dfac == 0.0) return;
 
     if (use_schwarz_d1 && third_eff_cutoff > 0.0) {
         const double c1 = bp.max_d1_norm * kp.schwarz_norm;
@@ -407,7 +423,7 @@ __global__ void screen_4c_cphf_vjp_window_kernel(
 {
     const double global_l1_max =
         (d_global_l1_max_opt != nullptr) ? (*d_global_l1_max_opt) : host_global_l1_max;
-    if (!(global_l1_max > 0.0)) return;
+    if (global_l1_max == 0.0) return;
     const double v_max = *d_v_max;
     if (v_max == 0.0) return;
 
@@ -449,7 +465,7 @@ __global__ void screen_4c_cphf_vjp_window_kernel(
     if (use_schwarz_d1 && eff_cutoff > 0.0) {
         const double bra_d_max = gpu_fock_bra_bound(
             bp.i, bp.j, nshells, row_l1_max, global_l1_max, want_j, want_k);
-        if (!(bra_d_max > 0.0)) return;
+        if (bra_d_max == 0.0) return;
         if (bucket_max_d1 >= 0.0) {
             const double b_cand1 = bp.max_d1_norm * ket_bucket_max_s0;
             const double b_cand2 = bp.schwarz_norm * ket_bucket_max_s1;
@@ -460,7 +476,7 @@ __global__ void screen_4c_cphf_vjp_window_kernel(
 
     const double dfac = gpu_fock_quartet_factor(
         bp.i, bp.j, kp.i, kp.j, nshells, pair_l1, want_j, want_k);
-    if (!(dfac > 0.0)) return;
+    if (dfac == 0.0) return;
 
     if (use_schwarz_d1 && eff_cutoff > 0.0) {
         const double c1 = bp.max_d1_norm * kp.schwarz_norm;

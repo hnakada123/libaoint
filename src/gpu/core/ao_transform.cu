@@ -111,10 +111,10 @@ __global__ __launch_bounds__(Threads) void compute_device_batch_l1_norms_kernel(
                 const std::size_t nu = static_cast<std::size_t>(sj.bf_offset + b);
                 const double v1 = std::abs(D[mu * nbf + nu]);
                 const double v2 = std::abs(D[nu * nbf + mu]);
-                l1 += (v1 > v2) ? v1 : v2;
+                l1 += (std::isnan(v1) || v1 > v2) ? v1 : v2;
             }
         }
-        if (l1 > best) best = l1;
+        if (std::isnan(l1) || l1 > best) best = l1;
     }
     if (d_D_beta != nullptr) {
         double l1_b = 0.0;
@@ -124,7 +124,7 @@ __global__ __launch_bounds__(Threads) void compute_device_batch_l1_norms_kernel(
                 const std::size_t nu = static_cast<std::size_t>(sj.bf_offset + b);
                 const double v1 = std::abs(d_D_beta[mu * nbf + nu]);
                 const double v2 = std::abs(d_D_beta[nu * nbf + mu]);
-                l1_b += (v1 > v2) ? v1 : v2;
+                l1_b += (std::isnan(v1) || v1 > v2) ? v1 : v2;
             }
         }
         best += l1_b;
@@ -147,17 +147,18 @@ __global__ __launch_bounds__(Threads) void reduce_device_row_l1_max_kernel(
             d_pair_l1 + static_cast<std::size_t>(i) * static_cast<std::size_t>(nshells);
         for (int j = 0; j < nshells; ++j) {
             const double v = row[j];
-            if (v > rmax) rmax = v;
+            if (std::isnan(v) || v > rmax) rmax = v;
         }
         d_row_l1_max[i] = rmax;
-        if (rmax > local_max) local_max = rmax;
+        if (std::isnan(rmax) || rmax > local_max) local_max = rmax;
     }
     s_max[threadIdx.x] = local_max;
     __syncthreads();
     for (int s = Threads >> 1; s > 0; s >>= 1) {
         if (static_cast<int>(threadIdx.x) < s) {
-            if (s_max[threadIdx.x + s] > s_max[threadIdx.x]) {
-                s_max[threadIdx.x] = s_max[threadIdx.x + s];
+            const double other = s_max[threadIdx.x + s];
+            if (std::isnan(other) || other > s_max[threadIdx.x]) {
+                s_max[threadIdx.x] = other;
             }
         }
         __syncthreads();

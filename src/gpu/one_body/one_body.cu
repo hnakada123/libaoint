@@ -912,8 +912,8 @@ void compute_one_body_matrix_block(
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
-                    const unsigned int grid = std::min(
-                        static_cast<unsigned int>(n_t2), max_coop_blocks);
+                    const unsigned int grid = static_cast<unsigned int>(
+                        std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_coop_blocks)));
                     one_body_ovlp_kin_tier2_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
                         d_tasks + n_t1, static_cast<int>(n_t2), is_kinetic,
                         bra_cache.d_shells.data(), bra_cache.d_prims.data(),
@@ -922,8 +922,8 @@ void compute_one_body_matrix_block(
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else if (family == Family::multipole) {
-                const unsigned int grid = std::min(
-                    static_cast<unsigned int>(n_t2), max_coop_blocks);
+                const unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_coop_blocks)));
                 const int nmom = gpu_num_multipoles(multipole_order);
                 const std::size_t need_per_blk =
                     static_cast<std::size_t>(nmom * max_tier2_cart_sz);
@@ -955,8 +955,8 @@ void compute_one_body_matrix_block(
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
-                    const unsigned int grid = std::min(
-                        static_cast<unsigned int>(n_t2), max_coop_blocks);
+                    const unsigned int grid = static_cast<unsigned int>(
+                        std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_coop_blocks)));
                     one_body_nuclear_tier2_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
                         d_tasks + n_t1, static_cast<int>(n_t2),
                         bra_cache.d_shells.data(), bra_cache.d_prims.data(),
@@ -967,8 +967,8 @@ void compute_one_body_matrix_block(
                 }
             } else {
                 // `Family::opvop` (`ncomp == 4`)
-                const unsigned int grid = std::min(
-                    static_cast<unsigned int>(n_t2), max_coop_blocks);
+                const unsigned int grid = static_cast<unsigned int>(
+                    std::min<std::size_t>(n_t2, static_cast<std::size_t>(max_coop_blocks)));
                 std::size_t blk_stride = 0;
                 double* scratch_ptr = nullptr;
                 if (max_tier2_cart_sz > kFastOpVopCartLimit) {

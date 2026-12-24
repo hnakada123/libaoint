@@ -103,7 +103,7 @@ __global__ __launch_bounds__(128, 4) void df_3c_to_aux_precontract_d_herm_kernel
                 }
             }
             const double d_l1 = warp_reduce_sum_f64(l1_part);
-            if (lane == 0 && d_l1 > max_d_l1) max_d_l1 = d_l1;
+            if (lane == 0 && (std::isnan(d_l1) || d_l1 > max_d_l1)) max_d_l1 = d_l1;
             __syncwarp(kFullMask);
 
             for (int ik = 0; ik < kp.nprim_pairs; ++ik) {
@@ -126,7 +126,7 @@ __global__ __launch_bounds__(128, 4) void df_3c_to_aux_precontract_d_herm_kernel
         }
 
         if (compute_l1_on_device && lane == 0) {
-            if (!(max_d_l1 > 0.0)) {
+            if (max_d_l1 == 0.0) {
                 obs_cands[obs_idx].scr_val = -1.0;
             } else if (use_sb) {
                 obs_cands[obs_idx].scr_val = oc.scr_val * max_d_l1;
@@ -542,9 +542,9 @@ __global__ __launch_bounds__(128, 4) void df_3c_from_aux_precontract_c_herm_kern
                     const double* cv = d_c_aux_batch + static_cast<std::size_t>(v) * naux + bf_p;
                     double l1 = 0.0;
                     for (int a = 0; a < dim_p; ++a) l1 += std::fabs(gpu_ldg(cv + a));
-                    if (l1 > env_l1) env_l1 = l1;
+                    if (std::isnan(l1) || l1 > env_l1) env_l1 = l1;
                 }
-                if (!(env_l1 > 0.0)) {
+                if (env_l1 == 0.0) {
                     aux_cands[aux_idx].scr_val = -1.0;
                 } else if (use_sb) {
                     aux_cands[aux_idx].scr_val = ac.scr_val * env_l1;
