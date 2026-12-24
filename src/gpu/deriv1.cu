@@ -1491,60 +1491,16 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     const char* caller)
 {
     auto& ws_impl = GpuInternalAccess::impl(ws);
-    if (ev.braket() != BraKet::xx_xx || ev.deriv_order() != 1) {
-        throw std::logic_error(
-            std::string(caller) + ": requires BraKet::xx_xx and deriv_order == 1");
-    }
+    const Deriv4cValidatedMeta meta = validate_deriv4c_energy_args(
+        1, ev, bra_pair_begin, bra_pair_end,
+        Da_or_d_Da, Db_or_d_Db, grad_or_d_grad, io_is_device,
+        j_scale, k_scale, cutoff, dnorms_alpha, dnorms_beta,
+        "grad_out", caller);
     const BasisContext& basis = ev.bra_basis();
-    if (!basis.same_shells(ev.ket_basis()) ||
-        basis.shell2atom() != ev.ket_basis().shell2atom()) {
-        throw std::invalid_argument(
-            std::string(caller) + ": bra_basis and ket_basis must match");
-    }
-    if (!std::isfinite(j_scale) || !std::isfinite(k_scale)) {
-        throw std::invalid_argument(
-            std::string(caller) + ": j_scale and k_scale must be finite");
-    }
-    if (!std::isfinite(cutoff)) {
-        throw std::invalid_argument(std::string(caller) + ": cutoff must be finite");
-    }
-    const std::size_t total_bra_pairs = ev.num_bra_pairs();
-    if (bra_pair_begin > bra_pair_end || bra_pair_end > total_bra_pairs) {
-        throw std::out_of_range(
-            std::string(caller) + ": bra pair range exceeds [0, num_bra_pairs()]");
-    }
-
-    const bool is_uhf = (Db_or_d_Db != nullptr);
-    const int natoms = basis.natoms();
-    const std::size_t nbf = basis.nbf();
-    const std::size_t mat_elems = checked_mul_size(nbf, nbf, caller);
-    if (is_uhf) (void)checked_mul_size(2u, mat_elems, caller);
-    if (dnorms_alpha != nullptr) validate_shell_block_norms(*dnorms_alpha, basis, caller);
-    if (dnorms_beta != nullptr) validate_shell_block_norms(*dnorms_beta, basis, caller);
-
-    std::size_t ncoord_tot = 0;
-    if (natoms > 0) {
-        ncoord_tot = checked_mul_size(3u, static_cast<std::size_t>(natoms), caller);
-        if (grad_or_d_grad == nullptr) {
-            throw std::invalid_argument(std::string(caller) + ": null grad_out buffer");
-        }
-        if (nbf > 0) {
-            if (Da_or_d_Da == nullptr) {
-                throw std::invalid_argument(std::string(caller) + ": null density matrix");
-            }
-            if (buffers_overlap(Da_or_d_Da, mat_elems, grad_or_d_grad, ncoord_tot) ||
-                (is_uhf && buffers_overlap(Db_or_d_Db, mat_elems, grad_or_d_grad, ncoord_tot))) {
-                throw std::invalid_argument(
-                    std::string(caller) + ": density and grad_out buffers must not overlap");
-            }
-            if (!io_is_device) {
-                validate_host_finite(Da_or_d_Da, mat_elems, "D_alpha", caller);
-                if (is_uhf && Db_or_d_Db != Da_or_d_Da) {
-                    validate_host_finite(Db_or_d_Db, mat_elems, "D_beta", caller);
-                }
-            }
-        }
-    }
+    const int natoms = meta.natoms;
+    const std::size_t nbf = meta.nbf;
+    const std::size_t mat_elems = meta.mat_elems;
+    const std::size_t ncoord_tot = meta.out_elems;
 
     double rsh_full = 1.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {

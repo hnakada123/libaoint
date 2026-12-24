@@ -755,11 +755,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_nuclear_opvop_d
 
 }  // namespace
 
-}  // namespace detail
-
-namespace {
-
-void compute_1body_deriv1_matrices_coord_range_common(
+void compute_1body_deriv1_matrices_coord_range_gpu(
     const Evaluator& ev,
     std::size_t coord_begin,
     std::size_t coord_end,
@@ -1041,7 +1037,7 @@ void compute_1body_deriv1_matrices_coord_range_common(
     }
 }
 
-}  // namespace
+}  // namespace detail
 
 void compute_1body_deriv1_matrices(
     const Evaluator& ev,
@@ -1051,7 +1047,7 @@ void compute_1body_deriv1_matrices(
 {
     const int natoms = ev.bra_basis().natoms();
     const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
-    compute_1body_deriv1_matrices_coord_range_common(
+    detail::compute_1body_deriv1_matrices_coord_range_gpu(
         ev, 0u, ncoords, deriv_matrices_out, /*out_is_device=*/false, ws, charge_atoms,
         "libaoint::gpu::compute_1body_deriv1_matrices");
 }
@@ -1064,37 +1060,10 @@ void compute_1body_deriv1_matrices_coord_range(
     Workspace& ws,
     const int* charge_atoms)
 {
-    compute_1body_deriv1_matrices_coord_range_common(
+    detail::compute_1body_deriv1_matrices_coord_range_gpu(
         ev, coord_begin, coord_end, deriv_matrices_out, /*out_is_device=*/false,
         ws, charge_atoms,
         "libaoint::gpu::compute_1body_deriv1_matrices_coord_range");
-}
-
-void compute_1body_deriv1_matrices_device(
-    const Evaluator& ev,
-    double* d_deriv_matrices_out,
-    Workspace& ws,
-    const int* charge_atoms)
-{
-    const int natoms = ev.bra_basis().natoms();
-    const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
-    compute_1body_deriv1_matrices_coord_range_common(
-        ev, 0u, ncoords, d_deriv_matrices_out, /*out_is_device=*/true, ws, charge_atoms,
-        "libaoint::gpu::compute_1body_deriv1_matrices_device");
-}
-
-void compute_1body_deriv1_matrices_coord_range_device(
-    const Evaluator& ev,
-    std::size_t coord_begin,
-    std::size_t coord_end,
-    double* d_deriv_matrices_out,
-    Workspace& ws,
-    const int* charge_atoms)
-{
-    compute_1body_deriv1_matrices_coord_range_common(
-        ev, coord_begin, coord_end, d_deriv_matrices_out, /*out_is_device=*/true,
-        ws, charge_atoms,
-        "libaoint::gpu::compute_1body_deriv1_matrices_coord_range_device");
 }
 
 }  // namespace libaoint::gpu

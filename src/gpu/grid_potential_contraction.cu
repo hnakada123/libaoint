@@ -8,7 +8,6 @@
 //   - `contract_grid_potential_deriv2`     (`d2`: QM nuclear, per-grid diagonal,
 //                                           and optional mixed nuclear-grid Hessians)
 
-#include "libaoint/gpu/device_api.h"
 #include "libaoint/gpu/grid_potential.h"
 
 #include "libaoint/config.h"
@@ -16,6 +15,7 @@
 #include "ao_transform.cuh"
 #include "driver_common.hpp"
 #include "grid_potential_contraction_kernels.cuh"
+#include "rys_device_drivers.hpp"
 #include "workspace_gpu.hpp"
 
 #include <algorithm>
@@ -79,33 +79,40 @@ void validate_basis_and_engine_for_grid_contract(
     }
 }
 
-void validate_grids_and_weights_host(
-    const std::array<double, 3>* grids,
+void validate_grids_and_weights_raw(
+    const double* grids_xyz,
     const double* weights,
     bool require_weights,
+    bool io_is_device,
     std::size_t ngrids,
     const char* caller)
 {
     if (ngrids == 0) return;
-    if (grids == nullptr) {
-        throw std::invalid_argument(std::string(caller) + ": null grids pointer");
+    if (grids_xyz == nullptr) {
+        throw std::invalid_argument(
+            std::string(caller) + (io_is_device ? ": null d_grids_xyz buffer" : ": null grids pointer"));
     }
-    for (std::size_t g = 0; g < ngrids; ++g) {
-        if (!std::isfinite(grids[g][0]) ||
-            !std::isfinite(grids[g][1]) ||
-            !std::isfinite(grids[g][2])) {
-            throw std::invalid_argument(
-                std::string(caller) + ": grid coordinates must be finite");
+    if (!io_is_device) {
+        for (std::size_t g = 0; g < ngrids; ++g) {
+            if (!std::isfinite(grids_xyz[3u * g + 0u]) ||
+                !std::isfinite(grids_xyz[3u * g + 1u]) ||
+                !std::isfinite(grids_xyz[3u * g + 2u])) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": grid coordinates must be finite");
+            }
         }
     }
     if (require_weights) {
         if (weights == nullptr) {
-            throw std::invalid_argument(std::string(caller) + ": null weights pointer");
+            throw std::invalid_argument(
+                std::string(caller) + (io_is_device ? ": null d_weights buffer" : ": null weights pointer"));
         }
-        for (std::size_t g = 0; g < ngrids; ++g) {
-            if (!std::isfinite(weights[g])) {
-                throw std::invalid_argument(
-                    std::string(caller) + ": grid weights must be finite");
+        if (!io_is_device) {
+            for (std::size_t g = 0; g < ngrids; ++g) {
+                if (!std::isfinite(weights[g])) {
+                    throw std::invalid_argument(
+                        std::string(caller) + ": grid weights must be finite");
+                }
             }
         }
     }
@@ -926,7 +933,7 @@ void execute_phi0_to_grids_gpu(
     const GridPotentialEngine& eng,
     const BasisContext& ctx,
     const double* D,
-    const std::array<double, 3>* grids,
+    const double* grids_xyz,
     const double* weights_opt,
     std::size_t ngrids,
     double* out_grids,
@@ -985,7 +992,7 @@ void execute_phi0_to_grids_gpu(
         for (std::size_t g0 = 0; g0 < ngrids; g0 += kGridChunkPoints) {
             const std::size_t chunk_n = std::min(kGridChunkPoints, ngrids - g0);
             const std::size_t chunk_elems = n_comp * chunk_n;
-            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
+            scope.copy_h2d(d_grids_xyz, grids_xyz + 3u * g0, 3u * chunk_n);
             if (weights_opt != nullptr) {
                 scope.copy_h2d(d_grid_weights, weights_opt + g0, chunk_n);
             }
@@ -1095,465 +1102,6 @@ void execute_phi0_to_grids_gpu(
     flush_wave();
 }
 
-}  // namespace
-
-}  // namespace detail
-
-void contract_grid_potential_to_grids(
-    const GridPotentialEngine& eng,
-    const BasisContext& ctx,
-    const double* D,
-    const std::array<double, 3>* grids,
-    std::size_t ngrids,
-    double* out,
-    Workspace& ws)
-{
-    constexpr const char* kCaller = "libaoint::gpu::contract_grid_potential_to_grids";
-    (void)detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, -1, kCaller);
-    detail::validate_grids_and_weights_host(grids, nullptr, false, ngrids, kCaller);
-
-    const int d_ord = eng.deriv_order();
-    const std::size_t n_comp = (d_ord == 0) ? 1u : ((d_ord == 1) ? 3u : 6u);
-    const std::size_t out_elems = detail::checked_mul_size(n_comp, ngrids, kCaller);
-    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
-    const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
-
-    detail::validate_host_finite(D, mat_elems, "D", kCaller);
-    if (out_elems > 0) {
-        if (out == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null out buffer");
-        }
-        if (detail::buffers_overlap(D, mat_elems, out, out_elems) ||
-            detail::buffers_overlap(
-                grids != nullptr ? grids[0].data() : nullptr, grids_doubles,
-                out, out_elems)) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": input and output buffers must not overlap");
-        }
-        std::fill_n(out, out_elems, 0.0);
-    }
-
-    if (out_elems == 0 || mat_elems == 0 || eng.prescaled_by() == 0.0) return;
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
-    if (rsh.is_zero()) return;
-
-    detail::execute_phi0_to_grids_gpu(eng, ctx, D, grids, nullptr, ngrids, out, ws);
-}
-
-void contract_grid_potential_from_grids(
-    const GridPotentialEngine& eng,
-    const BasisContext& ctx,
-    const std::array<double, 3>* grids,
-    const double* weights,
-    std::size_t ngrids,
-    double* V_out,
-    Workspace& ws)
-{
-    constexpr const char* kCaller = "libaoint::gpu::contract_grid_potential_from_grids";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 0, kCaller);
-    detail::validate_grids_and_weights_host(grids, weights, true, ngrids, kCaller);
-
-    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
-    const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
-    if (mat_elems > 0) {
-        if (V_out == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null V_out buffer");
-        }
-        if (detail::buffers_overlap(weights, ngrids, V_out, mat_elems) ||
-            detail::buffers_overlap(
-                grids != nullptr ? grids[0].data() : nullptr, grids_doubles,
-                V_out, mat_elems)) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": input and V_out buffers must not overlap");
-        }
-        std::fill_n(V_out, mat_elems, 0.0);
-    }
-
-    if (mat_elems == 0 || ngrids == 0 || eng.prescaled_by() == 0.0) return;
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
-    if (rsh.is_zero()) return;
-
-    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-    cudaStream_t stream = ws_impl.stream;
-
-    auto& ob_cache = ws_impl.one_body_cache_a;
-    ob_cache.prepare(
-        ctx,
-        eng.cartesian_shell_normalization(),
-        eng.solid_harmonics_ordering(),
-        stream);
-
-    std::vector<detail::OneBodyPairTask> pair_tasks;
-    detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
-    if (pair_tasks.empty()) return;
-
-    detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-    detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
-    double* d_V = scope.zero<double>(mat_elems);
-
-    const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-    double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
-    double* d_grid_weights = scope.alloc<double>(max_chunk);
-
-    const int max_l0 = 2 * std::max(0, ob_cache.max_l);
-    const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
-        pair_tasks.size(),
-        static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-    const double prescale = eng.prescaled_by();
-
-    for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-        const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-        scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
-        scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
-
-        if (max_l0 <= 4) {
-            detail::grid_from_grids_coop_kernel<4><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_grids_xyz, d_grid_weights,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
-        } else if (max_l0 <= 8) {
-            detail::grid_from_grids_coop_kernel<8><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_grids_xyz, d_grid_weights,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
-        } else {
-            detail::grid_from_grids_coop_kernel<12><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                d_tasks, static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                d_grids_xyz, d_grid_weights,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V);
-        }
-        LIBAOINT_CUDA_CHECK(cudaGetLastError());
-    }
-
-    scope.copy_d2h(V_out, d_V, mat_elems);
-    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-}
-
-void contract_grid_potential_deriv1(
-    const GridPotentialEngine& eng,
-    const BasisContext& ctx,
-    const double* D,
-    const std::array<double, 3>* grids,
-    const double* weights,
-    std::size_t ngrids,
-    double* grad_atoms_out,
-    double* grad_grids_out,
-    Workspace& ws)
-{
-    constexpr const char* kCaller = "libaoint::gpu::contract_grid_potential_deriv1";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 1, kCaller);
-    detail::validate_grids_and_weights_host(grids, weights, true, ngrids, kCaller);
-
-    const int natoms = std::max(0, ctx.natoms());
-    const std::size_t ncoords_atoms =
-        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
-    const std::size_t ncoords_grids =
-        detail::checked_mul_size(3u, ngrids, kCaller);
-    const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
-
-    detail::validate_host_finite(D, mat_elems, "D", kCaller);
-
-    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
-    const bool want_atoms = (grad_atoms_out != nullptr) && (ncoords_atoms > 0);
-    const bool want_grids = (grad_grids_out != nullptr) && (ncoords_grids > 0);
-
-    if (grad_atoms_out != nullptr && ncoords_atoms > 0) {
-        if (detail::buffers_overlap(D, mat_elems, grad_atoms_out, ncoords_atoms) ||
-            detail::buffers_overlap(weights, ngrids, grad_atoms_out, ncoords_atoms) ||
-            detail::buffers_overlap(
-                grids_raw, ncoords_grids, grad_atoms_out, ncoords_atoms)) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": input and grad_atoms_out buffers must not overlap");
-        }
-    }
-    if (grad_grids_out != nullptr && ncoords_grids > 0) {
-        if (detail::buffers_overlap(D, mat_elems, grad_grids_out, ncoords_grids) ||
-            detail::buffers_overlap(weights, ngrids, grad_grids_out, ncoords_grids) ||
-            detail::buffers_overlap(
-                grids_raw, ncoords_grids, grad_grids_out, ncoords_grids)) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": input and grad_grids_out buffers must not overlap");
-        }
-    }
-    if (want_atoms && want_grids &&
-        detail::buffers_overlap(
-            grad_atoms_out, ncoords_atoms, grad_grids_out, ncoords_grids)) {
-        throw std::invalid_argument(
-            std::string(kCaller) + ": grad_atoms_out and grad_grids_out must not overlap");
-    }
-
-    if (want_atoms) std::fill_n(grad_atoms_out, ncoords_atoms, 0.0);
-    if (want_grids) std::fill_n(grad_grids_out, ncoords_grids, 0.0);
-
-    if ((!want_atoms && !want_grids) || mat_elems == 0 || ngrids == 0 ||
-        eng.prescaled_by() == 0.0) {
-        return;
-    }
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
-    if (rsh.is_zero()) return;
-
-    if (want_grids) {
-        detail::execute_phi0_to_grids_gpu(
-            eng, ctx, D, grids, weights, ngrids, grad_grids_out, ws);
-    }
-
-    if (want_atoms) {
-        detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-        cudaStream_t stream = ws_impl.stream;
-
-        auto& ob_cache = ws_impl.one_body_cache_a;
-        ob_cache.prepare(
-            ctx,
-            eng.cartesian_shell_normalization(),
-            eng.solid_harmonics_ordering(),
-            stream);
-
-        std::vector<detail::OneBodyPairTask> pair_tasks;
-        detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
-        if (pair_tasks.empty()) return;
-
-        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
-        double* d_D = scope.upload(D, mat_elems);
-        double* d_grad = scope.zero<double>(ncoords_atoms);
-
-        const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-        double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
-        double* d_grid_weights = scope.alloc<double>(max_chunk);
-
-        const int max_l_ext = 2 * std::max(0, ob_cache.max_l) + 1;
-        const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
-            pair_tasks.size(),
-            static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-        const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-        const double prescale = eng.prescaled_by();
-
-        for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-            const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
-            scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
-
-            if (max_l_ext <= 5) {
-                detail::grid_deriv1_atoms_coop_kernel<5><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    d_tasks, static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                    d_D, nbf, d_grids_xyz, d_grid_weights,
-                    chunk_n, rsh, prescale, tables_view, d_grad);
-            } else if (max_l_ext <= 8) {
-                detail::grid_deriv1_atoms_coop_kernel<8><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    d_tasks, static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                    d_D, nbf, d_grids_xyz, d_grid_weights,
-                    chunk_n, rsh, prescale, tables_view, d_grad);
-            } else {
-                detail::grid_deriv1_atoms_coop_kernel<11><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    d_tasks, static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                    d_D, nbf, d_grids_xyz, d_grid_weights,
-                    chunk_n, rsh, prescale, tables_view, d_grad);
-            }
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
-        }
-
-        scope.copy_d2h(grad_atoms_out, d_grad, ncoords_atoms);
-        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-    }
-}
-
-void contract_grid_potential_deriv2(
-    const GridPotentialEngine& eng,
-    const BasisContext& ctx,
-    const double* D,
-    const std::array<double, 3>* grids,
-    const double* weights,
-    std::size_t ngrids,
-    double* hess_atoms_out,
-    double* hess_grids_diag_out,
-    Workspace& ws,
-    double* hess_atom_grid_out)
-{
-    constexpr const char* kCaller = "libaoint::gpu::contract_grid_potential_deriv2";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 2, kCaller);
-    detail::validate_grids_and_weights_host(grids, weights, true, ngrids, kCaller);
-
-    const int natoms = std::max(0, ctx.natoms());
-    const std::size_t ncoords_atoms =
-        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
-    const std::size_t nhess_atoms =
-        detail::checked_mul_size(ncoords_atoms, ncoords_atoms, kCaller);
-    const std::size_t ncoords_grids =
-        detail::checked_mul_size(3u, ngrids, kCaller);
-    const std::size_t ndiag_grids =
-        detail::checked_mul_size(6u, ngrids, kCaller);
-    const std::size_t ncross = (hess_atom_grid_out != nullptr)
-        ? detail::checked_mul_size(ncoords_atoms, ncoords_grids, kCaller)
-        : 0u;
-    const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
-
-    detail::validate_host_finite(D, mat_elems, "D", kCaller);
-
-    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
-    const bool want_atoms = (hess_atoms_out != nullptr) && (nhess_atoms > 0);
-    const bool want_grids_diag = (hess_grids_diag_out != nullptr) && (ndiag_grids > 0);
-    const bool want_cross = (hess_atom_grid_out != nullptr) && (ncross > 0);
-
-    auto check_input_overlap = [&](const double* out_ptr, std::size_t out_len) {
-        if (out_ptr == nullptr || out_len == 0) return;
-        if (detail::buffers_overlap(D, mat_elems, out_ptr, out_len) ||
-            detail::buffers_overlap(weights, ngrids, out_ptr, out_len) ||
-            detail::buffers_overlap(grids_raw, ncoords_grids, out_ptr, out_len)) {
-            throw std::invalid_argument(
-                std::string(kCaller) + ": input and output buffers must not overlap");
-        }
-    };
-    check_input_overlap(hess_atoms_out, nhess_atoms);
-    check_input_overlap(hess_grids_diag_out, ndiag_grids);
-    check_input_overlap(hess_atom_grid_out, ncross);
-
-    if ((want_atoms && want_grids_diag &&
-         detail::buffers_overlap(
-             hess_atoms_out, nhess_atoms, hess_grids_diag_out, ndiag_grids)) ||
-        (want_atoms && want_cross &&
-         detail::buffers_overlap(
-             hess_atoms_out, nhess_atoms, hess_atom_grid_out, ncross)) ||
-        (want_grids_diag && want_cross &&
-         detail::buffers_overlap(
-             hess_grids_diag_out, ndiag_grids, hess_atom_grid_out, ncross))) {
-        throw std::invalid_argument(
-            std::string(kCaller) + ": output Hessian buffers must not overlap");
-    }
-
-    if (want_atoms) std::fill_n(hess_atoms_out, nhess_atoms, 0.0);
-    if (want_grids_diag) std::fill_n(hess_grids_diag_out, ndiag_grids, 0.0);
-    if (want_cross) std::fill_n(hess_atom_grid_out, ncross, 0.0);
-
-    if ((!want_atoms && !want_grids_diag && !want_cross) ||
-        mat_elems == 0 || ngrids == 0 || eng.prescaled_by() == 0.0) {
-        return;
-    }
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
-    if (rsh.is_zero()) return;
-
-    if (want_grids_diag) {
-        detail::execute_phi0_to_grids_gpu(
-            eng, ctx, D, grids, weights, ngrids, hess_grids_diag_out, ws);
-    }
-
-    if (want_atoms || want_cross) {
-        detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-        cudaStream_t stream = ws_impl.stream;
-
-        auto& ob_cache = ws_impl.one_body_cache_a;
-        ob_cache.prepare(
-            ctx,
-            eng.cartesian_shell_normalization(),
-            eng.solid_harmonics_ordering(),
-            stream);
-
-        std::vector<detail::OneBodyPairTask> pair_tasks;
-        detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
-        if (pair_tasks.empty()) return;
-
-        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
-        double* d_D = scope.upload(D, mat_elems);
-        double* d_hess = want_atoms ? scope.zero<double>(nhess_atoms) : nullptr;
-
-        const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-        double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
-        double* d_grid_weights = scope.alloc<double>(max_chunk);
-        double* d_cross = want_cross
-            ? scope.alloc<double>(
-                  detail::checked_mul_size(ncoords_atoms, 3u * max_chunk, kCaller))
-            : nullptr;
-        std::vector<double> host_cross_chunk;
-        if (want_cross && ngrids > detail::kGridChunkPoints) {
-            host_cross_chunk.resize(ncoords_atoms * 3u * max_chunk);
-        }
-
-        const int max_l_ext = 2 * std::max(0, ob_cache.max_l) + 2;
-        const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
-            pair_tasks.size(),
-            static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-        const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-        const double prescale = eng.prescaled_by();
-
-        for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-            const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-            const std::size_t chunk_g_coords = 3u * chunk_n;
-            const std::size_t chunk_cross_elems = ncoords_atoms * chunk_g_coords;
-
-            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
-            scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
-            if (want_cross) {
-                scope.memset_zero(d_cross, chunk_cross_elems);
-            }
-
-            if (max_l_ext <= 6) {
-                detail::grid_deriv2_atoms_coop_kernel<6><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    d_tasks, static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                    d_D, nbf, ncoords_atoms, d_grids_xyz, d_grid_weights,
-                    chunk_n, chunk_g_coords, rsh, prescale, tables_view, d_hess, d_cross);
-            } else {
-                detail::grid_deriv2_atoms_coop_kernel<10><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    d_tasks, static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
-                    d_D, nbf, ncoords_atoms, d_grids_xyz, d_grid_weights,
-                    chunk_n, chunk_g_coords, rsh, prescale, tables_view, d_hess, d_cross);
-            }
-            LIBAOINT_CUDA_CHECK(cudaGetLastError());
-
-            if (want_cross) {
-                if (chunk_n == ngrids) {
-                    scope.copy_d2h(hess_atom_grid_out, d_cross, chunk_cross_elems);
-                } else {
-                    scope.copy_d2h(host_cross_chunk.data(), d_cross, chunk_cross_elems);
-                    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-                    for (std::size_t r = 0; r < ncoords_atoms; ++r) {
-                        std::copy_n(
-                            host_cross_chunk.data() + r * chunk_g_coords,
-                            chunk_g_coords,
-                            hess_atom_grid_out + r * ncoords_grids + 3u * g0);
-                    }
-                }
-            }
-        }
-
-        if (want_atoms) {
-            scope.copy_d2h(hess_atoms_out, d_hess, nhess_atoms);
-        }
-        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-    }
-}
-
-namespace detail {
-
-namespace {
 
 struct GpuGridDevicePhiPairTask {
     int i = 0;
@@ -1851,106 +1399,117 @@ void execute_phi0_to_grids_device_gpu(
     flush_wave_device();
 }
 
+
 }  // namespace
 
-}  // namespace detail
-
-void contract_grid_potential_to_grids_device(
+void contract_grid_potential_to_grids_gpu(
     const GridPotentialEngine& eng,
     const BasisContext& ctx,
-    const double* d_D,
-    const double* d_grids_xyz,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
     std::size_t ngrids,
-    double* d_out,
-    Workspace& ws)
+    double* out_or_d_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller)
 {
-    constexpr const char* kCaller =
-        "libaoint::gpu::contract_grid_potential_to_grids_device";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, -1, kCaller);
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    validate_basis_and_engine_for_grid_contract(eng, ctx, -1, caller);
+    validate_grids_and_weights_raw(grids_xyz_or_d, nullptr, false, io_is_device, ngrids, caller);
 
     const int d_ord = eng.deriv_order();
     const std::size_t n_comp = (d_ord == 0) ? 1u : ((d_ord == 1) ? 3u : 6u);
-    const std::size_t out_elems = detail::checked_mul_size(n_comp, ngrids, kCaller);
-    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
+    const std::size_t out_elems = checked_mul_size(n_comp, ngrids, caller);
+    const std::size_t grids_doubles = checked_mul_size(3u, ngrids, caller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
+    const std::size_t mat_elems = checked_mul_size(nbf, nbf, caller);
 
-    if (ngrids > 0 && d_grids_xyz == nullptr) {
-        throw std::invalid_argument(std::string(kCaller) + ": null d_grids_xyz buffer");
+    if (io_is_device) {
+        if (mat_elems > 0 && D_or_d_D == nullptr) {
+            throw std::invalid_argument(std::string(caller) + ": null d_D buffer");
+        }
+    } else {
+        validate_host_finite(D_or_d_D, mat_elems, "D", caller);
     }
-    if (mat_elems > 0 && d_D == nullptr) {
-        throw std::invalid_argument(std::string(kCaller) + ": null d_D buffer");
-    }
+
     if (out_elems > 0) {
-        if (d_out == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_out buffer");
-        }
-        if (detail::buffers_overlap(d_D, mat_elems, d_out, out_elems) ||
-            detail::buffers_overlap(d_grids_xyz, grids_doubles, d_out, out_elems)) {
+        if (out_or_d_out == nullptr) {
             throw std::invalid_argument(
-                std::string(kCaller) + ": input and output buffers must not overlap");
+                std::string(caller) + (io_is_device ? ": null d_out buffer" : ": null out buffer"));
         }
-        detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_out, 0, out_elems * sizeof(double), ws_impl.stream));
+        if (buffers_overlap(D_or_d_D, mat_elems, out_or_d_out, out_elems) ||
+            buffers_overlap(grids_xyz_or_d, grids_doubles, out_or_d_out, out_elems)) {
+            throw std::invalid_argument(
+                std::string(caller) + ": input and output buffers must not overlap");
+        }
+        if (io_is_device) {
+            ScopedCudaDevice dev_guard(ws_impl.device_id);
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(out_or_d_out, 0, out_elems * sizeof(double), ws_impl.stream));
+        } else {
+            std::fill_n(out_or_d_out, out_elems, 0.0);
+        }
     }
 
     if (out_elems == 0 || mat_elems == 0 || eng.prescaled_by() == 0.0) return;
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
+    const GpuRshParams rsh =
+        GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
     if (rsh.is_zero()) return;
 
-    detail::execute_phi0_to_grids_device_gpu(
-        eng, ctx, d_D, d_grids_xyz, nullptr, ngrids, d_out, ws);
+    if (io_is_device) {
+        execute_phi0_to_grids_device_gpu(
+            eng, ctx, D_or_d_D, grids_xyz_or_d, nullptr, ngrids, out_or_d_out, ws);
+    } else {
+        execute_phi0_to_grids_gpu(
+            eng, ctx, D_or_d_D, grids_xyz_or_d, nullptr, ngrids, out_or_d_out, ws);
+    }
 }
 
-void contract_grid_potential_from_grids_device(
+void contract_grid_potential_from_grids_gpu(
     const GridPotentialEngine& eng,
     const BasisContext& ctx,
-    const double* d_grids_xyz,
-    const double* d_weights,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
     std::size_t ngrids,
-    double* d_V_out,
-    Workspace& ws)
+    double* V_or_d_V_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller)
 {
-    constexpr const char* kCaller =
-        "libaoint::gpu::contract_grid_potential_from_grids_device";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 0, kCaller);
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    validate_basis_and_engine_for_grid_contract(eng, ctx, 0, caller);
+    validate_grids_and_weights_raw(grids_xyz_or_d, weights_or_d, true, io_is_device, ngrids, caller);
 
-    const std::size_t grids_doubles = detail::checked_mul_size(3u, ngrids, kCaller);
+    const std::size_t grids_doubles = checked_mul_size(3u, ngrids, caller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
-
-    if (ngrids > 0) {
-        if (d_grids_xyz == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_grids_xyz buffer");
-        }
-        if (d_weights == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_weights buffer");
-        }
-    }
+    const std::size_t mat_elems = checked_mul_size(nbf, nbf, caller);
     if (mat_elems > 0) {
-        if (d_V_out == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_V_out buffer");
-        }
-        if (detail::buffers_overlap(d_weights, ngrids, d_V_out, mat_elems) ||
-            detail::buffers_overlap(d_grids_xyz, grids_doubles, d_V_out, mat_elems)) {
+        if (V_or_d_V_out == nullptr) {
             throw std::invalid_argument(
-                std::string(kCaller) + ": input and d_V_out buffers must not overlap");
+                std::string(caller) + (io_is_device ? ": null d_V_out buffer" : ": null V_out buffer"));
         }
-        detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_V_out, 0, mat_elems * sizeof(double), ws_impl.stream));
+        if (buffers_overlap(weights_or_d, ngrids, V_or_d_V_out, mat_elems) ||
+            buffers_overlap(grids_xyz_or_d, grids_doubles, V_or_d_V_out, mat_elems)) {
+            throw std::invalid_argument(
+                std::string(caller) +
+                (io_is_device ? ": input and d_V_out buffers must not overlap"
+                              : ": input and V_out buffers must not overlap"));
+        }
+        if (io_is_device) {
+            ScopedCudaDevice dev_guard(ws_impl.device_id);
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(V_or_d_V_out, 0, mat_elems * sizeof(double), ws_impl.stream));
+        } else {
+            std::fill_n(V_or_d_V_out, mat_elems, 0.0);
+        }
     }
 
     if (mat_elems == 0 || ngrids == 0 || eng.prescaled_by() == 0.0) return;
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
+    const GpuRshParams rsh =
+        GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
     if (rsh.is_zero()) return;
 
-    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
+    ScopedCudaDevice dev_guard(ws_impl.device_id);
     cudaStream_t stream = ws_impl.stream;
 
     auto& ob_cache = ws_impl.one_body_cache_a;
@@ -1960,140 +1519,174 @@ void contract_grid_potential_from_grids_device(
         eng.solid_harmonics_ordering(),
         stream);
 
-    std::vector<detail::OneBodyPairTask> pair_tasks;
-    detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
+    std::vector<OneBodyPairTask> pair_tasks;
+    build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
     if (pair_tasks.empty()) return;
 
-    detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-    detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+    double* d_V = io_is_device ? V_or_d_V_out : scope.zero<double>(mat_elems);
+
+    const std::size_t max_chunk = std::min(kGridChunkPoints, ngrids);
+    double* d_grids_buf = io_is_device ? nullptr : scope.alloc<double>(3u * max_chunk);
+    double* d_weights_buf = io_is_device ? nullptr : scope.alloc<double>(max_chunk);
 
     const int max_l0 = 2 * std::max(0, ob_cache.max_l);
     const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
         pair_tasks.size(),
         static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+    const GpuMathTablesView tables_view = *ws_impl.tables;
     const double prescale = eng.prescaled_by();
 
-    for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-        const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-        const double* d_g_chunk = d_grids_xyz + 3u * g0;
-        const double* d_w_chunk = d_weights + g0;
+    for (std::size_t g0 = 0; g0 < ngrids; g0 += kGridChunkPoints) {
+        const std::size_t chunk_n = std::min(kGridChunkPoints, ngrids - g0);
+        const double* d_g_chunk = nullptr;
+        const double* d_w_chunk = nullptr;
+        if (io_is_device) {
+            d_g_chunk = grids_xyz_or_d + 3u * g0;
+            d_w_chunk = weights_or_d + g0;
+        } else {
+            scope.copy_h2d(d_grids_buf, grids_xyz_or_d + 3u * g0, 3u * chunk_n);
+            scope.copy_h2d(d_weights_buf, weights_or_d + g0, chunk_n);
+            d_g_chunk = d_grids_buf;
+            d_w_chunk = d_weights_buf;
+        }
 
         if (max_l0 <= 4) {
-            detail::grid_from_grids_coop_kernel<4><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
+            grid_from_grids_coop_kernel<4><<<
+                max_blocks, kGridContractThreads, 0, stream>>>(
                 d_tasks, static_cast<int>(pair_tasks.size()),
                 ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                 d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V_out);
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         } else if (max_l0 <= 8) {
-            detail::grid_from_grids_coop_kernel<8><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
+            grid_from_grids_coop_kernel<8><<<
+                max_blocks, kGridContractThreads, 0, stream>>>(
                 d_tasks, static_cast<int>(pair_tasks.size()),
                 ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                 d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V_out);
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         } else {
-            detail::grid_from_grids_coop_kernel<12><<<
-                max_blocks, detail::kGridContractThreads, 0, stream>>>(
+            grid_from_grids_coop_kernel<12><<<
+                max_blocks, kGridContractThreads, 0, stream>>>(
                 d_tasks, static_cast<int>(pair_tasks.size()),
                 ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                 d_g_chunk, d_w_chunk,
-                chunk_n, rsh, prescale, tables_view, nbf, d_V_out);
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         }
         LIBAOINT_CUDA_CHECK(cudaGetLastError());
     }
+
+    if (!io_is_device) {
+        scope.copy_d2h(V_or_d_V_out, d_V, mat_elems);
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
 }
 
-void contract_grid_potential_deriv1_device(
+void contract_grid_potential_deriv1_gpu(
     const GridPotentialEngine& eng,
     const BasisContext& ctx,
-    const double* d_D,
-    const double* d_grids_xyz,
-    const double* d_weights,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
     std::size_t ngrids,
-    double* d_grad_atoms_out,
-    double* d_grad_grids_out,
-    Workspace& ws)
+    double* grad_atoms_or_d_out,
+    double* grad_grids_or_d_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller)
 {
-    constexpr const char* kCaller =
-        "libaoint::gpu::contract_grid_potential_deriv1_device";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 1, kCaller);
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    validate_basis_and_engine_for_grid_contract(eng, ctx, 1, caller);
+    validate_grids_and_weights_raw(grids_xyz_or_d, weights_or_d, true, io_is_device, ngrids, caller);
 
     const int natoms = std::max(0, ctx.natoms());
     const std::size_t ncoords_atoms =
-        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
-    const std::size_t ncoords_grids =
-        detail::checked_mul_size(3u, ngrids, kCaller);
+        checked_mul_size(3u, static_cast<std::size_t>(natoms), caller);
+    const std::size_t ncoords_grids = checked_mul_size(3u, ngrids, caller);
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
+    const std::size_t mat_elems = checked_mul_size(nbf, nbf, caller);
 
-    if (ngrids > 0) {
-        if (d_grids_xyz == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_grids_xyz buffer");
+    if (io_is_device) {
+        if (mat_elems > 0 && D_or_d_D == nullptr) {
+            throw std::invalid_argument(std::string(caller) + ": null d_D buffer");
         }
-        if (d_weights == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_weights buffer");
-        }
-    }
-    if (mat_elems > 0 && d_D == nullptr) {
-        throw std::invalid_argument(std::string(kCaller) + ": null d_D buffer");
+    } else {
+        validate_host_finite(D_or_d_D, mat_elems, "D", caller);
     }
 
-    const bool want_atoms = (d_grad_atoms_out != nullptr) && (ncoords_atoms > 0);
-    const bool want_grids = (d_grad_grids_out != nullptr) && (ncoords_grids > 0);
+    const bool want_atoms = (grad_atoms_or_d_out != nullptr) && (ncoords_atoms > 0);
+    const bool want_grids = (grad_grids_or_d_out != nullptr) && (ncoords_grids > 0);
 
     if (want_atoms) {
-        if (detail::buffers_overlap(d_D, mat_elems, d_grad_atoms_out, ncoords_atoms) ||
-            detail::buffers_overlap(d_weights, ngrids, d_grad_atoms_out, ncoords_atoms) ||
-            detail::buffers_overlap(
-                d_grids_xyz, ncoords_grids, d_grad_atoms_out, ncoords_atoms)) {
+        if (buffers_overlap(D_or_d_D, mat_elems, grad_atoms_or_d_out, ncoords_atoms) ||
+            buffers_overlap(weights_or_d, ngrids, grad_atoms_or_d_out, ncoords_atoms) ||
+            buffers_overlap(grids_xyz_or_d, ncoords_grids, grad_atoms_or_d_out, ncoords_atoms)) {
             throw std::invalid_argument(
-                std::string(kCaller) + ": input and d_grad_atoms_out buffers must not overlap");
+                std::string(caller) +
+                (io_is_device ? ": input and d_grad_atoms_out buffers must not overlap"
+                              : ": input and grad_atoms_out buffers must not overlap"));
         }
     }
     if (want_grids) {
-        if (detail::buffers_overlap(d_D, mat_elems, d_grad_grids_out, ncoords_grids) ||
-            detail::buffers_overlap(d_weights, ngrids, d_grad_grids_out, ncoords_grids) ||
-            detail::buffers_overlap(
-                d_grids_xyz, ncoords_grids, d_grad_grids_out, ncoords_grids)) {
+        if (buffers_overlap(D_or_d_D, mat_elems, grad_grids_or_d_out, ncoords_grids) ||
+            buffers_overlap(weights_or_d, ngrids, grad_grids_or_d_out, ncoords_grids) ||
+            buffers_overlap(grids_xyz_or_d, ncoords_grids, grad_grids_or_d_out, ncoords_grids)) {
             throw std::invalid_argument(
-                std::string(kCaller) + ": input and d_grad_grids_out buffers must not overlap");
+                std::string(caller) +
+                (io_is_device ? ": input and d_grad_grids_out buffers must not overlap"
+                              : ": input and grad_grids_out buffers must not overlap"));
         }
     }
     if (want_atoms && want_grids &&
-        detail::buffers_overlap(
-            d_grad_atoms_out, ncoords_atoms, d_grad_grids_out, ncoords_grids)) {
+        buffers_overlap(
+            grad_atoms_or_d_out, ncoords_atoms, grad_grids_or_d_out, ncoords_grids)) {
         throw std::invalid_argument(
-            std::string(kCaller) + ": d_grad_atoms_out and d_grad_grids_out must not overlap");
+            std::string(caller) +
+            (io_is_device ? ": d_grad_atoms_out and d_grad_grids_out must not overlap"
+                          : ": grad_atoms_out and grad_grids_out must not overlap"));
     }
 
-    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-    cudaStream_t stream = ws_impl.stream;
-    if (want_atoms) {
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_grad_atoms_out, 0, ncoords_atoms * sizeof(double), stream));
-    }
-    if (want_grids) {
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_grad_grids_out, 0, ncoords_grids * sizeof(double), stream));
+    if (io_is_device) {
+        ScopedCudaDevice dev_guard(ws_impl.device_id);
+        cudaStream_t stream = ws_impl.stream;
+        if (want_atoms) {
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(grad_atoms_or_d_out, 0, ncoords_atoms * sizeof(double), stream));
+        }
+        if (want_grids) {
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(grad_grids_or_d_out, 0, ncoords_grids * sizeof(double), stream));
+        }
+    } else {
+        if (want_atoms) std::fill_n(grad_atoms_or_d_out, ncoords_atoms, 0.0);
+        if (want_grids) std::fill_n(grad_grids_or_d_out, ncoords_grids, 0.0);
     }
 
     if ((!want_atoms && !want_grids) || mat_elems == 0 || ngrids == 0 ||
         eng.prescaled_by() == 0.0) {
         return;
     }
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
+    const GpuRshParams rsh =
+        GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
     if (rsh.is_zero()) return;
 
     if (want_grids) {
-        detail::execute_phi0_to_grids_device_gpu(
-            eng, ctx, d_D, d_grids_xyz, d_weights, ngrids, d_grad_grids_out, ws);
+        if (io_is_device) {
+            execute_phi0_to_grids_device_gpu(
+                eng, ctx, D_or_d_D, grids_xyz_or_d, weights_or_d, ngrids,
+                grad_grids_or_d_out, ws);
+        } else {
+            execute_phi0_to_grids_gpu(
+                eng, ctx, D_or_d_D, grids_xyz_or_d, weights_or_d, ngrids,
+                grad_grids_or_d_out, ws);
+        }
     }
 
     if (want_atoms) {
+        ScopedCudaDevice dev_guard(ws_impl.device_id);
+        cudaStream_t stream = ws_impl.stream;
+
         auto& ob_cache = ws_impl.one_body_cache_a;
         ob_cache.prepare(
             ctx,
@@ -2101,155 +1694,186 @@ void contract_grid_potential_deriv1_device(
             eng.solid_harmonics_ordering(),
             stream);
 
-        std::vector<detail::OneBodyPairTask> pair_tasks;
-        detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
+        std::vector<OneBodyPairTask> pair_tasks;
+        build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
         if (pair_tasks.empty()) return;
 
-        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        GpuScratchScope scope(ws_impl.scratch_arena, stream);
+        OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        const double* d_D = io_is_device ? D_or_d_D : scope.upload(D_or_d_D, mat_elems);
+        double* d_grad = io_is_device ? grad_atoms_or_d_out : scope.zero<double>(ncoords_atoms);
+
+        const std::size_t max_chunk = std::min(kGridChunkPoints, ngrids);
+        double* d_grids_buf = io_is_device ? nullptr : scope.alloc<double>(3u * max_chunk);
+        double* d_weights_buf = io_is_device ? nullptr : scope.alloc<double>(max_chunk);
 
         const int max_l_ext = 2 * std::max(0, ob_cache.max_l) + 1;
         const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
             pair_tasks.size(),
             static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-        const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+        const GpuMathTablesView tables_view = *ws_impl.tables;
         const double prescale = eng.prescaled_by();
 
-        for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-            const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-            const double* d_g_chunk = d_grids_xyz + 3u * g0;
-            const double* d_w_chunk = d_weights + g0;
+        for (std::size_t g0 = 0; g0 < ngrids; g0 += kGridChunkPoints) {
+            const std::size_t chunk_n = std::min(kGridChunkPoints, ngrids - g0);
+            const double* d_g_chunk = nullptr;
+            const double* d_w_chunk = nullptr;
+            if (io_is_device) {
+                d_g_chunk = grids_xyz_or_d + 3u * g0;
+                d_w_chunk = weights_or_d + g0;
+            } else {
+                scope.copy_h2d(d_grids_buf, grids_xyz_or_d + 3u * g0, 3u * chunk_n);
+                scope.copy_h2d(d_weights_buf, weights_or_d + g0, chunk_n);
+                d_g_chunk = d_grids_buf;
+                d_w_chunk = d_weights_buf;
+            }
 
             if (max_l_ext <= 5) {
-                detail::grid_deriv1_atoms_coop_kernel<5><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
+                grid_deriv1_atoms_coop_kernel<5><<<
+                    max_blocks, kGridContractThreads, 0, stream>>>(
                     d_tasks, static_cast<int>(pair_tasks.size()),
                     ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                     d_D, nbf, d_g_chunk, d_w_chunk,
-                    chunk_n, rsh, prescale, tables_view, d_grad_atoms_out);
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             } else if (max_l_ext <= 8) {
-                detail::grid_deriv1_atoms_coop_kernel<8><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
+                grid_deriv1_atoms_coop_kernel<8><<<
+                    max_blocks, kGridContractThreads, 0, stream>>>(
                     d_tasks, static_cast<int>(pair_tasks.size()),
                     ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                     d_D, nbf, d_g_chunk, d_w_chunk,
-                    chunk_n, rsh, prescale, tables_view, d_grad_atoms_out);
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             } else {
-                detail::grid_deriv1_atoms_coop_kernel<11><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
+                grid_deriv1_atoms_coop_kernel<11><<<
+                    max_blocks, kGridContractThreads, 0, stream>>>(
                     d_tasks, static_cast<int>(pair_tasks.size()),
                     ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                     d_D, nbf, d_g_chunk, d_w_chunk,
-                    chunk_n, rsh, prescale, tables_view, d_grad_atoms_out);
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             }
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        }
+
+        if (!io_is_device) {
+            scope.copy_d2h(grad_atoms_or_d_out, d_grad, ncoords_atoms);
+            LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         }
     }
 }
 
-void contract_grid_potential_deriv2_device(
+void contract_grid_potential_deriv2_gpu(
     const GridPotentialEngine& eng,
     const BasisContext& ctx,
-    const double* d_D,
-    const double* d_grids_xyz,
-    const double* d_weights,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
     std::size_t ngrids,
-    double* d_hess_atoms_out,
-    double* d_hess_grids_diag_out,
+    double* hess_atoms_or_d_out,
+    double* hess_grids_diag_or_d_out,
+    double* hess_atom_grid_or_d_out,
+    bool io_is_device,
     Workspace& ws,
-    double* d_hess_atom_grid_out)
+    const char* caller)
 {
-    constexpr const char* kCaller =
-        "libaoint::gpu::contract_grid_potential_deriv2_device";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
-    detail::validate_basis_and_engine_for_grid_contract(eng, ctx, 2, kCaller);
+    auto& ws_impl = GpuInternalAccess::impl(ws);
+    validate_basis_and_engine_for_grid_contract(eng, ctx, 2, caller);
+    validate_grids_and_weights_raw(grids_xyz_or_d, weights_or_d, true, io_is_device, ngrids, caller);
 
     const int natoms = std::max(0, ctx.natoms());
     const std::size_t ncoords_atoms =
-        detail::checked_mul_size(3u, static_cast<std::size_t>(natoms), kCaller);
+        checked_mul_size(3u, static_cast<std::size_t>(natoms), caller);
     const std::size_t nhess_atoms =
-        detail::checked_mul_size(ncoords_atoms, ncoords_atoms, kCaller);
-    const std::size_t ncoords_grids =
-        detail::checked_mul_size(3u, ngrids, kCaller);
-    const std::size_t ndiag_grids =
-        detail::checked_mul_size(6u, ngrids, kCaller);
-    const std::size_t ncross = (d_hess_atom_grid_out != nullptr)
-        ? detail::checked_mul_size(ncoords_atoms, ncoords_grids, kCaller)
+        checked_mul_size(ncoords_atoms, ncoords_atoms, caller);
+    const std::size_t ncoords_grids = checked_mul_size(3u, ngrids, caller);
+    const std::size_t ndiag_grids = checked_mul_size(6u, ngrids, caller);
+    const std::size_t ncross = (hess_atom_grid_or_d_out != nullptr)
+        ? checked_mul_size(ncoords_atoms, ncoords_grids, caller)
         : 0u;
     const std::size_t nbf = ctx.nbf();
-    const std::size_t mat_elems = detail::checked_mul_size(nbf, nbf, kCaller);
+    const std::size_t mat_elems = checked_mul_size(nbf, nbf, caller);
 
-    if (ngrids > 0) {
-        if (d_grids_xyz == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_grids_xyz buffer");
+    if (io_is_device) {
+        if (mat_elems > 0 && D_or_d_D == nullptr) {
+            throw std::invalid_argument(std::string(caller) + ": null d_D buffer");
         }
-        if (d_weights == nullptr) {
-            throw std::invalid_argument(std::string(kCaller) + ": null d_weights buffer");
-        }
-    }
-    if (mat_elems > 0 && d_D == nullptr) {
-        throw std::invalid_argument(std::string(kCaller) + ": null d_D buffer");
+    } else {
+        validate_host_finite(D_or_d_D, mat_elems, "D", caller);
     }
 
-    const bool want_atoms = (d_hess_atoms_out != nullptr) && (nhess_atoms > 0);
-    const bool want_grids_diag = (d_hess_grids_diag_out != nullptr) && (ndiag_grids > 0);
-    const bool want_cross = (d_hess_atom_grid_out != nullptr) && (ncross > 0);
+    const bool want_atoms = (hess_atoms_or_d_out != nullptr) && (nhess_atoms > 0);
+    const bool want_grids_diag = (hess_grids_diag_or_d_out != nullptr) && (ndiag_grids > 0);
+    const bool want_cross = (hess_atom_grid_or_d_out != nullptr) && (ncross > 0);
 
     auto check_input_overlap = [&](const double* out_ptr, std::size_t out_len) {
         if (out_ptr == nullptr || out_len == 0) return;
-        if (detail::buffers_overlap(d_D, mat_elems, out_ptr, out_len) ||
-            detail::buffers_overlap(d_weights, ngrids, out_ptr, out_len) ||
-            detail::buffers_overlap(d_grids_xyz, ncoords_grids, out_ptr, out_len)) {
+        if (buffers_overlap(D_or_d_D, mat_elems, out_ptr, out_len) ||
+            buffers_overlap(weights_or_d, ngrids, out_ptr, out_len) ||
+            buffers_overlap(grids_xyz_or_d, ncoords_grids, out_ptr, out_len)) {
             throw std::invalid_argument(
-                std::string(kCaller) + ": input and output buffers must not overlap");
+                std::string(caller) + ": input and output buffers must not overlap");
         }
     };
-    check_input_overlap(d_hess_atoms_out, nhess_atoms);
-    check_input_overlap(d_hess_grids_diag_out, ndiag_grids);
-    check_input_overlap(d_hess_atom_grid_out, ncross);
+    check_input_overlap(hess_atoms_or_d_out, nhess_atoms);
+    check_input_overlap(hess_grids_diag_or_d_out, ndiag_grids);
+    check_input_overlap(hess_atom_grid_or_d_out, ncross);
 
     if ((want_atoms && want_grids_diag &&
-         detail::buffers_overlap(
-             d_hess_atoms_out, nhess_atoms, d_hess_grids_diag_out, ndiag_grids)) ||
+         buffers_overlap(
+             hess_atoms_or_d_out, nhess_atoms, hess_grids_diag_or_d_out, ndiag_grids)) ||
         (want_atoms && want_cross &&
-         detail::buffers_overlap(
-             d_hess_atoms_out, nhess_atoms, d_hess_atom_grid_out, ncross)) ||
+         buffers_overlap(
+             hess_atoms_or_d_out, nhess_atoms, hess_atom_grid_or_d_out, ncross)) ||
         (want_grids_diag && want_cross &&
-         detail::buffers_overlap(
-             d_hess_grids_diag_out, ndiag_grids, d_hess_atom_grid_out, ncross))) {
+         buffers_overlap(
+             hess_grids_diag_or_d_out, ndiag_grids, hess_atom_grid_or_d_out, ncross))) {
         throw std::invalid_argument(
-            std::string(kCaller) + ": output Hessian buffers must not overlap");
+            std::string(caller) + ": output Hessian buffers must not overlap");
     }
 
-    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-    cudaStream_t stream = ws_impl.stream;
-    if (want_atoms) {
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_hess_atoms_out, 0, nhess_atoms * sizeof(double), stream));
-    }
-    if (want_grids_diag) {
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_hess_grids_diag_out, 0, ndiag_grids * sizeof(double), stream));
-    }
-    if (want_cross) {
-        LIBAOINT_CUDA_CHECK(
-            cudaMemsetAsync(d_hess_atom_grid_out, 0, ncross * sizeof(double), stream));
+    if (io_is_device) {
+        ScopedCudaDevice dev_guard(ws_impl.device_id);
+        cudaStream_t stream = ws_impl.stream;
+        if (want_atoms) {
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(hess_atoms_or_d_out, 0, nhess_atoms * sizeof(double), stream));
+        }
+        if (want_grids_diag) {
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(hess_grids_diag_or_d_out, 0, ndiag_grids * sizeof(double), stream));
+        }
+        if (want_cross) {
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(hess_atom_grid_or_d_out, 0, ncross * sizeof(double), stream));
+        }
+    } else {
+        if (want_atoms) std::fill_n(hess_atoms_or_d_out, nhess_atoms, 0.0);
+        if (want_grids_diag) std::fill_n(hess_grids_diag_or_d_out, ndiag_grids, 0.0);
+        if (want_cross) std::fill_n(hess_atom_grid_or_d_out, ncross, 0.0);
     }
 
     if ((!want_atoms && !want_grids_diag && !want_cross) ||
         mat_elems == 0 || ngrids == 0 || eng.prescaled_by() == 0.0) {
         return;
     }
-    const detail::GpuRshParams rsh =
-        detail::GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
+    const GpuRshParams rsh =
+        GpuRshParams::from_scales(eng.full_scale(), eng.erf_scale(), eng.omega());
     if (rsh.is_zero()) return;
 
     if (want_grids_diag) {
-        detail::execute_phi0_to_grids_device_gpu(
-            eng, ctx, d_D, d_grids_xyz, d_weights, ngrids, d_hess_grids_diag_out, ws);
+        if (io_is_device) {
+            execute_phi0_to_grids_device_gpu(
+                eng, ctx, D_or_d_D, grids_xyz_or_d, weights_or_d, ngrids,
+                hess_grids_diag_or_d_out, ws);
+        } else {
+            execute_phi0_to_grids_gpu(
+                eng, ctx, D_or_d_D, grids_xyz_or_d, weights_or_d, ngrids,
+                hess_grids_diag_or_d_out, ws);
+        }
     }
 
     if (want_atoms || want_cross) {
+        ScopedCudaDevice dev_guard(ws_impl.device_id);
+        cudaStream_t stream = ws_impl.stream;
+
         auto& ob_cache = ws_impl.one_body_cache_a;
         ob_cache.prepare(
             ctx,
@@ -2257,48 +1881,172 @@ void contract_grid_potential_deriv2_device(
             eng.solid_harmonics_ordering(),
             stream);
 
-        std::vector<detail::OneBodyPairTask> pair_tasks;
-        detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
+        std::vector<OneBodyPairTask> pair_tasks;
+        build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
         if (pair_tasks.empty()) return;
 
-        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
-        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        GpuScratchScope scope(ws_impl.scratch_arena, stream);
+        OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        const double* d_D = io_is_device ? D_or_d_D : scope.upload(D_or_d_D, mat_elems);
+        double* d_hess = want_atoms
+            ? (io_is_device ? hess_atoms_or_d_out : scope.zero<double>(nhess_atoms))
+            : nullptr;
+
+        const std::size_t max_chunk = std::min(kGridChunkPoints, ngrids);
+        double* d_grids_buf = io_is_device ? nullptr : scope.alloc<double>(3u * max_chunk);
+        double* d_weights_buf = io_is_device ? nullptr : scope.alloc<double>(max_chunk);
+        double* d_cross_buf = (!io_is_device && want_cross)
+            ? scope.alloc<double>(checked_mul_size(ncoords_atoms, 3u * max_chunk, caller))
+            : nullptr;
+        std::vector<double> host_cross_chunk;
+        if (!io_is_device && want_cross && ngrids > kGridChunkPoints) {
+            host_cross_chunk.resize(ncoords_atoms * 3u * max_chunk);
+        }
 
         const int max_l_ext = 2 * std::max(0, ob_cache.max_l) + 2;
         const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
             pair_tasks.size(),
             static_cast<std::size_t>(std::max(1, 4 * ws_impl.multi_processor_count))));
-        const detail::GpuMathTablesView tables_view = *ws_impl.tables;
+        const GpuMathTablesView tables_view = *ws_impl.tables;
         const double prescale = eng.prescaled_by();
 
-        for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
-            const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-            const double* d_g_chunk = d_grids_xyz + 3u * g0;
-            const double* d_w_chunk = d_weights + g0;
-            double* d_cross_chunk = want_cross ? (d_hess_atom_grid_out + 3u * g0) : nullptr;
+        for (std::size_t g0 = 0; g0 < ngrids; g0 += kGridChunkPoints) {
+            const std::size_t chunk_n = std::min(kGridChunkPoints, ngrids - g0);
+            const std::size_t chunk_g_coords = 3u * chunk_n;
+            const std::size_t chunk_cross_elems = ncoords_atoms * chunk_g_coords;
+
+            const double* d_g_chunk = nullptr;
+            const double* d_w_chunk = nullptr;
+            double* d_cross_chunk = nullptr;
+            std::size_t cross_stride = 0;
+
+            if (io_is_device) {
+                d_g_chunk = grids_xyz_or_d + 3u * g0;
+                d_w_chunk = weights_or_d + g0;
+                d_cross_chunk = want_cross ? (hess_atom_grid_or_d_out + 3u * g0) : nullptr;
+                cross_stride = ncoords_grids;
+            } else {
+                scope.copy_h2d(d_grids_buf, grids_xyz_or_d + 3u * g0, chunk_g_coords);
+                scope.copy_h2d(d_weights_buf, weights_or_d + g0, chunk_n);
+                if (want_cross) {
+                    scope.memset_zero(d_cross_buf, chunk_cross_elems);
+                }
+                d_g_chunk = d_grids_buf;
+                d_w_chunk = d_weights_buf;
+                d_cross_chunk = d_cross_buf;
+                cross_stride = chunk_g_coords;
+            }
 
             if (max_l_ext <= 6) {
-                detail::grid_deriv2_atoms_coop_kernel<6><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
+                grid_deriv2_atoms_coop_kernel<6><<<
+                    max_blocks, kGridContractThreads, 0, stream>>>(
                     d_tasks, static_cast<int>(pair_tasks.size()),
                     ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                     d_D, nbf, ncoords_atoms, d_g_chunk, d_w_chunk,
-                    chunk_n, ncoords_grids, rsh, prescale, tables_view,
-                    want_atoms ? d_hess_atoms_out : nullptr,
-                    d_cross_chunk);
+                    chunk_n, cross_stride, rsh, prescale, tables_view, d_hess, d_cross_chunk);
             } else {
-                detail::grid_deriv2_atoms_coop_kernel<10><<<
-                    max_blocks, detail::kGridContractThreads, 0, stream>>>(
+                grid_deriv2_atoms_coop_kernel<10><<<
+                    max_blocks, kGridContractThreads, 0, stream>>>(
                     d_tasks, static_cast<int>(pair_tasks.size()),
                     ob_cache.d_shells.data(), ob_cache.d_prims.data(),
                     d_D, nbf, ncoords_atoms, d_g_chunk, d_w_chunk,
-                    chunk_n, ncoords_grids, rsh, prescale, tables_view,
-                    want_atoms ? d_hess_atoms_out : nullptr,
-                    d_cross_chunk);
+                    chunk_n, cross_stride, rsh, prescale, tables_view, d_hess, d_cross_chunk);
             }
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
+
+            if (!io_is_device && want_cross) {
+                if (chunk_n == ngrids) {
+                    scope.copy_d2h(hess_atom_grid_or_d_out, d_cross_buf, chunk_cross_elems);
+                } else {
+                    scope.copy_d2h(host_cross_chunk.data(), d_cross_buf, chunk_cross_elems);
+                    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    for (std::size_t r = 0; r < ncoords_atoms; ++r) {
+                        std::copy_n(
+                            host_cross_chunk.data() + r * chunk_g_coords,
+                            chunk_g_coords,
+                            hess_atom_grid_or_d_out + r * ncoords_grids + 3u * g0);
+                    }
+                }
+            }
+        }
+
+        if (!io_is_device) {
+            if (want_atoms) {
+                scope.copy_d2h(hess_atoms_or_d_out, d_hess, nhess_atoms);
+            }
+            LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         }
     }
+}
+
+}  // namespace detail
+
+void contract_grid_potential_to_grids(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D,
+    const std::array<double, 3>* grids,
+    std::size_t ngrids,
+    double* out,
+    Workspace& ws)
+{
+    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
+    detail::contract_grid_potential_to_grids_gpu(
+        eng, ctx, D, grids_raw, ngrids, out, /*io_is_device=*/false, ws,
+        "libaoint::gpu::contract_grid_potential_to_grids");
+}
+
+void contract_grid_potential_from_grids(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const std::array<double, 3>* grids,
+    const double* weights,
+    std::size_t ngrids,
+    double* V_out,
+    Workspace& ws)
+{
+    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
+    detail::contract_grid_potential_from_grids_gpu(
+        eng, ctx, grids_raw, weights, ngrids, V_out, /*io_is_device=*/false, ws,
+        "libaoint::gpu::contract_grid_potential_from_grids");
+}
+
+void contract_grid_potential_deriv1(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D,
+    const std::array<double, 3>* grids,
+    const double* weights,
+    std::size_t ngrids,
+    double* grad_atoms_out,
+    double* grad_grids_out,
+    Workspace& ws)
+{
+    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
+    detail::contract_grid_potential_deriv1_gpu(
+        eng, ctx, D, grids_raw, weights, ngrids, grad_atoms_out, grad_grids_out,
+        /*io_is_device=*/false, ws,
+        "libaoint::gpu::contract_grid_potential_deriv1");
+}
+
+void contract_grid_potential_deriv2(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D,
+    const std::array<double, 3>* grids,
+    const double* weights,
+    std::size_t ngrids,
+    double* hess_atoms_out,
+    double* hess_grids_diag_out,
+    Workspace& ws,
+    double* hess_atom_grid_out)
+{
+    const double* grids_raw = (grids != nullptr && ngrids > 0) ? grids[0].data() : nullptr;
+    detail::contract_grid_potential_deriv2_gpu(
+        eng, ctx, D, grids_raw, weights, ngrids,
+        hess_atoms_out, hess_grids_diag_out, hess_atom_grid_out,
+        /*io_is_device=*/false, ws,
+        "libaoint::gpu::contract_grid_potential_deriv2");
 }
 
 }  // namespace libaoint::gpu

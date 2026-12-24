@@ -11,6 +11,7 @@
 
 #include "libaoint/evaluator.h"
 #include "libaoint/gpu/workspace.h"
+#include "libaoint/grid_potential.h"
 #include "libaoint/schwarz.h"
 
 #include "fock_types.cuh"
@@ -18,6 +19,103 @@
 #include <cstddef>
 
 namespace libaoint::gpu::detail {
+
+inline std::size_t obs_canonical_npairs_for_4c(const Evaluator& ev) noexcept
+{
+    if (ev.braket() != BraKet::xx_xx) return 0u;
+    const auto n = static_cast<std::size_t>(ev.bra_basis().nshells());
+    return n * (n + 1u) / 2u;
+}
+
+inline int aux_nshells_for_3c(const Evaluator& ev) noexcept
+{
+    if (ev.braket() == BraKet::xs_xx) return ev.bra_basis().nshells();
+    if (ev.braket() == BraKet::xx_xs) return ev.ket_basis().nshells();
+    return 0;
+}
+
+void run_pair_schwarz_norms_gpu(
+    const Evaluator& ev,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws,
+    const char* caller);
+
+void run_aux_schwarz_norms_gpu(
+    const Evaluator& ev,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws,
+    const char* caller);
+
+void contract_1body_deriv_gpu(
+    int required_deriv,
+    bool io_is_device,
+    const char* caller,
+    const Evaluator& ev,
+    const double* D,
+    double* out_buf,
+    Workspace& ws,
+    const int* charge_atoms);
+
+void compute_1body_deriv1_matrices_coord_range_gpu(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    double* deriv_matrices_out,
+    bool out_is_device,
+    Workspace& ws,
+    const int* charge_atoms,
+    const char* caller);
+
+void contract_grid_potential_to_grids_gpu(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
+    std::size_t ngrids,
+    double* out_or_d_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller);
+
+void contract_grid_potential_from_grids_gpu(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
+    std::size_t ngrids,
+    double* V_or_d_V_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller);
+
+void contract_grid_potential_deriv1_gpu(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
+    std::size_t ngrids,
+    double* grad_atoms_or_d_out,
+    double* grad_grids_or_d_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller);
+
+void contract_grid_potential_deriv2_gpu(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* D_or_d_D,
+    const double* grids_xyz_or_d,
+    const double* weights_or_d,
+    std::size_t ngrids,
+    double* hess_atoms_or_d_out,
+    double* hess_grids_diag_or_d_out,
+    double* hess_atom_grid_or_d_out,
+    bool io_is_device,
+    Workspace& ws,
+    const char* caller);
 
 void rys_or_general_compute2c_block_gpu(
     const Evaluator& ev,
@@ -142,6 +240,32 @@ void rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
     double cutoff,
     const ShellBlockNorms* dnorms_envelope,
     const char* caller = "libaoint::gpu::contract_fock_deriv1_vjp");
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+void launch_build_vjp_coord_envelope(
+    std::size_t ndens,
+    std::size_t ncoords,
+    const double* d_v_batch,
+    double* d_v_env,
+    double* d_v_max,
+    cudaStream_t stream);
+
+void launch_eri4c_stage4_permute(
+    const double* d_W,
+    std::size_t p_len,
+    std::size_t q_len,
+    std::size_t r_len,
+    std::size_t s_len,
+    std::size_t dst_nmo2,
+    std::size_t dst_nmo3,
+    std::size_t dst_nmo4,
+    std::size_t p_off,
+    std::size_t q_off,
+    std::size_t r_off,
+    std::size_t s_off,
+    double* d_out,
+    cudaStream_t stream);
+#endif
 
 void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     const Evaluator& ev,

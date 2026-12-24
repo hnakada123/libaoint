@@ -452,6 +452,38 @@ __global__ void eri4c_stage4_permute_kernel(
     d_out[dst_idx] = W_in[(p * k_rs + rs) * q_len + q];
 }
 
+}  // namespace
+
+void launch_eri4c_stage4_permute(
+    const double* d_W,
+    std::size_t p_len,
+    std::size_t q_len,
+    std::size_t r_len,
+    std::size_t s_len,
+    std::size_t dst_nmo2,
+    std::size_t dst_nmo3,
+    std::size_t dst_nmo4,
+    std::size_t p_off,
+    std::size_t q_off,
+    std::size_t r_off,
+    std::size_t s_off,
+    double* d_out,
+    cudaStream_t stream)
+{
+    const std::size_t total = p_len * q_len * r_len * s_len;
+    if (total == 0) return;
+    constexpr unsigned int kThreads = 256u;
+    const unsigned int grid = static_cast<unsigned int>((total + kThreads - 1u) / kThreads);
+    eri4c_stage4_permute_kernel<<<grid, kThreads, 0, stream>>>(
+        d_W, p_len, q_len, r_len, s_len,
+        dst_nmo2, dst_nmo3, dst_nmo4,
+        p_off, q_off, r_off, s_off,
+        d_out);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+
 // Shared Stage-1 (Quarter-1 Rys AO->MO contraction) + Stage-2 (`T * C3` DGEMM) +
 // `Eri4cBraBatchMeta` upload helper used by both `half_transform` and `mo_transform`.
 struct Eri4cQuarter12BatchResult {

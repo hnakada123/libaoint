@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Shared host-side orchestration helpers for 4-centre 2-body nuclear energy
-// derivative drivers (`deriv1.cu`, `deriv2.cu`, and `general_2body_4c.cu`):
+// derivative drivers (`deriv1.cu`, `deriv2.cu`, and `general_2body_4c_fock_deriv.cu`):
+//   - `validate_deriv4c_energy_args`: shared argument, range, buffer-overlap,
+//     and host-finiteness validation for 1st/2nd energy derivatives.
 //   - `Deriv4cEnergyInputs`: `GpuScratchScope`-backed RHF/UHF density upload,
 //     symmetry flag detection, and shell-block L1 norm setup.
 
@@ -12,10 +14,103 @@
 #include "driver_common.hpp"
 #include "workspace_gpu.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 
 namespace libaoint::gpu::detail {
+
+struct Deriv4cValidatedMeta {
+    bool is_uhf = false;
+    int natoms = 0;
+    std::size_t nbf = 0;
+    std::size_t mat_elems = 0;
+    std::size_t out_elems = 0;
+};
+
+inline Deriv4cValidatedMeta validate_deriv4c_energy_args(
+    int expected_deriv_order,
+    const Evaluator& ev,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    const double* Da_or_d_Da,
+    const double* Db_or_d_Db,
+    const double* out_or_d_out,
+    bool io_is_device,
+    double j_scale,
+    double k_scale,
+    double cutoff,
+    const ShellBlockNorms* dnorms_alpha,
+    const ShellBlockNorms* dnorms_beta,
+    const char* out_name,
+    const char* caller)
+{
+    if (ev.braket() != BraKet::xx_xx || ev.deriv_order() != expected_deriv_order) {
+        throw std::logic_error(
+            std::string(caller) + ": requires BraKet::xx_xx and deriv_order == " +
+            std::to_string(expected_deriv_order));
+    }
+    const BasisContext& basis = ev.bra_basis();
+    if (!basis.same_shells(ev.ket_basis()) ||
+        basis.shell2atom() != ev.ket_basis().shell2atom()) {
+        throw std::invalid_argument(
+            std::string(caller) + ": bra_basis and ket_basis must match");
+    }
+    if (!std::isfinite(j_scale) || !std::isfinite(k_scale)) {
+        throw std::invalid_argument(
+            std::string(caller) + ": j_scale and k_scale must be finite");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument(std::string(caller) + ": cutoff must be finite");
+    }
+    const std::size_t total_bra_pairs = ev.num_bra_pairs();
+    if (bra_pair_begin > bra_pair_end || bra_pair_end > total_bra_pairs) {
+        throw std::out_of_range(
+            std::string(caller) + ": bra pair range exceeds [0, num_bra_pairs()]");
+    }
+
+    Deriv4cValidatedMeta meta{};
+    meta.is_uhf = (Db_or_d_Db != nullptr);
+    meta.natoms = basis.natoms();
+    meta.nbf = basis.nbf();
+    meta.mat_elems = checked_mul_size(meta.nbf, meta.nbf, caller);
+    if (meta.is_uhf) (void)checked_mul_size(2u, meta.mat_elems, caller);
+    if (dnorms_alpha != nullptr) validate_shell_block_norms(*dnorms_alpha, basis, caller);
+    if (dnorms_beta != nullptr) validate_shell_block_norms(*dnorms_beta, basis, caller);
+
+    if (meta.natoms > 0) {
+        const std::size_t ncoord_tot =
+            checked_mul_size(3u, static_cast<std::size_t>(meta.natoms), caller);
+        meta.out_elems = (expected_deriv_order == 1)
+            ? ncoord_tot
+            : checked_mul_size(ncoord_tot, ncoord_tot, caller);
+        if (out_or_d_out == nullptr) {
+            throw std::invalid_argument(
+                std::string(caller) + ": null " + out_name + " buffer");
+        }
+        if (meta.nbf > 0) {
+            if (Da_or_d_Da == nullptr) {
+                throw std::invalid_argument(std::string(caller) + ": null density matrix");
+            }
+            if (buffers_overlap(Da_or_d_Da, meta.mat_elems, out_or_d_out, meta.out_elems) ||
+                (meta.is_uhf &&
+                 buffers_overlap(Db_or_d_Db, meta.mat_elems, out_or_d_out, meta.out_elems))) {
+                throw std::invalid_argument(
+                    std::string(caller) + ": density and " + out_name +
+                    " buffers must not overlap");
+            }
+            if (!io_is_device) {
+                validate_host_finite(Da_or_d_Da, meta.mat_elems, "D_alpha", caller);
+                if (meta.is_uhf && Db_or_d_Db != Da_or_d_Da) {
+                    validate_host_finite(Db_or_d_Db, meta.mat_elems, "D_beta", caller);
+                }
+            }
+        }
+    }
+    return meta;
+}
 
 struct Deriv4cEnergyInputs {
     const double* d_Da = nullptr;

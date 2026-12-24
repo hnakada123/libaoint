@@ -402,12 +402,16 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/ao_transform.cu
     src/gpu/c_api_gpu.cpp
     src/gpu/cphf_deriv1.cu
+    src/gpu/cphf_deriv1_vjp.cu
     src/gpu/deriv1.cu
     src/gpu/deriv2.cu
     src/gpu/device_api.cu
     src/gpu/device_tables.cu
     src/gpu/df_2c.cu
     src/gpu/df_3c_d0.cu
+    src/gpu/df_3c_d0_gemm.cu
+    src/gpu/df_3c_d0_hermite.cu
+    src/gpu/df_3c_d0_md.cu
     src/gpu/df_3c_deriv.cu
     src/gpu/df_batch_half.cu
     src/gpu/df_contraction.cu
@@ -417,21 +421,35 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/df_mo_rik.cu
     src/gpu/df_rik_deriv1.cu
     src/gpu/eri4c_block_d0.cu
+    src/gpu/eri4c_block_d0_gemm.cu
+    src/gpu/eri4c_block_d0_hermite_large.cu
+    src/gpu/eri4c_block_d0_hermite_tiled.cu
+    src/gpu/eri4c_block_d0_md.cu
     src/gpu/eri4c_block_deriv.cu
     src/gpu/eri4c_mo_transform.cu
     src/gpu/fock.cu
     src/gpu/general_2body_2c.cu
-    src/gpu/general_2body_3c.cu
-    src/gpu/general_2body_4c.cu
+    src/gpu/general_2body_3c_block.cu
+    src/gpu/general_2body_3c_cphf.cu
+    src/gpu/general_2body_3c_mo_deriv.cu
+    src/gpu/general_2body_3c_mo_rik.cu
+    src/gpu/general_2body_3c_rij_deriv.cu
+    src/gpu/general_2body_4c_block.cu
+    src/gpu/general_2body_4c_cphf.cu
+    src/gpu/general_2body_4c_fock_deriv.cu
+    src/gpu/general_2body_4c_mo.cu
     src/gpu/grid_potential.cu
     src/gpu/grid_potential_contraction.cu
     src/gpu/linalg.cu
+    src/gpu/matrix_eval.cu
     src/gpu/one_body.cu
     src/gpu/one_body_cphf_deriv1.cu
     src/gpu/one_body_deriv_block.cu
     src/gpu/one_body_deriv_contract.cu
+    src/gpu/options_api.cu
     src/gpu/overlap_3c_contraction.cu
     src/gpu/overlap_3c_gpu.cu
+    src/gpu/schwarz_gpu.cu
     src/gpu/workspace_gpu.cu
   )
   add_library(libaoint::gpu ALIAS libaoint_gpu)

@@ -3,7 +3,7 @@
 // Host/device Cauchy-Schwarz diagonal self-bound building blocks (`d0` 4-centre
 // orbital shell-pair bounds `upper_sqrt(max |(i j | i j)|)` for `l <= 6` and
 // 2-centre auxiliary fitting shell bounds `upper_sqrt(max |(P | P)|)` for
-// `l_aux <= 7`) shared between CUDA `__global__` kernels (`src/gpu/device_api.cu`)
+// `l_aux <= 7`) shared between CUDA `__global__` kernels (`src/gpu/schwarz_gpu.cu`)
 // and host-emulation verification tests.
 
 #pragma once

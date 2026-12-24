@@ -810,4 +810,31 @@ void general_contract_3c_ri_exchange_deriv1_coord_range_gpu(
     Workspace& ws,
     double cutoff);
 
+#if defined(__CUDACC__) || defined(__CUDA__)
+void launch_gen_fock_screen_bucket_window(
+    const GpuShellPairEntry* d_shell_pairs,
+    int bra_bucket_off,
+    int bra_win_begin,
+    int bra_win_count,
+    int ket_bucket_off,
+    int ket_win_begin,
+    int ket_win_count,
+    std::size_t bra_pair_begin,
+    std::size_t bra_pair_end,
+    int nshells,
+    const double* d_pair_l1,
+    const double* d_row_l1_max,
+    double host_global_l1_max,
+    const double* d_global_l1_max_opt,
+    bool want_j,
+    bool want_k,
+    bool use_schwarz,
+    bool is_deriv1,
+    double eff_cutoff,
+    double abs_ps,
+    QuartetTask* d_tasks_out,
+    unsigned int* d_task_count,
+    cudaStream_t stream);
+#endif
+
 }  // namespace libaoint::gpu::detail

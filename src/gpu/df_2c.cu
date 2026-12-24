@@ -2,8 +2,8 @@
 //
 // 2-center density-fitting (`BraKet::xs_xs`, `deriv_order` in `{0, 1, 2}`)
 // block evaluation and direct energy-derivative contraction GPU kernels & drivers,
-// plus public `compute_matrix`, `compute_matrix_block`, `compute2c_block`,
-// `contract_2c_deriv1`, and `contract_2c_deriv2` entry points.
+// plus public `compute2c_block`, `contract_2c_deriv1`, and `contract_2c_deriv2`
+// entry points.
 
 #include "libaoint/gpu/contraction.h"
 #include "libaoint/gpu/evaluator.h"
@@ -16,7 +16,6 @@
 #include "df_kernels.cuh"
 #include "driver_common.hpp"
 #include "general_2body_kernels.cuh"
-#include "one_body_kernels.cuh"
 #include "rys_device_drivers.hpp"
 #include "workspace_gpu.hpp"
 
@@ -1107,52 +1106,6 @@ void rys_or_general_compute2c_block_gpu(
 }
 
 }  // namespace detail
-
-void compute_matrix(
-    const Evaluator& ev,
-    double* out,
-    Workspace& ws)
-{
-    (void)ev.nshellsets();
-    compute_matrix_block(
-        ev,
-        0, ev.bra_basis().nshells(),
-        0, ev.ket_basis().nshells(),
-        out, ws, -1.0);
-}
-
-void compute_matrix_block(
-    const Evaluator& ev,
-    int bra_sh_begin,
-    int bra_sh_end,
-    int ket_sh_begin,
-    int ket_sh_end,
-    double* out,
-    Workspace& ws,
-    double cutoff)
-{
-    (void)ev.nshellsets();
-    if (ev.deriv_order() != 0) {
-        throw std::logic_error(
-            "libaoint::gpu::compute_matrix_block: only deriv_order == 0 is supported");
-    }
-    if (ev.braket() != BraKet::x_x && ev.braket() != BraKet::xs_xs) {
-        throw std::logic_error(
-            "libaoint::gpu::compute_matrix_block: requires BraKet::x_x or BraKet::xs_xs");
-    }
-    if (!std::isfinite(cutoff)) {
-        throw std::invalid_argument(
-            "libaoint::gpu::compute_matrix_block: cutoff must be finite");
-    }
-    if (ev.braket() == BraKet::x_x) {
-        detail::compute_one_body_matrix_block(
-            ev, bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end, out, ws);
-        return;
-    }
-    detail::rys_or_general_compute2c_block_gpu(
-        ev, bra_sh_begin, bra_sh_end, ket_sh_begin, ket_sh_end,
-        out, /*out_is_device=*/false, ws, cutoff);
-}
 
 void compute2c_block(
     const Evaluator& ev,

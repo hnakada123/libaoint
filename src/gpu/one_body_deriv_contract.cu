@@ -1168,7 +1168,9 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_nuclear_opvop_d
     }
 }
 
-void contract_1body_deriv_common(
+}  // namespace
+
+void contract_1body_deriv_gpu(
     int required_deriv,
     bool io_is_device,
     const char* caller,
@@ -1486,8 +1488,6 @@ void contract_1body_deriv_common(
     }
 }
 
-}  // namespace
-
 }  // namespace detail
 
 void contract_1body_deriv1(
@@ -1497,7 +1497,7 @@ void contract_1body_deriv1(
     Workspace& ws,
     const int* charge_atoms)
 {
-    detail::contract_1body_deriv_common(
+    detail::contract_1body_deriv_gpu(
         1, /*io_is_device=*/false, "libaoint::gpu::contract_1body_deriv1",
         ev, D, grad_out, ws, charge_atoms);
 }
@@ -1509,33 +1509,9 @@ void contract_1body_deriv2(
     Workspace& ws,
     const int* charge_atoms)
 {
-    detail::contract_1body_deriv_common(
+    detail::contract_1body_deriv_gpu(
         2, /*io_is_device=*/false, "libaoint::gpu::contract_1body_deriv2",
         ev, D, hess_out, ws, charge_atoms);
-}
-
-void contract_1body_deriv1_device(
-    const Evaluator& ev,
-    const double* d_D,
-    double* d_grad_out,
-    Workspace& ws,
-    const int* charge_atoms)
-{
-    detail::contract_1body_deriv_common(
-        1, /*io_is_device=*/true, "libaoint::gpu::contract_1body_deriv1_device",
-        ev, d_D, d_grad_out, ws, charge_atoms);
-}
-
-void contract_1body_deriv2_device(
-    const Evaluator& ev,
-    const double* d_D,
-    double* d_hess_out,
-    Workspace& ws,
-    const int* charge_atoms)
-{
-    detail::contract_1body_deriv_common(
-        2, /*io_is_device=*/true, "libaoint::gpu::contract_1body_deriv2_device",
-        ev, d_D, d_hess_out, ws, charge_atoms);
 }
 
 }  // namespace libaoint::gpu
