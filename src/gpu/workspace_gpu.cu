@@ -885,35 +885,6 @@ Workspace::Impl::Impl(int dev_id, cudaStream_t ext_stream, bool own, FallbackPol
       one_body_cache_b(dev_id),
       one_body_cache_c(dev_id),
       charge_cache(dev_id),
-      d_grid_pool(dev_id),
-      d_grids_xyz(dev_id),
-      d_grid_weights(dev_id),
-      d_grid_cart(dev_id),
-      d_grid_out(dev_id),
-      d_grid_prim_meta(dev_id),
-      d_D(dev_id),
-      d_J(dev_id),
-      d_K(dev_id),
-      d_grad(dev_id),
-      d_hess(dev_id),
-      d_pair_max(dev_id),
-      d_row_max(dev_id),
-      d_fock_bra_bound(dev_id),
-      d_sym_flags(dev_id),
-      d_tasks(dev_id),
-      d_task_count(dev_id),
-      d_block_cart_scratch(dev_id),
-      d_block_xform_scratch(dev_id),
-      d_block_vrr_scratch(dev_id),
-      d_df_out(dev_id),
-      d_aux_vec(dev_id),
-      d_df_2c_tasks(dev_id),
-      d_df_3c_tasks(dev_id),
-      d_df_3c_contract_tasks(dev_id),
-      d_one_body_tasks(dev_id),
-      d_overlap_3c_tasks(dev_id),
-      d_overlap_3c_contract_tasks(dev_id),
-      d_charge_atoms(dev_id),
       d_kernel_terms(dev_id),
       scratch_arena(dev_id)
 {
@@ -989,35 +960,6 @@ void Workspace::Impl::release_buffers() noexcept
     one_body_cache_b.release();
     one_body_cache_c.release();
     charge_cache.release();
-    d_grid_pool.release();
-    d_grids_xyz.release();
-    d_grid_weights.release();
-    d_grid_cart.release();
-    d_grid_out.release();
-    d_grid_prim_meta.release();
-    d_D.release();
-    d_J.release();
-    d_K.release();
-    d_grad.release();
-    d_hess.release();
-    d_pair_max.release();
-    d_row_max.release();
-    d_fock_bra_bound.release();
-    d_sym_flags.release();
-    d_tasks.release();
-    d_task_count.release();
-    d_block_cart_scratch.release();
-    d_block_xform_scratch.release();
-    d_block_vrr_scratch.release();
-    d_df_out.release();
-    d_aux_vec.release();
-    d_df_2c_tasks.release();
-    d_df_3c_tasks.release();
-    d_df_3c_contract_tasks.release();
-    d_one_body_tasks.release();
-    d_overlap_3c_tasks.release();
-    d_overlap_3c_contract_tasks.release();
-    d_charge_atoms.release();
     d_kernel_terms.release();
     scratch_arena.release();
     cpu_fallback_ws.release();

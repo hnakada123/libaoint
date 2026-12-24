@@ -7,7 +7,7 @@
 #include "general_2body_kernels.cuh"
 
 #include "ao_transform.cuh"
-#include "cphf_deriv1_kernels.cuh"
+#include "deriv_driver_common.hpp"
 #include "driver_common.hpp"
 #include "libaoint/config.h"
 #include "libaoint/gpu/contraction.h"
@@ -640,7 +640,7 @@ __global__ void gen_fock_screen_bucket_window_kernel(
             const double c1 = bp.max_d1_norm * kp.schwarz_norm;
             const double c2 = bp.schwarz_norm * kp.max_d1_norm;
             const double q_bnd = (c1 > c2) ? c1 : c2;
-            if (q_bnd * abs_ps * dfac < 0.5 * eff_cutoff) return;
+            if (q_bnd * abs_ps * dfac < (eff_cutoff / 3.0)) return;
         }
     }
 
@@ -981,83 +981,85 @@ __global__ __launch_bounds__(kGen4cBlockThreads) void gen_4c_deriv1_uhf_kernel(
         const GpuRysPreparedPair* b_pp = prim_pairs + bp_entry.prim_pair_offset;
         const GpuRysPreparedPair* k_pp = prim_pairs + kp_entry.prim_pair_offset;
 
-        for (int m = 0; m < plan.n_act_pos; ++m) {
-            const int pos = plan.act_pos[m];
-            const int u = plan.act_slot[m];
-            for (int ax = 0; ax < 3; ++ax) {
-                for (int idx = static_cast<int>(threadIdx.x); idx < ncart4; idx += kGen4cBlockThreads) {
-                    deriv_cart[idx] = 0.0;
+        for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
+            const GpuRysPreparedPair bp = b_pp[ib];
+            if (threadIdx.x < 3) {
+                const int e_ax = static_cast<int>(threadIdx.x);
+                build_gen_hermite_e_axis_device(
+                    la + 1, lb + 1,
+                    bp.half_inv, bp.minus_first[e_ax], bp.minus_second[e_ax],
+                    s_E_bra[e_ax]);
+            }
+            __syncthreads();
+
+            for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
+                const GpuRysPreparedPair kp = k_pp[ik];
+                const double pq[3] = {
+                    bp.center[0] - kp.center[0],
+                    bp.center[1] - kp.center[1],
+                    bp.center[2] - kp.center[2],
+                };
+                if (threadIdx.x == 0) {
+                    const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+                    const double rho = bp.zeta * kp.zeta * ex41;
+                    const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
+                    const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+                    eval_kernel_terms_core_device(
+                        d_terms, nterms, rho, T, L, base_pref,
+                        /*apply_hermite_rho_powers=*/true, tables, s_G);
+                }
+                if (threadIdx.x < 3) {
+                    const int e_ax = static_cast<int>(threadIdx.x);
+                    build_gen_hermite_e_axis_device(
+                        lc + 1, ld + 1,
+                        kp.half_inv, kp.minus_first[e_ax], kp.minus_second[e_ax],
+                        s_E_ket[e_ax]);
                 }
                 __syncthreads();
 
-                int dx[4]{0, 0, 0, 0}, dy[4]{0, 0, 0, 0}, dz[4]{0, 0, 0, 0};
-                if (ax == 0) dx[pos] = 1;
-                else if (ax == 1) dy[pos] = 1;
-                else dz[pos] = 1;
+                eval_tetrahedral_hermite_r_inplace_block_device(L, H, s_G, pq, s_R);
 
-                for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
-                    const GpuRysPreparedPair bp = b_pp[ib];
-                    if (threadIdx.x < 3) {
-                        const int e_ax = static_cast<int>(threadIdx.x);
-                        build_gen_hermite_e_axis_device(
-                            la + dx[0] + dy[0] + dz[0],
-                            lb + dx[1] + dy[1] + dz[1],
-                            bp.half_inv, bp.minus_first[e_ax], bp.minus_second[e_ax],
-                            s_E_bra[e_ax]);
-                    }
-                    __syncthreads();
-
-                    for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-                        const GpuRysPreparedPair kp = k_pp[ik];
-                        const double pq[3] = {
-                            bp.center[0] - kp.center[0],
-                            bp.center[1] - kp.center[1],
-                            bp.center[2] - kp.center[2],
-                        };
-                        if (threadIdx.x == 0) {
-                            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                            const double rho = bp.zeta * kp.zeta * ex41;
-                            const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
-                            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                            eval_kernel_terms_core_device(
-                                d_terms, nterms, rho, T, L, base_pref,
-                                /*apply_hermite_rho_powers=*/true, tables, s_G);
-                        }
-                        if (threadIdx.x < 3) {
-                            const int e_ax = static_cast<int>(threadIdx.x);
-                            build_gen_hermite_e_axis_device(
-                                lc + dx[2] + dy[2] + dz[2],
-                                ld + dx[3] + dy[3] + dz[3],
-                                kp.half_inv, kp.minus_first[e_ax], kp.minus_second[e_ax],
-                                s_E_ket[e_ax]);
+                for (int m = 0; m < plan.n_act_pos; ++m) {
+                    const int pos = plan.act_pos[m];
+                    const int u = plan.act_slot[m];
+                    for (int ax = 0; ax < 3; ++ax) {
+                        for (int idx = static_cast<int>(threadIdx.x);
+                             idx < ncart4;
+                             idx += kGen4cBlockThreads) {
+                            deriv_cart[idx] = 0.0;
                         }
                         __syncthreads();
 
-                        eval_tetrahedral_hermite_r_inplace_block_device(L, H, s_G, pq, s_R);
+                        int dx[4]{0, 0, 0, 0}, dy[4]{0, 0, 0, 0}, dz[4]{0, 0, 0, 0};
+                        if (ax == 0) dx[pos] = 1;
+                        else if (ax == 1) dy[pos] = 1;
+                        else dz[pos] = 1;
 
                         accumulate_general_4c_single_deriv_cart_block_device(
                             la, lb, lc, ld, dx, dy, dz,
                             bp.two_alpha_a, bp.two_alpha_b, kp.two_alpha_a, kp.two_alpha_b,
                             s_E_bra, s_E_ket, s_R, s_tuv, H, y_buf, deriv_cart);
-                    }
-                }
 
-                double partial = 0.0;
-                for (int idx = static_cast<int>(threadIdx.x); idx < ncart4; idx += kGen4cBlockThreads) {
-                    partial = std::fma(W_cart[idx], deriv_cart[idx], partial);
-                }
-                s_red[threadIdx.x] = partial;
-                __syncthreads();
-                for (int stride = kGen4cBlockThreads >> 1; stride > 0; stride >>= 1) {
-                    if (static_cast<int>(threadIdx.x) < stride) {
-                        s_red[threadIdx.x] += s_red[threadIdx.x + stride];
+                        double partial = 0.0;
+                        for (int idx = static_cast<int>(threadIdx.x);
+                             idx < ncart4;
+                             idx += kGen4cBlockThreads) {
+                            partial = std::fma(W_cart[idx], deriv_cart[idx], partial);
+                        }
+                        s_red[threadIdx.x] = partial;
+                        __syncthreads();
+                        for (int stride = kGen4cBlockThreads >> 1; stride > 0; stride >>= 1) {
+                            if (static_cast<int>(threadIdx.x) < stride) {
+                                s_red[threadIdx.x] += s_red[threadIdx.x + stride];
+                            }
+                            __syncthreads();
+                        }
+                        if (threadIdx.x == 0) {
+                            slot_grad[u][ax] += s_red[0];
+                        }
+                        __syncthreads();
                     }
-                    __syncthreads();
                 }
-                if (threadIdx.x == 0) {
-                    slot_grad[u][ax] += s_red[0];
-                }
-                __syncthreads();
             }
         }
 
@@ -1195,105 +1197,105 @@ __global__ __launch_bounds__(kGen4cBlockThreads) void gen_4c_deriv2_uhf_kernel(
         const GpuRysPreparedPair* b_pp = prim_pairs + bp_entry.prim_pair_offset;
         const GpuRysPreparedPair* k_pp = prim_pairs + kp_entry.prim_pair_offset;
 
-        auto eval_pair_shift_dot = [&](int pos1, int ax1, int pos2, int ax2) -> double {
-            for (int idx = static_cast<int>(threadIdx.x); idx < ncart4; idx += kGen4cBlockThreads) {
-                deriv_cart[idx] = 0.0;
+        for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
+            const GpuRysPreparedPair bp = b_pp[ib];
+            if (threadIdx.x < 3) {
+                const int e_ax = static_cast<int>(threadIdx.x);
+                build_gen_hermite_e_axis_device(
+                    la + 2, lb + 2,
+                    bp.half_inv, bp.minus_first[e_ax], bp.minus_second[e_ax],
+                    s_E_bra[e_ax]);
             }
             __syncthreads();
 
-            int dx[4]{0, 0, 0, 0}, dy[4]{0, 0, 0, 0}, dz[4]{0, 0, 0, 0};
-            if (ax1 == 0) ++dx[pos1];
-            else if (ax1 == 1) ++dy[pos1];
-            else ++dz[pos1];
-            if (ax2 == 0) ++dx[pos2];
-            else if (ax2 == 1) ++dy[pos2];
-            else ++dz[pos2];
-
-            for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
-                const GpuRysPreparedPair bp = b_pp[ib];
+            for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
+                const GpuRysPreparedPair kp = k_pp[ik];
+                const double pq[3] = {
+                    bp.center[0] - kp.center[0],
+                    bp.center[1] - kp.center[1],
+                    bp.center[2] - kp.center[2],
+                };
+                if (threadIdx.x == 0) {
+                    const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+                    const double rho = bp.zeta * kp.zeta * ex41;
+                    const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
+                    const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+                    eval_kernel_terms_core_device(
+                        d_terms, nterms, rho, T, L, base_pref,
+                        /*apply_hermite_rho_powers=*/true, tables, s_G);
+                }
                 if (threadIdx.x < 3) {
                     const int e_ax = static_cast<int>(threadIdx.x);
                     build_gen_hermite_e_axis_device(
-                        la + dx[0] + dy[0] + dz[0],
-                        lb + dx[1] + dy[1] + dz[1],
-                        bp.half_inv, bp.minus_first[e_ax], bp.minus_second[e_ax],
-                        s_E_bra[e_ax]);
+                        lc + 2, ld + 2,
+                        kp.half_inv, kp.minus_first[e_ax], kp.minus_second[e_ax],
+                        s_E_ket[e_ax]);
                 }
                 __syncthreads();
 
-                for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-                    const GpuRysPreparedPair kp = k_pp[ik];
-                    const double pq[3] = {
-                        bp.center[0] - kp.center[0],
-                        bp.center[1] - kp.center[1],
-                        bp.center[2] - kp.center[2],
-                    };
-                    if (threadIdx.x == 0) {
-                        const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                        const double rho = bp.zeta * kp.zeta * ex41;
-                        const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
-                        const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                        eval_kernel_terms_core_device(
-                            d_terms, nterms, rho, T, L, base_pref,
-                            /*apply_hermite_rho_powers=*/true, tables, s_G);
-                    }
-                    if (threadIdx.x < 3) {
-                        const int e_ax = static_cast<int>(threadIdx.x);
-                        build_gen_hermite_e_axis_device(
-                            lc + dx[2] + dy[2] + dz[2],
-                            ld + dx[3] + dy[3] + dz[3],
-                            kp.half_inv, kp.minus_first[e_ax], kp.minus_second[e_ax],
-                            s_E_ket[e_ax]);
-                    }
-                    __syncthreads();
+                eval_tetrahedral_hermite_r_inplace_block_device(L, H, s_G, pq, s_R);
 
-                    eval_tetrahedral_hermite_r_inplace_block_device(L, H, s_G, pq, s_R);
+                for (int m1 = 0; m1 < plan.n_act_pos; ++m1) {
+                    const int pos1 = plan.act_pos[m1];
+                    const int u1 = plan.act_slot[m1];
+                    for (int m2 = m1; m2 < plan.n_act_pos; ++m2) {
+                        const int pos2 = plan.act_pos[m2];
+                        const int u2 = plan.act_slot[m2];
+                        for (int ax1 = 0; ax1 < 3; ++ax1) {
+                            const int ax2_start = (m1 == m2) ? ax1 : 0;
+                            for (int ax2 = ax2_start; ax2 < 3; ++ax2) {
+                                for (int idx = static_cast<int>(threadIdx.x);
+                                     idx < ncart4;
+                                     idx += kGen4cBlockThreads) {
+                                    deriv_cart[idx] = 0.0;
+                                }
+                                __syncthreads();
 
-                    accumulate_general_4c_single_deriv_cart_block_device(
-                        la, lb, lc, ld, dx, dy, dz,
-                        bp.two_alpha_a, bp.two_alpha_b, kp.two_alpha_a, kp.two_alpha_b,
-                        s_E_bra, s_E_ket, s_R, s_tuv, H, y_buf, deriv_cart);
-                }
-            }
+                                int dx[4]{0, 0, 0, 0}, dy[4]{0, 0, 0, 0}, dz[4]{0, 0, 0, 0};
+                                if (ax1 == 0) ++dx[pos1];
+                                else if (ax1 == 1) ++dy[pos1];
+                                else ++dz[pos1];
+                                if (ax2 == 0) ++dx[pos2];
+                                else if (ax2 == 1) ++dy[pos2];
+                                else ++dz[pos2];
 
-            double partial = 0.0;
-            for (int idx = static_cast<int>(threadIdx.x); idx < ncart4; idx += kGen4cBlockThreads) {
-                partial = std::fma(W_cart[idx], deriv_cart[idx], partial);
-            }
-            s_red[threadIdx.x] = partial;
-            __syncthreads();
-            for (int stride = kGen4cBlockThreads >> 1; stride > 0; stride >>= 1) {
-                if (static_cast<int>(threadIdx.x) < stride) {
-                    s_red[threadIdx.x] += s_red[threadIdx.x + stride];
-                }
-                __syncthreads();
-            }
-            const double val = s_red[0];
-            __syncthreads();
-            return val;
-        };
+                                accumulate_general_4c_single_deriv_cart_block_device(
+                                    la, lb, lc, ld, dx, dy, dz,
+                                    bp.two_alpha_a, bp.two_alpha_b,
+                                    kp.two_alpha_a, kp.two_alpha_b,
+                                    s_E_bra, s_E_ket, s_R, s_tuv, H, y_buf, deriv_cart);
 
-        for (int m1 = 0; m1 < plan.n_act_pos; ++m1) {
-            const int pos1 = plan.act_pos[m1];
-            const int u1 = plan.act_slot[m1];
-            for (int m2 = m1; m2 < plan.n_act_pos; ++m2) {
-                const int pos2 = plan.act_pos[m2];
-                const int u2 = plan.act_slot[m2];
-                for (int ax1 = 0; ax1 < 3; ++ax1) {
-                    const int ax2_start = (m1 == m2) ? ax1 : 0;
-                    for (int ax2 = ax2_start; ax2 < 3; ++ax2) {
-                        const double val = eval_pair_shift_dot(pos1, ax1, pos2, ax2);
-                        if (threadIdx.x == 0) {
-                            if (m1 == m2) {
-                                h_kept_3x3[u1][u1][ax1][ax2] += val;
-                                if (ax1 != ax2) h_kept_3x3[u1][u1][ax2][ax1] += val;
-                            } else if (u1 == u2) {
-                                h_kept_3x3[u1][u1][ax1][ax2] += val;
-                                h_kept_3x3[u1][u1][ax2][ax1] += val;
-                            } else if (u1 < u2) {
-                                h_kept_3x3[u1][u2][ax1][ax2] += val;
-                            } else {
-                                h_kept_3x3[u2][u1][ax2][ax1] += val;
+                                double partial = 0.0;
+                                for (int idx = static_cast<int>(threadIdx.x);
+                                     idx < ncart4;
+                                     idx += kGen4cBlockThreads) {
+                                    partial = std::fma(W_cart[idx], deriv_cart[idx], partial);
+                                }
+                                s_red[threadIdx.x] = partial;
+                                __syncthreads();
+                                for (int stride = kGen4cBlockThreads >> 1;
+                                     stride > 0;
+                                     stride >>= 1) {
+                                    if (static_cast<int>(threadIdx.x) < stride) {
+                                        s_red[threadIdx.x] += s_red[threadIdx.x + stride];
+                                    }
+                                    __syncthreads();
+                                }
+                                if (threadIdx.x == 0) {
+                                    const double val = s_red[0];
+                                    if (m1 == m2) {
+                                        h_kept_3x3[u1][u1][ax1][ax2] += val;
+                                        if (ax1 != ax2) h_kept_3x3[u1][u1][ax2][ax1] += val;
+                                    } else if (u1 == u2) {
+                                        h_kept_3x3[u1][u1][ax1][ax2] += val;
+                                        h_kept_3x3[u1][u1][ax2][ax1] += val;
+                                    } else if (u1 < u2) {
+                                        h_kept_3x3[u1][u2][ax1][ax2] += val;
+                                    } else {
+                                        h_kept_3x3[u2][u1][ax2][ax1] += val;
+                                    }
+                                }
+                                __syncthreads();
                             }
                         }
                     }
@@ -1994,7 +1996,7 @@ void general_compute4c_block_gpu(
         kcache.prepare(
             ket_basis, (d_ord == 0) ? ev.precision() : 0.0,
             ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-            nullptr, (eff_cutoff > 0.0) && definite_sign,
+            nullptr, /*want_auto_schwarz=*/false,
             0.0, 0.0, 0.0, stream, d_ord, &ev);
     }
 
@@ -2128,9 +2130,9 @@ void general_compute4c_block_gpu(
             const std::size_t per_blk = max_y_stride + 2u * max_ncart4;
             const unsigned int blocks =
                 choose_bounded_blocks(tasks.size(), ws_impl.multi_processor_count, per_blk);
-            ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * max_y_stride, stream);
-            ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * max_ncart4, stream);
-            ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * max_ncart4, stream);
+            double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(blocks) * max_y_stride);
+            double* d_cart = scope.alloc<double>(static_cast<std::size_t>(blocks) * max_ncart4);
+            double* d_xform = scope.alloc<double>(static_cast<std::size_t>(blocks) * max_ncart4);
 
             gen_4c_block_d0_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
                 d_t, static_cast<int>(tasks.size()),
@@ -2139,19 +2141,19 @@ void general_compute4c_block_gpu(
                 ws_impl.d_kernel_terms.data(), nterms,
                 ev.prescaled_by(), *ws_impl.tables,
                 n2, n3, n4,
-                ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                ws_impl.d_block_xform_scratch.data(),
+                d_vrr, max_y_stride,
+                d_cart, max_ncart4,
+                d_xform,
                 d_target);
         } else if (d_ord == 1) {
             const std::size_t per_blk = max_y_stride + 11u * max_ncart4;
             const unsigned int blocks =
                 choose_bounded_blocks(tasks.size(), ws_impl.multi_processor_count, per_blk);
-            ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * max_y_stride, stream);
-            ws_impl.d_block_cart_scratch.ensure(
-                static_cast<std::size_t>(blocks) * 9u * max_ncart4, stream);
-            ws_impl.d_block_xform_scratch.ensure(
-                static_cast<std::size_t>(blocks) * 2u * max_ncart4, stream);
+            double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(blocks) * max_y_stride);
+            double* d_cart =
+                scope.alloc<double>(static_cast<std::size_t>(blocks) * 9u * max_ncart4);
+            double* d_xform =
+                scope.alloc<double>(static_cast<std::size_t>(blocks) * 2u * max_ncart4);
 
             gen_4c_block_d1_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
                 d_t, static_cast<int>(tasks.size()),
@@ -2160,19 +2162,19 @@ void general_compute4c_block_gpu(
                 ws_impl.d_kernel_terms.data(), nterms,
                 ev.prescaled_by(), *ws_impl.tables,
                 n2, n3, n4, sub_vol,
-                ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                ws_impl.d_block_xform_scratch.data(),
+                d_vrr, max_y_stride,
+                d_cart, max_ncart4,
+                d_xform,
                 d_target);
         } else {
             const std::size_t per_blk = max_y_stride + 124u * max_ncart4;
             const unsigned int blocks =
                 choose_bounded_blocks(tasks.size(), ws_impl.multi_processor_count, per_blk);
-            ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * max_y_stride, stream);
-            ws_impl.d_block_cart_scratch.ensure(
-                static_cast<std::size_t>(blocks) * 45u * max_ncart4, stream);
-            ws_impl.d_block_xform_scratch.ensure(
-                static_cast<std::size_t>(blocks) * 79u * max_ncart4, stream);
+            double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(blocks) * max_y_stride);
+            double* d_cart =
+                scope.alloc<double>(static_cast<std::size_t>(blocks) * 45u * max_ncart4);
+            double* d_xform =
+                scope.alloc<double>(static_cast<std::size_t>(blocks) * 79u * max_ncart4);
 
             gen_4c_block_d2_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
                 d_t, static_cast<int>(tasks.size()),
@@ -2181,9 +2183,9 @@ void general_compute4c_block_gpu(
                 ws_impl.d_kernel_terms.data(), nterms,
                 ev.prescaled_by(), *ws_impl.tables,
                 n2, n3, n4, sub_vol,
-                ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                ws_impl.d_block_xform_scratch.data(),
+                d_vrr, max_y_stride,
+                d_cart, max_ncart4,
+                d_xform,
                 d_target);
         }
         LIBAOINT_CUDA_CHECK(cudaGetLastError());
@@ -2195,9 +2197,10 @@ void general_compute4c_block_gpu(
     }
 
     if (total_elems <= kMaxGen4cChunkDoubles) {
-        ws_impl.d_df_out.ensure(total_elems, stream);
-        run_s1_chunk(s1_begin, s1_end, ws_impl.d_df_out.data(), n1);
-        ws_impl.d_df_out.download(out_or_d_out, total_elems, stream);
+        GpuScratchScope out_scope(ws_impl.scratch_arena, stream);
+        double* d_out = out_scope.alloc<double>(total_elems);
+        run_s1_chunk(s1_begin, s1_end, d_out, n1);
+        out_scope.copy_d2h(out_or_d_out, d_out, total_elems);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         return;
     }
@@ -2214,12 +2217,13 @@ void general_compute4c_block_gpu(
             ++a1;
         }
         const std::size_t sub_vol = sub_n1 * n234;
-        ws_impl.d_df_out.ensure(nsets * sub_vol, stream);
-        run_s1_chunk(a0, a1, ws_impl.d_df_out.data(), sub_n1);
+        GpuScratchScope chunk_scope(ws_impl.scratch_arena, stream);
+        double* d_out = chunk_scope.alloc<double>(nsets * sub_vol);
+        run_s1_chunk(a0, a1, d_out, sub_n1);
         for (std::size_t s = 0; s < nsets; ++s) {
             LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
                 out_or_d_out + s * set_vol + n1_cursor * n234,
-                ws_impl.d_df_out.data() + s * sub_vol,
+                d_out + s * sub_vol,
                 sub_vol * sizeof(double),
                 cudaMemcpyDeviceToHost,
                 stream));
@@ -2324,9 +2328,12 @@ void general_contract_fock_batch_range_gpu(
         ev.schwarz_bounds(), (eff_cutoff > 0.0) && definite_sign,
         0.0, 0.0, 0.0, stream, 0, &ev);
 
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+
     const double* d_D_ptr = D_or_d_D;
     double* d_J_ptr = J_or_d_J;
     double* d_K_ptr = K_or_d_K;
+    std::uint8_t* d_sym_flags = nullptr;
 
     if (!io_is_device) {
         std::vector<std::uint8_t> h_sym_flags(ndens, 1u);
@@ -2334,57 +2341,53 @@ void general_contract_fock_batch_range_gpu(
             h_sym_flags[dm] =
                 is_exact_symmetric_host_matrix(D_or_d_D + dm * mat_elems, nbf) ? 1u : 0u;
         }
-        ws_impl.d_sym_flags.upload(h_sym_flags.data(), ndens, stream);
-        ws_impl.d_D.upload(D_or_d_D, batch_elems, stream);
-        d_D_ptr = ws_impl.d_D.data();
-        if (want_j) {
-            ws_impl.d_J.zero(batch_elems, stream);
-            d_J_ptr = ws_impl.d_J.data();
-        }
-        if (want_k) {
-            ws_impl.d_K.zero(batch_elems, stream);
-            d_K_ptr = ws_impl.d_K.data();
-        }
+        d_sym_flags = scope.upload(h_sym_flags.data(), ndens);
+        d_D_ptr = scope.upload(D_or_d_D, batch_elems);
+        if (want_j) d_J_ptr = scope.zero<double>(batch_elems);
+        if (want_k) d_K_ptr = scope.zero<double>(batch_elems);
     } else {
-        ws_impl.d_sym_flags.ensure(ndens, stream);
-        launch_detect_device_sym_flags(
-            ndens, nbf, d_D_ptr, ws_impl.d_sym_flags.data(), stream);
+        d_sym_flags = scope.alloc<std::uint8_t>(ndens);
+        launch_detect_device_sym_flags(ndens, nbf, d_D_ptr, d_sym_flags, stream);
     }
 
     double host_global_l1_max = 0.0;
     const double* d_global_l1_max_opt = nullptr;
     bool have_host_global_l1 = true;
+    const double* d_pair_max = nullptr;
+    const double* d_row_max = nullptr;
 
     if (dnorms_envelope != nullptr) {
         host_global_l1_max = dnorms_envelope->global_l1_max;
-        ws_impl.d_pair_max.upload(
-            dnorms_envelope->pair_l1.data(), dnorms_envelope->pair_l1.size(), stream);
-        ws_impl.d_row_max.upload(
-            dnorms_envelope->row_l1_max.data(), dnorms_envelope->row_l1_max.size(), stream);
+        if (!(host_global_l1_max > 0.0)) return;
+        d_pair_max = scope.upload(
+            dnorms_envelope->pair_l1.data(), dnorms_envelope->pair_l1.size());
+        d_row_max = scope.upload(
+            dnorms_envelope->row_l1_max.data(), dnorms_envelope->row_l1_max.size());
     } else if (!io_is_device) {
         const ShellBlockNorms env = compute_batch_shell_block_norms(basis, ndens, D_or_d_D);
         host_global_l1_max = env.global_l1_max;
-        ws_impl.d_pair_max.upload(env.pair_l1.data(), env.pair_l1.size(), stream);
-        ws_impl.d_row_max.upload(env.row_l1_max.data(), env.row_l1_max.size(), stream);
+        if (!(host_global_l1_max > 0.0)) return;
+        d_pair_max = scope.upload(env.pair_l1.data(), env.pair_l1.size());
+        d_row_max = scope.upload(env.row_l1_max.data(), env.row_l1_max.size());
     } else {
         // Pure device-resident shell L1 norm reduction (zero host sync!)
         have_host_global_l1 = false;
         const int nsh = basis.nshells();
         const std::size_t n2 = static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh);
         if (n2 == 0) return;
-        ws_impl.d_pair_max.ensure(n2, stream);
-        ws_impl.d_row_max.ensure(static_cast<std::size_t>(nsh) + 1u, stream);
-        d_global_l1_max_opt = ws_impl.d_row_max.data() + nsh;
+        double* d_pm = scope.alloc<double>(n2);
+        double* d_rm = scope.alloc<double>(static_cast<std::size_t>(nsh) + 1u);
+        d_pair_max = d_pm;
+        d_row_max = d_rm;
+        d_global_l1_max_opt = d_rm + nsh;
         launch_compute_device_shell_l1_norms(
             nsh, nbf, ndens, bcache.d_shells.data(), d_D_ptr, nullptr,
-            ws_impl.d_pair_max.data(), ws_impl.d_row_max.data(),
-            ws_impl.d_row_max.data() + nsh, stream);
+            d_pm, d_rm, d_rm + nsh, stream);
     }
-    if (have_host_global_l1 && !(host_global_l1_max > 0.0)) return;
 
     constexpr int kMaxTaskChunk = 262144;
-    ws_impl.d_tasks.ensure(static_cast<std::size_t>(kMaxTaskChunk), stream);
-    ws_impl.d_task_count.ensure(1u, stream);
+    QuartetTask* d_tasks = scope.alloc<QuartetTask>(static_cast<std::size_t>(kMaxTaskChunk));
+    unsigned int* d_task_count = scope.alloc<unsigned int>(1u);
 
     const int max_nc = gpu_ncart(std::max(0, bcache.max_l));
     const std::size_t max_ncart4 =
@@ -2396,9 +2399,9 @@ void general_contract_fock_batch_range_gpu(
         static_cast<std::size_t>(kMaxTaskChunk),
         ws_impl.multi_processor_count,
         max_y_stride + 2u * max_ncart4);
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_y_stride, stream);
-    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_ncart4, stream);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_ncart4, stream);
+    double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_y_stride);
+    double* d_cart = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_ncart4);
+    double* d_xform = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_ncart4);
 
     const bool use_schwarz = bcache.cached_has_schwarz && (eff_cutoff > 0.0);
     const double abs_ps = std::abs(ev.prescaled_by());
@@ -2430,7 +2433,7 @@ void general_contract_fock_batch_range_gpu(
                 const int bw_cnt = std::min(bra_step, n_bra - bw);
                 for (int kw = 0; kw < n_ket; kw += ket_step) {
                     const int kw_cnt = std::min(ket_step, n_ket - kw);
-                    ws_impl.d_task_count.zero(1u, stream);
+                    scope.memset_zero(d_task_count, 1u);
                     const int win_tot = bw_cnt * kw_cnt;
                     const unsigned int scr_blks =
                         static_cast<unsigned int>((win_tot + 255) / 256);
@@ -2441,19 +2444,19 @@ void general_contract_fock_batch_range_gpu(
                         ket_off, kw, kw_cnt,
                         bra_pair_begin, bra_pair_end,
                         bcache.nshells,
-                        ws_impl.d_pair_max.data(),
-                        ws_impl.d_row_max.data(),
+                        d_pair_max,
+                        d_row_max,
                         host_global_l1_max,
                         d_global_l1_max_opt,
                         want_j, want_k,
                         use_schwarz, /*is_deriv1=*/false, eff_cutoff, abs_ps,
-                        ws_impl.d_tasks.data(),
-                        ws_impl.d_task_count.data());
+                        d_tasks,
+                        d_task_count);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
                     gen_4c_fock_batch_kernel<<<eval_blocks, kGen4cBlockThreads, 0, stream>>>(
-                        ws_impl.d_tasks.data(),
-                        ws_impl.d_task_count.data(),
+                        d_tasks,
+                        d_task_count,
                         la, lb, lc, ld,
                         bcache.d_shells.data(),
                         bcache.d_shell_pairs.data(),
@@ -2464,10 +2467,10 @@ void general_contract_fock_batch_range_gpu(
                         *ws_impl.tables,
                         nbf, ndens,
                         d_D_ptr,
-                        ws_impl.d_sym_flags.data(),
-                        ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                        ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                        ws_impl.d_block_xform_scratch.data(),
+                        d_sym_flags,
+                        d_vrr, max_y_stride,
+                        d_cart, max_ncart4,
+                        d_xform,
                         d_J_ptr, d_K_ptr);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
@@ -2479,13 +2482,12 @@ void general_contract_fock_batch_range_gpu(
         launch_symmetrize_folded_fock_batch(ndens, nbf, d_J_ptr, nullptr, stream);
     }
     if (want_k) {
-        launch_symmetrize_folded_fock_batch(
-            ndens, nbf, d_K_ptr, ws_impl.d_sym_flags.data(), stream);
+        launch_symmetrize_folded_fock_batch(ndens, nbf, d_K_ptr, d_sym_flags, stream);
     }
 
     if (!io_is_device) {
-        if (want_j) ws_impl.d_J.download(J_or_d_J, batch_elems, stream);
-        if (want_k) ws_impl.d_K.download(K_or_d_K, batch_elems, stream);
+        if (want_j) scope.copy_d2h(J_or_d_J, d_J_ptr, batch_elems);
+        if (want_k) scope.copy_d2h(K_or_d_K, d_K_ptr, batch_elems);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
@@ -2592,90 +2594,28 @@ void run_general_4c_energy_deriv_uhf_range(
         ev.schwarz_bounds(), (eff_cutoff > 0.0) && definite_sign,
         0.0, 0.0, 0.0, stream, (eff_cutoff > 0.0) ? deriv_order : 0, &ev);
 
-    const double* d_Da_ptr = Da_or_d_Da;
-    const double* d_Db_ptr = Db_or_d_Db;
-    double* d_out_ptr = out_or_d_out;
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    Deriv4cEnergyInputs inputs{};
+    if (!prepare_deriv4c_energy_inputs(
+            basis, bcache, nbf, mat_elems,
+            Da_or_d_Da, Db_or_d_Db, io_is_device,
+            dnorms_alpha, dnorms_beta, caller, scope, inputs)) {
+        return;
+    }
 
-    if (!io_is_device) {
-        std::uint8_t sym2[2] = {
-            static_cast<std::uint8_t>(is_exact_symmetric_host_matrix(Da_or_d_Da, nbf) ? 1u : 0u),
-            static_cast<std::uint8_t>(
-                has_beta ? (is_exact_symmetric_host_matrix(Db_or_d_Db, nbf) ? 1u : 0u) : 1u),
+    const std::uint8_t* d_sym_flags = inputs.d_sym_flags;
+    if (d_sym_flags == nullptr) {
+        const std::uint8_t sym2[2] = {
+            static_cast<std::uint8_t>(inputs.host_da_sym ? 1u : 0u),
+            static_cast<std::uint8_t>(inputs.host_db_sym ? 1u : 0u),
         };
-        ws_impl.d_sym_flags.upload(sym2, 2u, stream);
-        ws_impl.d_D.ensure(has_beta ? (2u * mat_elems) : mat_elems, stream);
-        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-            ws_impl.d_D.data(), Da_or_d_Da, mat_elems * sizeof(double),
-            cudaMemcpyHostToDevice, stream));
-        d_Da_ptr = ws_impl.d_D.data();
-        if (has_beta) {
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_D.data() + mat_elems, Db_or_d_Db, mat_elems * sizeof(double),
-                cudaMemcpyHostToDevice, stream));
-            d_Db_ptr = ws_impl.d_D.data() + mat_elems;
-        }
-        if (deriv_order == 1) {
-            ws_impl.d_grad.zero(out_elems, stream);
-            d_out_ptr = ws_impl.d_grad.data();
-        } else {
-            ws_impl.d_hess.zero(out_elems, stream);
-            d_out_ptr = ws_impl.d_hess.data();
-        }
-    } else {
-        ws_impl.d_sym_flags.ensure(2u, stream);
-        launch_detect_device_sym_flags(
-            1u, nbf, d_Da_ptr, ws_impl.d_sym_flags.data(), stream);
-        if (has_beta) {
-            launch_detect_device_sym_flags(
-                1u, nbf, d_Db_ptr, ws_impl.d_sym_flags.data() + 1, stream);
-        }
+        d_sym_flags = scope.upload(sym2, 2u);
     }
-
-    if (!io_is_device || (dnorms_alpha != nullptr && (!has_beta || dnorms_beta != nullptr))) {
-        double global_l1_max = 0.0;
-        ShellBlockNorms local_a, local_b;
-        const ShellBlockNorms& dna =
-            (dnorms_alpha != nullptr) ? *dnorms_alpha
-                                      : (local_a = compute_shell_block_norms(basis, Da_or_d_Da));
-        if (!has_beta) {
-            global_l1_max = dna.global_l1_max;
-            ws_impl.d_pair_max.upload(dna.pair_l1.data(), dna.pair_l1.size(), stream);
-            ws_impl.d_row_max.upload(dna.row_l1_max.data(), dna.row_l1_max.size(), stream);
-        } else {
-            const ShellBlockNorms& dnb =
-                (dnorms_beta != nullptr)
-                    ? *dnorms_beta
-                    : (local_b = compute_shell_block_norms(basis, Db_or_d_Db));
-            std::vector<double> sum_pair(dna.pair_l1.size(), 0.0);
-            std::vector<double> sum_row(dna.row_l1_max.size(), 0.0);
-            for (std::size_t idx = 0; idx < sum_pair.size(); ++idx) {
-                sum_pair[idx] = dna.pair_l1[idx] + dnb.pair_l1[idx];
-            }
-            for (std::size_t idx = 0; idx < sum_row.size(); ++idx) {
-                sum_row[idx] = dna.row_l1_max[idx] + dnb.row_l1_max[idx];
-                if (sum_row[idx] > global_l1_max) global_l1_max = sum_row[idx];
-            }
-            ws_impl.d_pair_max.upload(sum_pair.data(), sum_pair.size(), stream);
-            ws_impl.d_row_max.upload(sum_row.data(), sum_row.size(), stream);
-        }
-        if (!(global_l1_max > 0.0)) return;
-    } else {
-        // Pure device-resident shell L1 norms (zero stream sync!)
-        const int nsh = basis.nshells();
-        const std::size_t n2 = static_cast<std::size_t>(nsh) * static_cast<std::size_t>(nsh);
-        if (n2 == 0) return;
-        ws_impl.d_pair_max.ensure(n2, stream);
-        ws_impl.d_row_max.ensure(static_cast<std::size_t>(nsh), stream);
-        launch_compute_device_shell_l1_norms(
-            nsh, nbf, 1u, bcache.d_shells.data(), d_Da_ptr,
-            has_beta ? d_Db_ptr : nullptr,
-            ws_impl.d_pair_max.data(), ws_impl.d_row_max.data(),
-            nullptr, stream);
-    }
+    double* d_out_ptr = io_is_device ? out_or_d_out : scope.zero<double>(out_elems);
 
     constexpr int kMaxTaskChunk = 262144;
-    ws_impl.d_tasks.ensure(static_cast<std::size_t>(kMaxTaskChunk), stream);
-    ws_impl.d_task_count.ensure(1u, stream);
+    QuartetTask* d_tasks = scope.alloc<QuartetTask>(static_cast<std::size_t>(kMaxTaskChunk));
+    unsigned int* d_task_count = scope.alloc<unsigned int>(1u);
 
     const int max_nc = gpu_ncart(std::max(0, bcache.max_l));
     const std::size_t max_ncart4 =
@@ -2687,15 +2627,16 @@ void run_general_4c_energy_deriv_uhf_range(
         static_cast<std::size_t>(kMaxTaskChunk),
         ws_impl.multi_processor_count,
         max_y_stride + 3u * max_ncart4);
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_y_stride, stream);
-    ws_impl.d_block_cart_scratch.ensure(
-        static_cast<std::size_t>(eval_blocks) * 2u * max_ncart4, stream);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_ncart4, stream);
+    double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_y_stride);
+    double* d_cart =
+        scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * 2u * max_ncart4);
+    double* d_xform = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_ncart4);
 
     const bool use_schwarz_deriv =
         bcache.cached_has_schwarz && (eff_cutoff > 0.0) &&
         ((deriv_order == 1) ? bcache.cached_has_deriv1_schwarz : bcache.cached_has_deriv2_schwarz);
-    const double half_eff = 0.5 * eff_cutoff;
+    // Match `deriv1.cu` (`0.5 * eff_cutoff`) and `deriv2.cu` (`eff_cutoff / 16.0`)
+    const double half_eff = (deriv_order == 1) ? (0.5 * eff_cutoff) : (eff_cutoff / 16.0);
     const double abs_ps = std::abs(ev.prescaled_by());
     const double abs_j = std::abs(j_scale);
     const double abs_k = std::abs(k_scale);
@@ -2721,7 +2662,7 @@ void run_general_4c_energy_deriv_uhf_range(
                 const int bw_cnt = std::min(bra_step, n_bra - bw);
                 for (int kw = 0; kw < n_ket; kw += ket_step) {
                     const int kw_cnt = std::min(ket_step, n_ket - kw);
-                    ws_impl.d_task_count.zero(1u, stream);
+                    scope.memset_zero(d_task_count, 1u);
                     const int win_tot = bw_cnt * kw_cnt;
                     const unsigned int scr_blks =
                         static_cast<unsigned int>((win_tot + 255) / 256);
@@ -2733,17 +2674,17 @@ void run_general_4c_energy_deriv_uhf_range(
                         ket_off, kw, kw_cnt,
                         bra_pair_begin, bra_pair_end,
                         bcache.nshells,
-                        ws_impl.d_pair_max.data(),
+                        inputs.d_pair_max,
                         abs_j, abs_k,
                         use_schwarz_deriv, deriv_order, half_eff, abs_ps,
-                        ws_impl.d_tasks.data(),
-                        ws_impl.d_task_count.data());
+                        d_tasks,
+                        d_task_count);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
                     if (deriv_order == 1) {
                         gen_4c_deriv1_uhf_kernel<<<eval_blocks, kGen4cBlockThreads, 0, stream>>>(
-                            ws_impl.d_tasks.data(),
-                            ws_impl.d_task_count.data(),
+                            d_tasks,
+                            d_task_count,
                             la, lb, lc, ld,
                             bcache.d_shells.data(),
                             bcache.d_shell_pairs.data(),
@@ -2753,17 +2694,17 @@ void run_general_4c_energy_deriv_uhf_range(
                             ev.prescaled_by(),
                             *ws_impl.tables,
                             nbf, natoms,
-                            d_Da_ptr, d_Db_ptr,
-                            ws_impl.d_sym_flags.data(),
+                            inputs.d_Da, inputs.d_Db,
+                            d_sym_flags,
                             j_scale, k_scale,
-                            ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                            ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                            ws_impl.d_block_xform_scratch.data(),
+                            d_vrr, max_y_stride,
+                            d_cart, max_ncart4,
+                            d_xform,
                             d_out_ptr);
                     } else {
                         gen_4c_deriv2_uhf_kernel<<<eval_blocks, kGen4cBlockThreads, 0, stream>>>(
-                            ws_impl.d_tasks.data(),
-                            ws_impl.d_task_count.data(),
+                            d_tasks,
+                            d_task_count,
                             la, lb, lc, ld,
                             bcache.d_shells.data(),
                             bcache.d_shell_pairs.data(),
@@ -2773,12 +2714,12 @@ void run_general_4c_energy_deriv_uhf_range(
                             ev.prescaled_by(),
                             *ws_impl.tables,
                             nbf, natoms,
-                            d_Da_ptr, d_Db_ptr,
-                            ws_impl.d_sym_flags.data(),
+                            inputs.d_Da, inputs.d_Db,
+                            d_sym_flags,
                             j_scale, k_scale,
-                            ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                            ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                            ws_impl.d_block_xform_scratch.data(),
+                            d_vrr, max_y_stride,
+                            d_cart, max_ncart4,
+                            d_xform,
                             d_out_ptr);
                     }
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
@@ -2788,11 +2729,7 @@ void run_general_4c_energy_deriv_uhf_range(
     }
 
     if (!io_is_device) {
-        if (deriv_order == 1) {
-            ws_impl.d_grad.download(out_or_d_out, out_elems, stream);
-        } else {
-            ws_impl.d_hess.download(out_or_d_out, out_elems, stream);
-        }
+        scope.copy_d2h(out_or_d_out, d_out_ptr, out_elems);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
@@ -2940,18 +2877,19 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
         ev.schwarz_bounds(), (eff_cutoff > 0.0) && definite_sign,
         0.0, 0.0, 0.0, stream, (eff_cutoff > 0.0) ? 1 : 0, &ev);
 
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
     std::vector<std::uint8_t> h_sym(ndens, 1u);
     for (std::size_t dm = 0; dm < ndens; ++dm) {
         h_sym[dm] = is_exact_symmetric_host_matrix(D_batch + dm * mat_elems, nbf) ? 1u : 0u;
     }
-    ws_impl.d_sym_flags.upload(h_sym.data(), ndens, stream);
-    ws_impl.d_D.upload(D_batch, d_elems, stream);
-    ws_impl.d_pair_max.upload(env.pair_l1.data(), env.pair_l1.size(), stream);
-    ws_impl.d_row_max.upload(env.row_l1_max.data(), env.row_l1_max.size(), stream);
+    const std::uint8_t* d_sym_flags = scope.upload(h_sym.data(), ndens);
+    const double* d_D = scope.upload(D_batch, d_elems);
+    const double* d_pair_max = scope.upload(env.pair_l1.data(), env.pair_l1.size());
+    const double* d_row_max = scope.upload(env.row_l1_max.data(), env.row_l1_max.size());
 
     constexpr int kMaxTaskChunk = 262144;
-    ws_impl.d_tasks.ensure(static_cast<std::size_t>(kMaxTaskChunk), stream);
-    ws_impl.d_task_count.ensure(1u, stream);
+    QuartetTask* d_tasks = scope.alloc<QuartetTask>(static_cast<std::size_t>(kMaxTaskChunk));
+    unsigned int* d_task_count = scope.alloc<unsigned int>(1u);
 
     const int max_nc = gpu_ncart(std::max(0, bcache.max_l));
     const std::size_t max_ncart4 =
@@ -2963,11 +2901,11 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
         static_cast<std::size_t>(kMaxTaskChunk),
         ws_impl.multi_processor_count,
         max_y_stride + 11u * max_ncart4);
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(eval_blocks) * max_y_stride, stream);
-    ws_impl.d_block_cart_scratch.ensure(
-        static_cast<std::size_t>(eval_blocks) * 9u * max_ncart4, stream);
-    ws_impl.d_block_xform_scratch.ensure(
-        static_cast<std::size_t>(eval_blocks) * 2u * max_ncart4, stream);
+    double* d_vrr = scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * max_y_stride);
+    double* d_cart =
+        scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * 9u * max_ncart4);
+    double* d_xform =
+        scope.alloc<double>(static_cast<std::size_t>(eval_blocks) * 2u * max_ncart4);
 
     const bool use_schwarz_d1 =
         bcache.cached_has_schwarz && bcache.cached_has_deriv1_schwarz && (eff_cutoff > 0.0);
@@ -2976,13 +2914,16 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
 
     const std::size_t max_coords_per_win = std::max<std::size_t>(
         1u, kMaxGen4cChunkDoubles / std::max<std::size_t>(1u, ndens * mat_elems));
+    const std::size_t max_win_tot = ndens * std::min(sub_nc, max_coords_per_win) * mat_elems;
+    double* d_J = want_j ? scope.alloc<double>(max_win_tot) : nullptr;
+    double* d_K = want_k ? scope.alloc<double>(max_win_tot) : nullptr;
 
     for (std::size_t c0 = coord_begin; c0 < coord_end; c0 += max_coords_per_win) {
         const std::size_t c1 = std::min(coord_end, c0 + max_coords_per_win);
         const std::size_t win_nc = c1 - c0;
         const std::size_t win_tot = ndens * win_nc * mat_elems;
-        if (want_j) ws_impl.d_J.zero(win_tot, stream);
-        if (want_k) ws_impl.d_K.zero(win_tot, stream);
+        if (want_j) scope.memset_zero(d_J, win_tot);
+        if (want_k) scope.memset_zero(d_K, win_tot);
 
         for (int b_bra = 0; b_bra < kNumAmBuckets; ++b_bra) {
             const int n_bra = bcache.bucket_counts[static_cast<std::size_t>(b_bra)];
@@ -3005,7 +2946,7 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
                     const int bw_cnt = std::min(bra_step, n_bra - bw);
                     for (int kw = 0; kw < n_ket; kw += ket_step) {
                         const int kw_cnt = std::min(ket_step, n_ket - kw);
-                        ws_impl.d_task_count.zero(1u, stream);
+                        scope.memset_zero(d_task_count, 1u);
                         const int win_pairs = bw_cnt * kw_cnt;
                         const unsigned int scr_blks =
                             static_cast<unsigned int>((win_pairs + 255) / 256);
@@ -3016,20 +2957,20 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
                             ket_off, kw, kw_cnt,
                             0u, num_pairs,
                             bcache.nshells,
-                            ws_impl.d_pair_max.data(),
-                            ws_impl.d_row_max.data(),
+                            d_pair_max,
+                            d_row_max,
                             env.global_l1_max,
                             nullptr,
                             want_j, want_k,
                             use_schwarz_d1, /*is_deriv1=*/true,
                             eff_cutoff, abs_ps,
-                            ws_impl.d_tasks.data(),
-                            ws_impl.d_task_count.data());
+                            d_tasks,
+                            d_task_count);
                         LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
                         gen_4c_fock_deriv1_batch_kernel<<<eval_blocks, kGen4cBlockThreads, 0, stream>>>(
-                            ws_impl.d_tasks.data(),
-                            ws_impl.d_task_count.data(),
+                            d_tasks,
+                            d_task_count,
                             la, lb, lc, ld,
                             bcache.d_shells.data(),
                             bcache.d_shell_pairs.data(),
@@ -3039,13 +2980,13 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
                             ev.prescaled_by(),
                             *ws_impl.tables,
                             nbf, ndens, c0, c1,
-                            ws_impl.d_D.data(),
-                            ws_impl.d_sym_flags.data(),
-                            ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                            ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                            ws_impl.d_block_xform_scratch.data(),
-                            want_j ? ws_impl.d_J.data() : nullptr,
-                            want_k ? ws_impl.d_K.data() : nullptr);
+                            d_D,
+                            d_sym_flags,
+                            d_vrr, max_y_stride,
+                            d_cart, max_ncart4,
+                            d_xform,
+                            d_J,
+                            d_K);
                         LIBAOINT_CUDA_CHECK(cudaGetLastError());
                     }
                 }
@@ -3054,14 +2995,13 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
 
         if (want_j) {
             launch_symmetrize_folded_fock_batch(
-                ndens * win_nc, nbf, ws_impl.d_J.data(), nullptr, stream);
+                ndens * win_nc, nbf, d_J, nullptr, stream);
         }
         if (want_k) {
             for (std::size_t dm = 0; dm < ndens; ++dm) {
                 if (h_sym[dm] != 0u) {
                     launch_symmetrize_folded_fock_batch(
-                        win_nc, nbf,
-                        ws_impl.d_K.data() + dm * win_nc * mat_elems, nullptr, stream);
+                        win_nc, nbf, d_K + dm * win_nc * mat_elems, nullptr, stream);
                 }
             }
         }
@@ -3071,25 +3011,66 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
             const std::size_t src_off = dm * win_nc * mat_elems;
             const std::size_t copy_len = win_nc * mat_elems;
             if (want_j) {
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                    J_deriv_batch_out + dst_off,
-                    ws_impl.d_J.data() + src_off,
-                    copy_len * sizeof(double),
-                    cudaMemcpyDeviceToHost,
-                    stream));
+                scope.copy_d2h(J_deriv_batch_out + dst_off, d_J + src_off, copy_len);
             }
             if (want_k) {
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                    K_deriv_batch_out + dst_off,
-                    ws_impl.d_K.data() + src_off,
-                    copy_len * sizeof(double),
-                    cudaMemcpyDeviceToHost,
-                    stream));
+                scope.copy_d2h(K_deriv_batch_out + dst_off, d_K + src_off, copy_len);
             }
         }
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
+
+namespace {
+
+void launch_gen_4c_mo_stage1_batch(
+    GpuScratchScope& batch_scope,
+    const DeviceBasisCache& bcache,
+    const GpuWorkspaceImpl& ws_impl,
+    int nterms,
+    double prescale,
+    const double* d_c3_ptr,
+    std::size_t r_len,
+    std::size_t nbf,
+    std::size_t max_y_stride,
+    std::size_t max_ncart4,
+    const std::vector<Gen4cBraBatchMeta>& metas,
+    const std::vector<Gen4cMoStage1Task>& s1_tasks,
+    std::size_t m_rows,
+    Gen4cBraBatchMeta*& d_metas_out,
+    double*& d_Q1_out)
+{
+    cudaStream_t stream = batch_scope.stream();
+    d_Q1_out = batch_scope.zero<double>(m_rows * nbf);
+    d_metas_out = batch_scope.upload(metas.data(), metas.size());
+    if (s1_tasks.empty()) return;
+
+    const Gen4cMoStage1Task* d_s1_tasks =
+        batch_scope.upload(s1_tasks.data(), s1_tasks.size());
+    const unsigned int blocks = choose_bounded_blocks(
+        s1_tasks.size(), ws_impl.multi_processor_count, max_y_stride + 2u * max_ncart4);
+    double* d_vrr =
+        batch_scope.alloc<double>(static_cast<std::size_t>(blocks) * max_y_stride);
+    double* d_cart =
+        batch_scope.alloc<double>(static_cast<std::size_t>(blocks) * max_ncart4);
+    double* d_xform =
+        batch_scope.alloc<double>(static_cast<std::size_t>(blocks) * max_ncart4);
+
+    gen_4c_mo_stage1_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
+        d_s1_tasks, static_cast<int>(s1_tasks.size()),
+        bcache.d_shells.data(), bcache.d_shell_pairs.data(),
+        bcache.d_prim_pairs.data(),
+        ws_impl.d_kernel_terms.data(), nterms,
+        prescale, *ws_impl.tables,
+        d_c3_ptr, r_len, nbf,
+        d_vrr, max_y_stride,
+        d_cart, max_ncart4,
+        d_xform,
+        d_Q1_out);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+}
+
+}  // namespace
 
 void general_contract_4c_half_transform_bra_shell_range_gpu(
     const Evaluator& ev,
@@ -3198,24 +3179,15 @@ void general_contract_4c_half_transform_bra_shell_range_gpu(
         static_cast<std::size_t>(gpu_num_hermite(2 * std::max(0, bcache.max_l))) *
         static_cast<std::size_t>(max_nc * max_nc);
 
-    double* d_out_target = half_out_or_d;
-    if (!io_is_device && out_elems <= kMaxGen4cChunkDoubles) {
-        ws_impl.d_df_out.zero(out_elems, stream);
-        d_out_target = ws_impl.d_df_out.data();
-    }
-
-    const std::size_t b_k2_all_max = [&]() {
-        if (!use_schwarz) return 1.0;
-        const std::vector<double> b_k2 =
-            compute_shell_mo_col_l1_max(basis, C_ket2_or_d, nmo_ket2, 0, nmo_ket2);
-        double m = 0.0;
-        for (const double v : b_k2) m = std::max(m, v);
-        return m;
-    }();
-    if (use_schwarz && !(b_k2_all_max > 0.0)) return;
     const std::vector<double> b_k2_all =
         use_schwarz ? compute_shell_mo_col_l1_max(basis, C_ket2_or_d, nmo_ket2, 0, nmo_ket2)
                     : std::vector<double>();
+    double b_k2_all_max = 1.0;
+    if (use_schwarz) {
+        b_k2_all_max = 0.0;
+        for (const double v : b_k2_all) b_k2_all_max = std::max(b_k2_all_max, v);
+        if (!(b_k2_all_max > 0.0)) return;
+    }
 
     const std::size_t r_tile = std::min<std::size_t>(nmo_ket1, 32u);
     const std::size_t s_tile = std::min<std::size_t>(nmo_ket2, 64u);
@@ -3224,6 +3196,10 @@ void general_contract_4c_half_transform_bra_shell_range_gpu(
         (8u * 1024u * 1024u) / std::max<std::size_t>(1u, r_tile * nbf));
 
     GpuScratchScope outer_scope(ws_impl.scratch_arena, stream);
+    double* d_out_target = half_out_or_d;
+    if (!io_is_device && out_elems <= kMaxGen4cChunkDoubles) {
+        d_out_target = outer_scope.zero<double>(out_elems);
+    }
     double* d_c3_sub_buf = outer_scope.alloc<double>(nbf * r_tile);
     double* d_c4_sub_buf = io_is_device ? nullptr : outer_scope.alloc<double>(nbf * s_tile);
 
@@ -3294,53 +3270,13 @@ void general_contract_4c_half_transform_bra_shell_range_gpu(
             if (metas.empty()) break;
 
             GpuScratchScope batch_scope(ws_impl.scratch_arena, stream);
-            const std::size_t q1_elems =
-                static_cast<std::size_t>(batch_ab_nbf) * r_len * nbf;
-            double* d_Q1 = batch_scope.alloc<double>(q1_elems);
-            LIBAOINT_CUDA_CHECK(
-                cudaMemsetAsync(d_Q1, 0, q1_elems * sizeof(double), stream));
-
-            Gen4cBraBatchMeta* d_metas =
-                batch_scope.alloc<Gen4cBraBatchMeta>(metas.size());
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                d_metas,
-                metas.data(),
-                metas.size() * sizeof(Gen4cBraBatchMeta),
-                cudaMemcpyHostToDevice,
-                stream));
-
-            if (!s1_tasks.empty()) {
-                Gen4cMoStage1Task* d_s1_tasks =
-                    batch_scope.alloc<Gen4cMoStage1Task>(s1_tasks.size());
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                    d_s1_tasks,
-                    s1_tasks.data(),
-                    s1_tasks.size() * sizeof(Gen4cMoStage1Task),
-                    cudaMemcpyHostToDevice,
-                    stream));
-                const unsigned int blocks = choose_bounded_blocks(
-                    s1_tasks.size(), ws_impl.multi_processor_count,
-                    max_y_stride + 2u * max_ncart4);
-                ws_impl.d_block_vrr_scratch.ensure(
-                    static_cast<std::size_t>(blocks) * max_y_stride, stream);
-                ws_impl.d_block_cart_scratch.ensure(
-                    static_cast<std::size_t>(blocks) * max_ncart4, stream);
-                ws_impl.d_block_xform_scratch.ensure(
-                    static_cast<std::size_t>(blocks) * max_ncart4, stream);
-
-                gen_4c_mo_stage1_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
-                    d_s1_tasks, static_cast<int>(s1_tasks.size()),
-                    bcache.d_shells.data(), bcache.d_shell_pairs.data(),
-                    bcache.d_prim_pairs.data(),
-                    ws_impl.d_kernel_terms.data(), nterms,
-                    ev.prescaled_by(), *ws_impl.tables,
-                    d_c3_ptr, r_len, nbf,
-                    ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                    ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                    ws_impl.d_block_xform_scratch.data(),
-                    d_Q1);
-                LIBAOINT_CUDA_CHECK(cudaGetLastError());
-            }
+            const std::size_t m_rows = static_cast<std::size_t>(batch_ab_nbf) * r_len;
+            Gen4cBraBatchMeta* d_metas = nullptr;
+            double* d_Q1 = nullptr;
+            launch_gen_4c_mo_stage1_batch(
+                batch_scope, bcache, ws_impl, nterms, ev.prescaled_by(),
+                d_c3_ptr, r_len, nbf, max_y_stride, max_ncart4,
+                metas, s1_tasks, m_rows, d_metas, d_Q1);
 
             for (std::size_t s0 = 0; s0 < nmo_ket2; s0 += s_tile) {
                 GpuScratchScope s_scope(ws_impl.scratch_arena, stream);
@@ -3420,7 +3356,7 @@ void general_contract_4c_half_transform_bra_shell_range_gpu(
     }
 
     if (!io_is_device && out_elems <= kMaxGen4cChunkDoubles) {
-        ws_impl.d_df_out.download(half_out_or_d, out_elems, stream);
+        outer_scope.copy_d2h(half_out_or_d, d_out_target, out_elems);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
@@ -3559,6 +3495,8 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
 
     double* d_c1_sub_buf = outer_scope.alloc<double>(nbf * p_win_cap);
     double* d_c3_sub_buf = outer_scope.alloc<double>(nbf * r_tile);
+    double* d_eri_sub_buf =
+        io_is_device ? nullptr : outer_scope.alloc<double>(p_win_cap * qrs_stride);
 
     std::vector<double> f_bra(bcache.host_shell_pairs.size(), 1.0);
     std::vector<double> f_ket(bcache.host_shell_pairs.size(), 1.0);
@@ -3572,14 +3510,10 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
 
         double* d_eri_sub = io_is_device
             ? (eri_mo_out_or_d + (p_sub0 - p_begin) * qrs_stride)
-            : nullptr;
+            : d_eri_sub_buf;
         if (!io_is_device) {
-            ws_impl.d_df_out.zero(p_len * qrs_stride, stream);
-            d_eri_sub = ws_impl.d_df_out.data();
+            outer_scope.memset_zero(d_eri_sub_buf, p_len * qrs_stride);
         }
-
-        const std::size_t p_inner_cap = std::max<std::size_t>(
-            1u, (8u * 1024u * 1024u) / std::max<std::size_t>(1u, r_tile * s_tile * nbf));
 
         for (std::size_t r0 = 0; r0 < nmo_3; r0 += r_tile) {
             const std::size_t r_len = std::min(r_tile, nmo_3 - r0);
@@ -3599,6 +3533,8 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
                 nmo_4,
                 std::max<std::size_t>(
                     32u, (8u * 1024u * 1024u) / std::max<std::size_t>(1u, r_len * nbf)));
+            const std::size_t p_inner_cap = std::max<std::size_t>(
+                1u, (8u * 1024u * 1024u) / std::max<std::size_t>(1u, r_len * eff_s_tile * nbf));
 
             for (std::size_t s0 = 0; s0 < nmo_4; s0 += eff_s_tile) {
                 GpuScratchScope s_scope(ws_impl.scratch_arena, stream);
@@ -3721,51 +3657,12 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
                         GpuScratchScope batch_scope(ws_impl.scratch_arena, stream);
                         const std::size_t m_rows =
                             static_cast<std::size_t>(batch_ab_nbf) * r_len;
-                        double* d_Q1 = batch_scope.alloc<double>(m_rows * nbf);
-                        LIBAOINT_CUDA_CHECK(
-                            cudaMemsetAsync(d_Q1, 0, m_rows * nbf * sizeof(double), stream));
-
-                        Gen4cBraBatchMeta* d_metas =
-                            batch_scope.alloc<Gen4cBraBatchMeta>(metas.size());
-                        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                            d_metas,
-                            metas.data(),
-                            metas.size() * sizeof(Gen4cBraBatchMeta),
-                            cudaMemcpyHostToDevice,
-                            stream));
-
-                        if (!s1_tasks.empty()) {
-                            Gen4cMoStage1Task* d_s1_tasks =
-                                batch_scope.alloc<Gen4cMoStage1Task>(s1_tasks.size());
-                            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                                d_s1_tasks,
-                                s1_tasks.data(),
-                                s1_tasks.size() * sizeof(Gen4cMoStage1Task),
-                                cudaMemcpyHostToDevice,
-                                stream));
-                            const unsigned int blocks = choose_bounded_blocks(
-                                s1_tasks.size(), ws_impl.multi_processor_count,
-                                max_y_stride + 2u * max_ncart4);
-                            ws_impl.d_block_vrr_scratch.ensure(
-                                static_cast<std::size_t>(blocks) * max_y_stride, stream);
-                            ws_impl.d_block_cart_scratch.ensure(
-                                static_cast<std::size_t>(blocks) * max_ncart4, stream);
-                            ws_impl.d_block_xform_scratch.ensure(
-                                static_cast<std::size_t>(blocks) * max_ncart4, stream);
-
-                            gen_4c_mo_stage1_kernel<<<blocks, kGen4cBlockThreads, 0, stream>>>(
-                                d_s1_tasks, static_cast<int>(s1_tasks.size()),
-                                bcache.d_shells.data(), bcache.d_shell_pairs.data(),
-                                bcache.d_prim_pairs.data(),
-                                ws_impl.d_kernel_terms.data(), nterms,
-                                ev.prescaled_by(), *ws_impl.tables,
-                                d_c3_ptr, r_len, nbf,
-                                ws_impl.d_block_vrr_scratch.data(), max_y_stride,
-                                ws_impl.d_block_cart_scratch.data(), max_ncart4,
-                                ws_impl.d_block_xform_scratch.data(),
-                                d_Q1);
-                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                        }
+                        Gen4cBraBatchMeta* d_metas = nullptr;
+                        double* d_Q1 = nullptr;
+                        launch_gen_4c_mo_stage1_batch(
+                            batch_scope, bcache, ws_impl, nterms, ev.prescaled_by(),
+                            d_c3_ptr, r_len, nbf, max_y_stride, max_ncart4,
+                            metas, s1_tasks, m_rows, d_metas, d_Q1);
 
                         double* d_H_tilde = batch_scope.alloc<double>(m_rows * s_len);
                         launch_gpu_dgemm(
@@ -3809,9 +3706,10 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
         }
 
         if (!io_is_device) {
-            ws_impl.d_df_out.download(
+            outer_scope.copy_d2h(
                 eri_mo_out_or_d + (p_sub0 - p_begin) * qrs_stride,
-                p_len * qrs_stride, stream);
+                d_eri_sub_buf,
+                p_len * qrs_stride);
             LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         }
     }

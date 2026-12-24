@@ -294,18 +294,9 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_multipole_kerne
 
                 if (tid < 3) {
                     const int ax = tid;
-                    compute_overlap_1d_device<11>(
-                        la, jmax, sigma, wb_neg * ab[ax], wa_pos * ab[ax], s_mom[ax][0]);
-                    const double vbo = bo[ax];
-                    for (int n = 1; n <= order; ++n) {
-                        const int jlim = jmax - n;
-                        for (int i = 0; i <= la; ++i) {
-                            for (int j = 0; j <= jlim; ++j) {
-                                s_mom[ax][n][i][j] = std::fma(
-                                    vbo, s_mom[ax][n - 1][i][j], s_mom[ax][n - 1][i][j + 1]);
-                            }
-                        }
-                    }
+                    build_multipole_1d_axis_device(
+                        la, jmax, order, sigma, wb_neg * ab[ax], wa_pos * ab[ax], bo[ax],
+                        s_mom[ax]);
                 }
                 __syncthreads();
 
@@ -834,15 +825,9 @@ void compute_one_body_matrix_block(
 
     int cur_bra = bra_sh_begin;
     while (cur_bra < bra_sh_end) {
-        int next_bra = bra_sh_end;
-        if (!single_pass) {
-            next_bra = cur_bra + 1;
-            while (next_bra < bra_sh_end) {
-                const std::size_t rows = bra_basis.shell_range_nbf(cur_bra, next_bra + 1);
-                if (ncomp * rows * nbf_sub_ket > kMaxOneBodyDeviceDoubles) break;
-                ++next_bra;
-            }
-        }
+        const int next_bra = next_one_body_bra_chunk_end(
+            bra_basis, cur_bra, bra_sh_end, ncomp, nbf_sub_ket,
+            kMaxOneBodyDeviceDoubles, single_pass);
 
         const std::size_t chunk_bra_nbf = bra_basis.shell_range_nbf(cur_bra, next_bra);
         const std::size_t chunk_plane_elems = chunk_bra_nbf * nbf_sub_ket;
@@ -897,14 +882,13 @@ void compute_one_body_matrix_block(
             }
         }
 
+        GpuScratchScope chunk_scope(ws_impl.scratch_arena, stream);
         double* d_out_target = nullptr;
         if (out_is_device) {
             d_out_target = out;
-            LIBAOINT_CUDA_CHECK(
-                cudaMemsetAsync(d_out_target, 0, chunk_total_elems * sizeof(double), stream));
+            chunk_scope.memset_zero(d_out_target, chunk_total_elems);
         } else {
-            ws_impl.d_df_out.zero(chunk_total_elems, stream);
-            d_out_target = ws_impl.d_df_out.data();
+            d_out_target = chunk_scope.zero<double>(chunk_total_elems);
         }
 
         const std::size_t n_t1 = tier1_tasks.size();
@@ -914,37 +898,27 @@ void compute_one_body_matrix_block(
             all_tasks.reserve(n_t1 + n_t2);
             all_tasks.insert(all_tasks.end(), tier1_tasks.begin(), tier1_tasks.end());
             all_tasks.insert(all_tasks.end(), tier2_tasks.begin(), tier2_tasks.end());
-            ws_impl.d_one_body_tasks.upload(all_tasks.data(), all_tasks.size(), stream);
+            OneBodyPairTask* d_tasks = chunk_scope.upload(all_tasks.data(), all_tasks.size());
 
             if (family == Family::ovlp_kin) {
                 if (n_t1 > 0) {
                     const unsigned int grid = static_cast<unsigned int>(
                         (n_t1 + kOneBodyBlockThreads - 1u) / kOneBodyBlockThreads);
                     one_body_ovlp_kin_tier1_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                        ws_impl.d_one_body_tasks.data(),
-                        static_cast<int>(n_t1),
-                        is_kinetic,
-                        bra_cache.d_shells.data(),
-                        bra_cache.d_prims.data(),
-                        ket_cache.d_shells.data(),
-                        ket_cache.d_prims.data(),
-                        prescale, tables_view,
-                        nbf_sub_ket, d_out_target);
+                        d_tasks, static_cast<int>(n_t1), is_kinetic,
+                        bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                        ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                        prescale, tables_view, nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
                     const unsigned int grid = std::min(
                         static_cast<unsigned int>(n_t2), max_coop_blocks);
                     one_body_ovlp_kin_tier2_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                        ws_impl.d_one_body_tasks.data() + n_t1,
-                        static_cast<int>(n_t2),
-                        is_kinetic,
-                        bra_cache.d_shells.data(),
-                        bra_cache.d_prims.data(),
-                        ket_cache.d_shells.data(),
-                        ket_cache.d_prims.data(),
-                        prescale, tables_view,
-                        nbf_sub_ket, d_out_target);
+                        d_tasks + n_t1, static_cast<int>(n_t2), is_kinetic,
+                        bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                        ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                        prescale, tables_view, nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else if (family == Family::multipole) {
@@ -957,56 +931,38 @@ void compute_one_body_matrix_block(
                 double* scratch_ptr = nullptr;
                 if (need_per_blk > static_cast<std::size_t>(kFastMultipoleBufDoubles)) {
                     blk_stride = need_per_blk;
-                    ws_impl.d_block_cart_scratch.ensure(
-                        static_cast<std::size_t>(grid) * blk_stride, stream);
-                    scratch_ptr = ws_impl.d_block_cart_scratch.data();
+                    scratch_ptr = chunk_scope.alloc<double>(
+                        static_cast<std::size_t>(grid) * blk_stride);
                 }
                 one_body_multipole_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(n_t2),
-                    multipole_order,
-                    is_spherical_mp,
-                    mp_origin,
-                    bra_cache.d_shells.data(),
-                    bra_cache.d_prims.data(),
-                    ket_cache.d_shells.data(),
-                    ket_cache.d_prims.data(),
-                    prescale, tables_view,
-                    nbf_sub_ket, chunk_plane_elems,
-                    scratch_ptr, blk_stride,
-                    d_out_target);
+                    d_tasks, static_cast<int>(n_t2),
+                    multipole_order, is_spherical_mp, mp_origin,
+                    bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                    ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                    prescale, tables_view, nbf_sub_ket, chunk_plane_elems,
+                    scratch_ptr, blk_stride, d_out_target);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             } else if (family == Family::nuclear) {
                 if (n_t1 > 0) {
                     const unsigned int grid = static_cast<unsigned int>(
                         (n_t1 + kOneBodyBlockThreads - 1u) / kOneBodyBlockThreads);
                     one_body_nuclear_tier1_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                        ws_impl.d_one_body_tasks.data(),
-                        static_cast<int>(n_t1),
-                        bra_cache.d_shells.data(),
-                        bra_cache.d_prims.data(),
-                        ket_cache.d_shells.data(),
-                        ket_cache.d_prims.data(),
-                        ws_impl.charge_cache.d_charges.data(),
-                        active_ncharges,
-                        rsh, prescale, tables_view,
-                        nbf_sub_ket, d_out_target);
+                        d_tasks, static_cast<int>(n_t1),
+                        bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                        ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                        ws_impl.charge_cache.d_charges.data(), active_ncharges,
+                        rsh, prescale, tables_view, nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
                 if (n_t2 > 0) {
                     const unsigned int grid = std::min(
                         static_cast<unsigned int>(n_t2), max_coop_blocks);
                     one_body_nuclear_tier2_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                        ws_impl.d_one_body_tasks.data() + n_t1,
-                        static_cast<int>(n_t2),
-                        bra_cache.d_shells.data(),
-                        bra_cache.d_prims.data(),
-                        ket_cache.d_shells.data(),
-                        ket_cache.d_prims.data(),
-                        ws_impl.charge_cache.d_charges.data(),
-                        active_ncharges,
-                        rsh, prescale, tables_view,
-                        nbf_sub_ket, d_out_target);
+                        d_tasks + n_t1, static_cast<int>(n_t2),
+                        bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                        ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                        ws_impl.charge_cache.d_charges.data(), active_ncharges,
+                        rsh, prescale, tables_view, nbf_sub_ket, d_out_target);
                     LIBAOINT_CUDA_CHECK(cudaGetLastError());
                 }
             } else {
@@ -1017,42 +973,25 @@ void compute_one_body_matrix_block(
                 double* scratch_ptr = nullptr;
                 if (max_tier2_cart_sz > kFastOpVopCartLimit) {
                     blk_stride = static_cast<std::size_t>(4 * max_tier2_cart_sz);
-                    ws_impl.d_block_cart_scratch.ensure(
-                        static_cast<std::size_t>(grid) * blk_stride, stream);
-                    scratch_ptr = ws_impl.d_block_cart_scratch.data();
+                    scratch_ptr = chunk_scope.alloc<double>(
+                        static_cast<std::size_t>(grid) * blk_stride);
                 }
                 one_body_opvop_kernel<<<grid, kOneBodyBlockThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(n_t2),
-                    bra_cache.d_shells.data(),
-                    bra_cache.d_prims.data(),
-                    ket_cache.d_shells.data(),
-                    ket_cache.d_prims.data(),
-                    ws_impl.charge_cache.d_charges.data(),
-                    active_ncharges,
-                    rsh, prescale, tables_view,
-                    nbf_sub_ket, chunk_plane_elems,
-                    scratch_ptr, blk_stride,
-                    d_out_target);
+                    d_tasks, static_cast<int>(n_t2),
+                    bra_cache.d_shells.data(), bra_cache.d_prims.data(),
+                    ket_cache.d_shells.data(), ket_cache.d_prims.data(),
+                    ws_impl.charge_cache.d_charges.data(), active_ncharges,
+                    rsh, prescale, tables_view, nbf_sub_ket, chunk_plane_elems,
+                    scratch_ptr, blk_stride, d_out_target);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
         }
 
         if (!out_is_device) {
-            const std::size_t dst_row_off = bf_chunk_base - bf_bra_base;
-            if (single_pass) {
-                ws_impl.d_df_out.download(out, chunk_total_elems, stream);
-            } else {
-                for (std::size_t m = 0; m < ncomp; ++m) {
-                    LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                        out + m * mat_elems + dst_row_off * nbf_sub_ket,
-                        ws_impl.d_df_out.data() + m * chunk_plane_elems,
-                        chunk_plane_elems * sizeof(double),
-                        cudaMemcpyDeviceToHost,
-                        stream));
-                }
-            }
-            LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+            download_one_body_bra_chunk(
+                chunk_scope, out, d_out_target, ncomp, mat_elems,
+                bf_chunk_base - bf_bra_base, nbf_sub_ket,
+                chunk_plane_elems, chunk_total_elems, single_pass, stream);
         }
 
         cur_bra = next_bra;

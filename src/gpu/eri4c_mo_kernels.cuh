@@ -119,30 +119,9 @@ LIBAOINT_GPU_HOST_DEVICE inline const double* transform_4c_4axis_scaled_serial_d
 }
 
 // ---------------------------------------------------------------------------
-// Scatter helpers for `compute4c_block` (`d0`: 1 set, `d1`: 9 -> 12 sets,
+// Scatter helpers for `compute4c_block` (`d1`: 9 -> 12 sets,
 // `d2`: 45 -> 78 sets) for a single canonical element `elem_idx` (`a, b, c, d`).
 // ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void scatter_4c_elem_d0_device(
-    const Eri4cBlockTask& task,
-    int a, int b, int c, int d,
-    double val,
-    std::size_t n2,
-    std::size_t n3,
-    std::size_t n4,
-    double* __restrict__ d_out) noexcept
-{
-    for (int m = 0; m < task.n_dests; ++m) {
-        const bool swap_bra = (task.orient[m] & 1u) != 0u;
-        const bool swap_ket = (task.orient[m] & 2u) != 0u;
-        const auto i1 = static_cast<std::size_t>(task.r1[m] + (swap_bra ? b : a));
-        const auto i2 = static_cast<std::size_t>(task.r2[m] + (swap_bra ? a : b));
-        const auto i3 = static_cast<std::size_t>(task.r3[m] + (swap_ket ? d : c));
-        const auto i4 = static_cast<std::size_t>(task.r4[m] + (swap_ket ? c : d));
-        const std::size_t dst_off = ((i1 * n2 + i2) * n3 + i3) * n4 + i4;
-        d_out[dst_off] = val;
-    }
-}
-
 LIBAOINT_GPU_HOST_DEVICE inline void scatter_4c_elem_d1_device(
     const Eri4cBlockTask& task,
     int a, int b, int c, int d,
@@ -203,10 +182,8 @@ LIBAOINT_GPU_HOST_DEVICE inline void scatter_4c_elem_d2_device(
     std::size_t chunk_vol,
     double* __restrict__ d_out) noexcept
 {
-    double dst_off_arr[4];
     int slot_map_arr[4][4];
     std::size_t dst_offs[4]{0, 0, 0, 0};
-    (void)dst_off_arr;
 
     for (int m = 0; m < task.n_dests; ++m) {
         const bool swap_bra = (task.orient[m] & 1u) != 0u;
@@ -337,166 +314,10 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE void eval_4c_1d_kept3_d1_d2_de
 
 // ---------------------------------------------------------------------------
 // Serial host/device Tier-1 / reference evaluators for `compute4c_block`
-// (`d0`, `d1`, `d2`).
-//   - `d0`: `cart_buf` size `>= ncart4`, `xform_buf` size `>= ncart4`
+// (`d1`, `d2`).
 //   - `d1`: `cart_buf` size `>= 9 * ncart4`, `xform_buf` size `>= ncart4`
 //   - `d2`: `cart_buf` size `>= 45 * ncart4`, `xform_buf` size `>= ncart4`
 // ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d0_serial_device(
-    const Eri4cBlockTask& task,
-    const GpuShellData* __restrict__ bra_shells,
-    const GpuShellPairEntry* __restrict__ bra_pairs,
-    const GpuRysPreparedPair* __restrict__ bra_prim_pairs,
-    const GpuShellData* __restrict__ ket_shells,
-    const GpuShellPairEntry* __restrict__ ket_pairs,
-    const GpuRysPreparedPair* __restrict__ ket_prim_pairs,
-    const GpuRshParams& rsh,
-    double prescale,
-    const GpuMathTablesView& tables,
-    std::size_t n2,
-    std::size_t n3,
-    std::size_t n4,
-    double* __restrict__ cart_buf,
-    double* __restrict__ xform_buf,
-    double* __restrict__ vrr_buf,
-    double* __restrict__ d_out) noexcept
-{
-    const GpuShellPairEntry bp_entry = bra_pairs[task.bra_pair_idx];
-    const GpuShellPairEntry kp_entry = ket_pairs[task.ket_pair_idx];
-    const GpuShellData si = bra_shells[bp_entry.i];
-    const GpuShellData sj = bra_shells[bp_entry.j];
-    const GpuShellData sk = ket_shells[kp_entry.i];
-    const GpuShellData sl = ket_shells[kp_entry.j];
-
-    const int la = si.l;
-    const int lb = sj.l;
-    const int lc = sk.l;
-    const int ld = sl.l;
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
-    const int nc = gpu_ncart(lc);
-    const int nd = gpu_ncart(ld);
-    const int ncart4 = na * nb * nc * nd;
-    const int nroots = (la + lb + lc + ld) / 2 + 1;
-
-    for (int idx = 0; idx < ncart4; ++idx) cart_buf[idx] = 0.0;
-
-    const int s_b = la + 1;
-    const int s_c = (lb + 1) * s_b;
-    const int s_d = (lc + 1) * s_c;
-    const int prod_l1 = (ld + 1) * s_d;
-    double* Ix = vrr_buf;
-    double* Iy = vrr_buf + prod_l1;
-    double* Iz = vrr_buf + 2 * prod_l1;
-
-    double t2_arr[2 * kGpuRysNMax];
-    double prefW_arr[2 * kGpuRysNMax];
-
-    const GpuRysPreparedPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
-    const GpuRysPreparedPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
-
-    for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
-        const GpuRysPreparedPair bp = bra_pp[ib];
-        for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-            const GpuRysPreparedPair kp = ket_pp[ik];
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
-            for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    std::fma(-cpx[0], tr, bp.minus_first[0]),
-                    std::fma(-cpx[0], tr, bp.minus_second[0]),
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    std::fma(-cpx[1], tr, bp.minus_first[1]),
-                    std::fma(-cpx[1], tr, bp.minus_second[1]),
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    std::fma(-cpx[2], tr, bp.minus_first[2]),
-                    std::fma(-cpx[2], tr, bp.minus_second[2]),
-                    b10, b00, bp01, Iz);
-
-                int out_idx = 0;
-                for (int ia = 0; ia < na; ++ia) {
-                    const GpuCcaComp ca = gpu_cca_component(la, ia);
-                    for (int ib_c = 0; ib_c < nb; ++ib_c) {
-                        const GpuCcaComp cb = gpu_cca_component(lb, ib_c);
-                        const int bx = cb.lx * s_b + ca.lx;
-                        const int by = cb.ly * s_b + ca.ly;
-                        const int bz = cb.lz * s_b + ca.lz;
-                        for (int ic = 0; ic < nc; ++ic) {
-                            const GpuCcaComp cc = gpu_cca_component(lc, ic);
-                            for (int id = 0; id < nd; ++id, ++out_idx) {
-                                const GpuCcaComp cd = gpu_cca_component(ld, id);
-                                const double vx = Ix[cd.lx * s_d + cc.lx * s_c + bx];
-                                const double vy = Iy[cd.ly * s_d + cc.ly * s_c + by];
-                                const double vz = Iz[cd.lz * s_d + cc.lz * s_c + bz];
-                                cart_buf[out_idx] = std::fma(vx * vy, vz, cart_buf[out_idx]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    const double* eri_out = transform_4c_4axis_scaled_serial_device(
-        la, lb, lc, ld,
-        static_cast<GpuAxisMode>(si.axis_mode),
-        static_cast<GpuAxisMode>(sj.axis_mode),
-        static_cast<GpuAxisMode>(sk.axis_mode),
-        static_cast<GpuAxisMode>(sl.axis_mode),
-        prescale, *tables.fused_xform, cart_buf, xform_buf);
-
-    int elem_idx = 0;
-    for (int a = 0; a < si.dim_out; ++a) {
-        for (int b = 0; b < sj.dim_out; ++b) {
-            for (int c = 0; c < sk.dim_out; ++c) {
-                for (int d = 0; d < sl.dim_out; ++d, ++elem_idx) {
-                    scatter_4c_elem_d0_device(
-                        task, a, b, c, d, eri_out[elem_idx], n2, n3, n4, d_out);
-                }
-            }
-        }
-    }
-}
-
 LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d1_serial_device(
     const Eri4cBlockTask& task,
     const GpuShellData* __restrict__ bra_shells,

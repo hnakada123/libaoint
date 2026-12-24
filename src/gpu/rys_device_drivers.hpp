@@ -43,6 +43,35 @@ void rys_or_general_compute3c_block_gpu(
     Workspace& ws,
     double cutoff);
 
+void launch_df3c_block_deriv_chunk_gpu(
+    int deriv,
+    bool is_xs_xx,
+    const BasisContext& aux_basis,
+    const BasisContext& obs_basis,
+    int aux_beg,
+    int aux_end,
+    int aux_full_beg,
+    int obs1_beg,
+    int obs1_end,
+    int obs2_beg,
+    int obs2_end,
+    std::size_t bf_aux_base,
+    std::size_t bf_obs1_base,
+    std::size_t bf_obs2_base,
+    const SchwarzBounds* sb,
+    ScreeningMethod scr_method,
+    bool use_ln_scr,
+    double eff_cutoff,
+    double ln_cut,
+    const double* aux_ln_est,
+    const GpuRshParams& rsh,
+    double prescale,
+    std::size_t n2,
+    std::size_t n3,
+    std::size_t chunk_vol,
+    double* d_dst,
+    Workspace& ws);
+
 void rys_or_general_compute4c_block_gpu(
     const Evaluator& ev,
     int s1_begin,
@@ -57,6 +86,35 @@ void rys_or_general_compute4c_block_gpu(
     bool out_is_device,
     Workspace& ws,
     double cutoff);
+
+void launch_eri4c_block_deriv_gpu(
+    int deriv,
+    const BasisContext& bra_basis,
+    const BasisContext& ket_basis,
+    bool same_ctx,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    int s4_begin,
+    int s4_end,
+    std::size_t n1,
+    std::size_t n2,
+    std::size_t n3,
+    std::size_t n4,
+    std::size_t nsets,
+    const SchwarzBounds* sb,
+    ScreeningMethod scr_method,
+    bool use_ln_scr,
+    double eff_cutoff,
+    double ln_cut,
+    const GpuRshParams& rsh,
+    double prescale,
+    double* out_or_d_out,
+    bool out_is_device,
+    Workspace& ws);
 
 void rys_or_general_contract_fock_batch_range_gpu(
     const Evaluator& ev,

@@ -1278,10 +1278,12 @@ void test_phase7_2c_and_1body_deriv_gpu()
         const std::vector<Shell> aux_sh = {
             Shell({1.5, 0.45}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}}),
             Shell({1.1},       {{1, false, {1.0}}},      {{0.8, -0.3, 0.4}}),
+            Shell({0.95},      {{2, true,  {1.0}}},      {{-0.2, -0.5, 0.6}}),
             Shell({0.85},      {{3, true,  {1.0}}},      {{-0.5, 0.7, -0.2}}),
             Shell({0.65},      {{5, true,  {1.0}}},      {{0.4, 0.5, 0.9}}),
         };
-        const std::vector<int> aux_atoms{0, 1, 2, 0};
+        const std::vector<int> aux_atoms{0, 1, 2, 2, 0};
+        const int nsh_aux = static_cast<int>(aux_sh.size());
         const BasisContext aux_ctx(aux_sh, aux_atoms);
         const std::size_t naux = aux_ctx.nbf();
         const std::size_t ncoords = static_cast<std::size_t>(3 * aux_ctx.natoms());
@@ -1295,14 +1297,14 @@ void test_phase7_2c_and_1body_deriv_gpu()
             ev.set(SHGShellOrdering_Gaussian).prescale_by(1.1);
             const std::size_t nsets = ev.nshellsets();
             std::vector<double> got_blk(nsets * naux * naux, 0.0);
-            gpu::compute2c_block(ev, 0, 4, 0, 4, got_blk.data(), gpu_ws);
+            gpu::compute2c_block(ev, 0, nsh_aux, 0, nsh_aux, got_blk.data(), gpu_ws);
 
             std::vector<double> tile(ev.max_buffer_size(), 0.0);
             const auto& sh2bf = aux_ctx.shell2bf();
-            for (int p = 0; p < 4; ++p) {
+            for (int p = 0; p < nsh_aux; ++p) {
                 const std::size_t np = aux_ctx.shell_size(p);
                 const std::size_t bfp = sh2bf[static_cast<std::size_t>(p)];
-                for (int q = 0; q < 4; ++q) {
+                for (int q = 0; q < nsh_aux; ++q) {
                     const std::size_t nq = aux_ctx.shell_size(q);
                     const std::size_t bfq = sh2bf[static_cast<std::size_t>(q)];
                     (void)ev.compute2c(p, q, tile.data(), cpu_ws);
@@ -1322,10 +1324,10 @@ void test_phase7_2c_and_1body_deriv_gpu()
             if (deriv == 1) {
                 std::vector<double> g_gpu(ncoords, 0.0), g_ref(ncoords, 0.0);
                 gpu::contract_2c_deriv1(ev, D_aux.data(), g_gpu.data(), gpu_ws);
-                for (int p = 0; p < 4; ++p) {
+                for (int p = 0; p < nsh_aux; ++p) {
                     const int ap = aux_ctx.shell_atom(p);
                     const std::size_t np = aux_ctx.shell_size(p), bfp = sh2bf[static_cast<std::size_t>(p)];
-                    for (int q = 0; q < 4; ++q) {
+                    for (int q = 0; q < nsh_aux; ++q) {
                         const int aq = aux_ctx.shell_atom(q);
                         const std::size_t nq = aux_ctx.shell_size(q), bfq = sh2bf[static_cast<std::size_t>(q)];
                         for (std::size_t a = 0; a < np; ++a) {
@@ -1347,10 +1349,10 @@ void test_phase7_2c_and_1body_deriv_gpu()
             } else {
                 std::vector<double> h_gpu(ncoords * ncoords, 0.0), h_ref(ncoords * ncoords, 0.0);
                 gpu::contract_2c_deriv2(ev, D_aux.data(), h_gpu.data(), gpu_ws);
-                for (int p = 0; p < 4; ++p) {
+                for (int p = 0; p < nsh_aux; ++p) {
                     const int ap = aux_ctx.shell_atom(p);
                     const std::size_t np = aux_ctx.shell_size(p), bfp = sh2bf[static_cast<std::size_t>(p)];
-                    for (int q = 0; q < 4; ++q) {
+                    for (int q = 0; q < nsh_aux; ++q) {
                         const int aq = aux_ctx.shell_atom(q);
                         const std::size_t nq = aux_ctx.shell_size(q), bfq = sh2bf[static_cast<std::size_t>(q)];
                         const int atoms_pq[2] = {ap, aq};
@@ -5034,6 +5036,138 @@ void test_options_v2_unified_contractions_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_step1_audit_bugfix_regressions_gpu()
+{
+    using namespace libaoint;
+
+    gpu::Workspace gws;
+    libaoint_test::Stats st;
+
+    // 1. General 4c half-transform (`Operator::yukawa`) with small C_ket2
+    //    (all shell column L1 norms < 1.0, regressing the `std::size_t` truncation bug).
+    {
+        const Shell s0({1.4, 0.35}, {{0, false, {0.6, 0.5}}}, {{0.0, 0.0, 0.0}});
+        const Shell p1({0.8}, {{1, false, {1.0}}}, {{0.9, -0.4, 0.5}});
+        const BasisContext obs(std::vector<Shell>{s0, p1}, std::vector<int>{0, 1});
+        const std::size_t nbf = obs.nbf();
+        const std::size_t n1 = 2u, n2 = 2u;
+
+        std::vector<double> C1(nbf * n1, 0.0), C2(nbf * n2, 0.0);
+        for (std::size_t r = 0; r < nbf; ++r) {
+            for (std::size_t c = 0; c < n1; ++c) {
+                C1[r * n1 + c] = 0.05 * static_cast<double>((r + 1) * (c + 1));
+            }
+            for (std::size_t c = 0; c < n2; ++c) {
+                // Keep per-shell L1 norm strictly < 0.3 < 1.0
+                C2[r * n2 + c] = 0.02 * static_cast<double>(r + 2 * c + 1);
+            }
+        }
+
+        Evaluator ev_yuk(obs, Operator::stg_x_coulomb, 0, 0.0, 0.75);
+        std::vector<double> half_gpu(nbf * nbf * n1 * n2, 0.0);
+        gpu::contract_4c_half_transform(
+            ev_yuk, C1.data(), n1, C2.data(), n2, half_gpu.data(), gws, 1e-12);
+
+        // Build exact reference from full 4c block
+        std::vector<double> eri(nbf * nbf * nbf * nbf, 0.0);
+        gpu::compute4c_block(
+            ev_yuk, 0, obs.nshells(), 0, obs.nshells(),
+            0, obs.nshells(), 0, obs.nshells(), eri.data(), gws, 0.0);
+        std::vector<double> half_ref(nbf * nbf * n1 * n2, 0.0);
+        double max_abs_ref = 0.0;
+        for (std::size_t a = 0; a < nbf; ++a) {
+            for (std::size_t b = 0; b < nbf; ++b) {
+                for (std::size_t p = 0; p < n1; ++p) {
+                    for (std::size_t q = 0; q < n2; ++q) {
+                        double acc = 0.0;
+                        for (std::size_t c = 0; c < nbf; ++c) {
+                            const double c1 = C1[c * n1 + p];
+                            for (std::size_t d = 0; d < nbf; ++d) {
+                                acc += eri[((a * nbf + b) * nbf + c) * nbf + d] * c1 * C2[d * n2 + q];
+                            }
+                        }
+                        half_ref[((a * nbf + b) * n1 + p) * n2 + q] = acc;
+                        max_abs_ref = std::max(max_abs_ref, std::abs(acc));
+                    }
+                }
+            }
+        }
+        st.check(max_abs_ref > 1e-5 ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                 "general 4c half_transform small-C2 reference is non-zero");
+        for (std::size_t idx = 0; idx < half_gpu.size(); ++idx) {
+            st.check(half_gpu[idx], half_ref[idx], 1e-12, 1e-11,
+                     "general 4c half_transform small-C2 (<1.0 L1 norm)");
+        }
+    }
+
+    // 2. NaN and overlap validation in `contract_fock_deriv1` and `contract_1body_deriv1`
+    {
+        const Shell s0({1.2}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        const Shell p1({0.7}, {{1, false, {1.0}}}, {{1.0, 0.2, -0.3}});
+        const BasisContext obs(std::vector<Shell>{s0, p1}, std::vector<int>{0, 1});
+        const std::size_t nbf = obs.nbf();
+        const std::size_t nc = 3u * static_cast<std::size_t>(obs.natoms());
+        std::vector<double> D_nan(nbf * nbf, 0.1);
+        D_nan[2] = std::numeric_limits<double>::quiet_NaN();
+
+        Evaluator ev4_d1(obs, Operator::coulomb, 1, 0.0);
+        std::vector<double> Jd(nc * nbf * nbf, 0.0), Kd(nc * nbf * nbf, 0.0);
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_fock_deriv1(ev4_d1, D_nan.data(), Jd.data(), Kd.data(), gws); },
+            "contract_fock_deriv1 rejects NaN density");
+
+        Evaluator ev1_d1(obs, Operator::overlap, 1, 0.0);
+        std::vector<double> g_sentinel(nc, 42.5);
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_1body_deriv1(ev1_d1, D_nan.data(), g_sentinel.data(), gws); },
+            "contract_1body_deriv1 rejects NaN density");
+        for (std::size_t i = 0; i < nc; ++i) {
+            st.check(g_sentinel[i], 42.5, 0.0, 0.0,
+                     "contract_1body_deriv1 preserves out_buf on NaN validation error");
+        }
+
+        std::vector<double> overlap_buf(std::max(nbf * nbf, nc), 0.1);
+        expect_throws<std::invalid_argument>(
+            [&] { gpu::contract_1body_deriv1(ev1_d1, overlap_buf.data(), overlap_buf.data(), gws); },
+            "contract_1body_deriv1 rejects overlapping D and grad_out");
+    }
+
+    // 3. General 2c `deriv1` & `deriv2` with large |D_aux| and strict cutoff
+    //    (verifies screening weights by |D_aux|, never dropping pairs on unweighted `ln`).
+    {
+        const Shell s0({1.2}, {{0, false, {1.0}}}, {{0.0, 0.0, 0.0}});
+        const Shell s1({1.1}, {{0, false, {1.0}}}, {{10.0, 0.0, 0.0}});
+        const BasisContext aux(std::vector<Shell>{s0, s1}, std::vector<int>{0, 1});
+        const std::size_t naux = aux.nbf();
+        const std::size_t nc = 3u * static_cast<std::size_t>(aux.natoms());
+        std::vector<double> D_aux(naux * naux, 1.0e8);
+
+        Evaluator ev2_d1(aux, Operator::stg_x_coulomb, 1, 0.0, 2.2, BraKet::xs_xs);
+        Evaluator ev2_d2(aux, Operator::stg_x_coulomb, 2, 0.0, 2.2, BraKet::xs_xs);
+
+        std::vector<double> g_ref(nc, 0.0), g_scr(nc, 0.0);
+        gpu::contract_2c_deriv1(ev2_d1, D_aux.data(), g_ref.data(), gws, 0.0);
+        gpu::contract_2c_deriv1(ev2_d1, D_aux.data(), g_scr.data(), gws, 1e-8);
+        st.check(std::abs(g_ref[0]) > 1e-5 ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                 "general 2c deriv1 large-D_aux signal > 1e-5");
+        for (std::size_t i = 0; i < nc; ++i) {
+            st.check(g_scr[i], g_ref[i], 1e-12, 1e-11,
+                     "general 2c deriv1 large-D_aux screening preserves pair");
+        }
+
+        std::vector<double> h_ref(nc * nc, 0.0), h_scr(nc * nc, 0.0);
+        gpu::contract_2c_deriv2(ev2_d2, D_aux.data(), h_ref.data(), gws, 0.0);
+        gpu::contract_2c_deriv2(ev2_d2, D_aux.data(), h_scr.data(), gws, 1e-8);
+        for (std::size_t i = 0; i < nc * nc; ++i) {
+            st.check(h_scr[i], h_ref[i], 1e-11, 1e-10,
+                     "general 2c deriv2 large-D_aux screening preserves pair");
+        }
+    }
+
+    st.report("GPU Step 1 Audit Bugfix Regressions");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -5068,6 +5202,7 @@ int main()
     test_phase18_4c_block_and_mo_transform_gpu();
     test_complete_coverage_operators_blocks_schwarz_gpu();
     test_options_v2_unified_contractions_gpu();
+    test_step1_audit_bugfix_regressions_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

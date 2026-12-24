@@ -558,15 +558,11 @@ void run_pair_schwarz_norms_impl(
         stream));
     ws_impl.d_kernel_terms.upload(terms, static_cast<std::size_t>(nterms), stream);
 
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride, stream);
-    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    double* d_y_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * y_stride);
+    double* d_cart_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * cart_stride);
+    double* d_xform_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * cart_stride);
 
-    double* d_dst = out_or_d_out;
-    if (!out_is_device) {
-        ws_impl.d_df_out.ensure(npairs, stream);
-        d_dst = ws_impl.d_df_out.data();
-    }
+    double* d_dst = out_is_device ? out_or_d_out : scope.alloc<double>(npairs);
 
     gpu_pair_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
         d_tasks,
@@ -576,16 +572,14 @@ void run_pair_schwarz_norms_impl(
         ws_impl.d_kernel_terms.data(),
         nterms,
         *ws_impl.tables,
-        ws_impl.d_block_vrr_scratch.data(),
-        y_stride,
-        ws_impl.d_block_cart_scratch.data(),
-        cart_stride,
-        ws_impl.d_block_xform_scratch.data(),
+        d_y_scr, y_stride,
+        d_cart_scr, cart_stride,
+        d_xform_scr,
         d_dst);
     LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
     if (!out_is_device) {
-        ws_impl.d_df_out.download(out_or_d_out, npairs, stream);
+        scope.copy_d2h(out_or_d_out, d_dst, npairs);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         for (std::size_t idx = 0; idx < npairs; ++idx) {
             if (!std::isfinite(out_or_d_out[idx])) {
@@ -668,15 +662,12 @@ void run_aux_schwarz_norms_impl(
     const unsigned int blocks = choose_bounded_blocks(
         naux_sh, ws_impl.multi_processor_count, y_stride + 2u * cart_stride);
 
-    ws_impl.d_block_vrr_scratch.ensure(static_cast<std::size_t>(blocks) * y_stride, stream);
-    ws_impl.d_block_cart_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
-    ws_impl.d_block_xform_scratch.ensure(static_cast<std::size_t>(blocks) * cart_stride, stream);
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    double* d_y_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * y_stride);
+    double* d_cart_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * cart_stride);
+    double* d_xform_scr = scope.alloc<double>(static_cast<std::size_t>(blocks) * cart_stride);
 
-    double* d_dst = out_or_d_out;
-    if (!out_is_device) {
-        ws_impl.d_df_out.ensure(naux_sh, stream);
-        d_dst = ws_impl.d_df_out.data();
-    }
+    double* d_dst = out_is_device ? out_or_d_out : scope.alloc<double>(naux_sh);
 
     gpu_aux_schwarz_diag_kernel<<<blocks, kSchwarzBlockThreads, 0, stream>>>(
         ws_impl.aux_cache_b.d_shells.data(),
@@ -685,16 +676,14 @@ void run_aux_schwarz_norms_impl(
         ws_impl.d_kernel_terms.data(),
         nterms,
         *ws_impl.tables,
-        ws_impl.d_block_vrr_scratch.data(),
-        y_stride,
-        ws_impl.d_block_cart_scratch.data(),
-        cart_stride,
-        ws_impl.d_block_xform_scratch.data(),
+        d_y_scr, y_stride,
+        d_cart_scr, cart_stride,
+        d_xform_scr,
         d_dst);
     LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
     if (!out_is_device) {
-        ws_impl.d_df_out.download(out_or_d_out, naux_sh, stream);
+        scope.copy_d2h(out_or_d_out, d_dst, naux_sh);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
         for (std::size_t p = 0; p < naux_sh; ++p) {
             if (!std::isfinite(out_or_d_out[p])) {

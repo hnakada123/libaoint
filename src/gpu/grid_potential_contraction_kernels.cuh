@@ -8,13 +8,6 @@
 //   - `accumulate_grid_point_from_phi0_device`: contracts active `Phi0` entries
 //     at a single grid point `R_g` (`d0`: ESP, `d1`: 3-component `d/dR_g`,
 //     `d2`: 6-component upper-triangle `d^2/dR_g^2`, scaled by `weight_g`).
-//   - `contract_grid_from_grids_pair_serial_device`: contracts weighted grid
-//     points `sum_g w_g R_{tuv}` into symmetric `[nbf x nbf]` matrix `V_out`.
-//   - `contract_grid_deriv1_atoms_pair_serial_device` and
-//     `contract_grid_deriv2_atoms_pair_serial_device`: contracts weighted grid
-//     points with `D` into QM nuclear `grad_atoms_out` (`[3 * natoms]`),
-//     `hess_atoms_out` (`[(3 * natoms)^2]`), and optional cross Hessian
-//     `hess_atom_grid_out` (`[(3 * natoms) * (3 * ngrids)]`).
 
 #pragma once
 
@@ -25,59 +18,6 @@
 #include <cstdint>
 
 namespace libaoint::gpu::detail {
-
-// ---------------------------------------------------------------------------
-// Serial non-atomic Hermite `Phi` accumulation for single-thread execution
-// ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void accumulate_hermite_phi_serial_device(
-    const GpuCcaComp& ca_c,
-    const GpuCcaComp& cb_c,
-    int dx_ord,
-    int dy_ord,
-    int dz_ord,
-    double weight,
-    const double* __restrict__ Ex,
-    const GpuNuclearDerivAxis1e& px,
-    const double* __restrict__ Ey,
-    const GpuNuclearDerivAxis1e& py,
-    const double* __restrict__ Ez,
-    const GpuNuclearDerivAxis1e& pz,
-    const ::libaoint::detail::GpuHermiteTables12& H,
-    double* __restrict__ phi_out) noexcept
-{
-    if (weight == 0.0) return;
-    const int ix = ca_c.lx, jx = cb_c.lx;
-    const int iy = ca_c.ly, jy = cb_c.ly;
-    const int iz = ca_c.lz, jz = cb_c.lz;
-    const int tmax = ix + jx + dx_ord;
-    const int umax = iy + jy + dy_ord;
-    const int vmax = iz + jz + dz_ord;
-
-    double ex_v[13], ey_v[13], ez_v[13];
-    for (int t = 0; t <= tmax; ++t) {
-        ex_v[t] = nuclear_e_deriv_at_device(Ex, px, dx_ord, ix, jx, t);
-    }
-    for (int u = 0; u <= umax; ++u) {
-        ey_v[u] = nuclear_e_deriv_at_device(Ey, py, dy_ord, iy, jy, u);
-    }
-    for (int v = 0; v <= vmax; ++v) {
-        ez_v[v] = nuclear_e_deriv_at_device(Ez, pz, dz_ord, iz, jz, v);
-    }
-
-    for (int t = 0; t <= tmax; ++t) {
-        const double wx = weight * ex_v[t];
-        if (wx == 0.0) continue;
-        for (int u = 0; u <= umax; ++u) {
-            const double wxy = wx * ey_v[u];
-            if (wxy == 0.0) continue;
-            const short* idx_z = H.index[t][u];
-            for (int v = 0; v <= vmax; ++v) {
-                const int h = idx_z[v];
-                phi_out[h] = std::fma(wxy, ez_v[v], phi_out[h]);
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Projects one primitive pair `(alpha, ca, beta, cb)` with Cartesian weight
@@ -147,7 +87,7 @@ LIBAOINT_GPU_HOST_DEVICE inline bool build_prim_pair_phi0_serial_device(
             if (w == 0.0) continue;
             nonzero = true;
             const GpuCcaComp cb_c = gpu_cca_component(lb, ib);
-            accumulate_hermite_phi_serial_device(
+            accumulate_hermite_phi_elem_device<false>(
                 ca_c, cb_c, 0, 0, 0, w, Ex, px, Ey, py, Ez, pz, H, phi0_out);
         }
     }

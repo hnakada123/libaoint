@@ -12,6 +12,7 @@
 
 #include "libaoint/evaluator.h"
 
+#include "ao_transform.cuh"
 #include "device_tables.cuh"
 #include "fock_types.cuh"
 
@@ -53,6 +54,75 @@ LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_num_multipoles(int order) noexcept
     return (order + 1) * (order + 2) * (order + 3) / 6;
 }
 
+inline std::size_t one_body_base_ncomp(Operator oper) noexcept
+{
+    switch (oper) {
+    case Operator::overlap:
+    case Operator::kinetic:
+    case Operator::nuclear:
+    case Operator::erf_nuclear:
+    case Operator::erfc_nuclear:
+    case Operator::erfx_nuclear:
+        return 1u;
+    case Operator::emultipole1:
+    case Operator::opVop:
+        return 4u;
+    case Operator::emultipole2:
+        return 10u;
+    case Operator::emultipole3:
+        return 20u;
+    case Operator::sphemultipole:
+        return 25u;
+    default:
+        return 0u;
+    }
+}
+
+inline int next_one_body_bra_chunk_end(
+    const BasisContext& bra_basis,
+    int cur_bra,
+    int bra_sh_end,
+    std::size_t nsets,
+    std::size_t nbf_sub_ket,
+    std::size_t max_device_doubles,
+    bool single_pass)
+{
+    if (single_pass) return bra_sh_end;
+    int next_bra = cur_bra + 1;
+    while (next_bra < bra_sh_end) {
+        const std::size_t rows = bra_basis.shell_range_nbf(cur_bra, next_bra + 1);
+        if (nsets * rows * nbf_sub_ket > max_device_doubles) break;
+        ++next_bra;
+    }
+    return next_bra;
+}
+
+inline void download_one_body_bra_chunk(
+    GpuScratchScope& chunk_scope,
+    double* out,
+    const double* d_out_target,
+    std::size_t nsets,
+    std::size_t mat_elems,
+    std::size_t dst_row_off,
+    std::size_t nbf_sub_ket,
+    std::size_t chunk_plane_elems,
+    std::size_t chunk_total_elems,
+    bool single_pass,
+    cudaStream_t stream)
+{
+    if (single_pass) {
+        chunk_scope.copy_d2h(out, d_out_target, chunk_total_elems);
+    } else {
+        for (std::size_t s = 0; s < nsets; ++s) {
+            chunk_scope.copy_d2h(
+                out + s * mat_elems + dst_row_off * nbf_sub_ket,
+                d_out_target + s * chunk_plane_elems,
+                chunk_plane_elems);
+        }
+    }
+    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+}
+
 // ---------------------------------------------------------------------------
 // 1D Obara-Saika overlap & Hermite E^{ij}_t recurrences (`LIBAOINT_GPU_HOST_DEVICE`)
 // ---------------------------------------------------------------------------
@@ -81,38 +151,25 @@ LIBAOINT_GPU_HOST_DEVICE inline void compute_overlap_1d_device(
     }
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline void compute_e_coeffs_1d_device(
+// 1D electric-multipole moment table `M[n][i][j]` (`n = 0..order`) along one
+// Cartesian axis via the shift recurrence `M[n][i][j] = (B - O)*M[n-1][i][j] + M[n-1][i][j+1]`.
+LIBAOINT_GPU_HOST_DEVICE inline void build_multipole_1d_axis_device(
     int imax,
     int jmax,
-    int stride_t,
+    int order,
     double sigma,
     double xpa,
     double xpb,
-    double* __restrict__ E) noexcept
+    double vbo,
+    double (&M_ax)[5][7][11]) noexcept
 {
-    const int stride_i = (jmax + 1) * stride_t;
-    auto idx = [stride_i, stride_t](int i, int j, int t) noexcept {
-        return i * stride_i + j * stride_t + t;
-    };
-
-    E[idx(0, 0, 0)] = 1.0;
-    for (int i = 0; i < imax; ++i) {
-        for (int t = 0; t <= i + 1; ++t) {
-            double val = 0.0;
-            if (t > 0) val += sigma * E[idx(i, 0, t - 1)];
-            if (t <= i) val += xpa * E[idx(i, 0, t)];
-            if (t + 1 <= i) val += static_cast<double>(t + 1) * E[idx(i, 0, t + 1)];
-            E[idx(i + 1, 0, t)] = val;
-        }
-    }
-    for (int i = 0; i <= imax; ++i) {
-        for (int j = 0; j < jmax; ++j) {
-            for (int t = 0; t <= i + j + 1; ++t) {
-                double val = 0.0;
-                if (t > 0) val += sigma * E[idx(i, j, t - 1)];
-                if (t <= i + j) val += xpb * E[idx(i, j, t)];
-                if (t + 1 <= i + j) val += static_cast<double>(t + 1) * E[idx(i, j, t + 1)];
-                E[idx(i, j + 1, t)] = val;
+    compute_overlap_1d_device<11>(imax, jmax, sigma, xpa, xpb, M_ax[0]);
+    for (int n = 1; n <= order; ++n) {
+        const int jlim = jmax - n;
+        for (int i = 0; i <= imax; ++i) {
+            for (int j = 0; j <= jlim; ++j) {
+                M_ax[n][i][j] = std::fma(
+                    vbo, M_ax[n - 1][i][j], M_ax[n - 1][i][j + 1]);
             }
         }
     }
@@ -186,73 +243,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void transform_and_scatter_1e_serial_device(
 }
 
 #if defined(__CUDACC__) || defined(__CUDA__)
-__device__ inline void transform_1e_axis_block_device(
-    int l,
-    GpuAxisMode mode,
-    int outer,
-    int inner,
-    double scale,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    const double* __restrict__ src,
-    double* __restrict__ dst) noexcept
-{
-    const int dim_in = gpu_ncart(l);
-    const int dim_out = gpu_axis_output_dim(l, mode);
-
-    if (l == 0 || mode == GpuAxisMode::xl_cartesian ||
-        (l == 1 && mode == GpuAxisMode::uniform_cartesian)) {
-        const int total = outer * dim_in * inner;
-        if (scale == 1.0) {
-            if (src != dst) {
-                for (int idx = static_cast<int>(threadIdx.x);
-                     idx < total;
-                     idx += kOneBodyBlockThreads) {
-                    dst[idx] = src[idx];
-                }
-            }
-        } else {
-            for (int idx = static_cast<int>(threadIdx.x);
-                 idx < total;
-                 idx += kOneBodyBlockThreads) {
-                dst[idx] = scale * src[idx];
-            }
-        }
-        return;
-    }
-
-    if (mode == GpuAxisMode::uniform_cartesian) {
-        const double* corr = ftab.corr[l].data();
-        const int total = outer * dim_in * inner;
-        for (int idx = static_cast<int>(threadIdx.x);
-             idx < total;
-             idx += kOneBodyBlockThreads) {
-            const int c = (idx / inner) % dim_in;
-            dst[idx] = (scale * corr[c]) * src[idx];
-        }
-        return;
-    }
-
-    const auto& csr =
-        (mode == GpuAxisMode::pure_gaussian) ? ftab.csr_gauss[l] : ftab.csr_std[l];
-    const int total_out = outer * dim_out * inner;
-    for (int idx = static_cast<int>(threadIdx.x);
-         idx < total_out;
-         idx += kOneBodyBlockThreads) {
-        const int in = idx % inner;
-        const int tmp = idx / inner;
-        const int r = tmp % dim_out;
-        const int o = tmp / dim_out;
-        const double* s_blk = src + o * dim_in * inner;
-        const int p0 = csr.row_ptr[r];
-        const int p1 = csr.row_ptr[r + 1];
-        double sum = 0.0;
-        for (int p = p0; p < p1; ++p) {
-            sum = std::fma(csr.vals[p], s_blk[csr.cols[p] * inner + in], sum);
-        }
-        dst[idx] = scale * sum;
-    }
-}
-
 __device__ inline void transform_and_scatter_1e_block_device(
     const OneBodyPairTask& task,
     int la,
@@ -268,42 +258,10 @@ __device__ inline void transform_and_scatter_1e_block_device(
     double* __restrict__ s_buf1,
     double* __restrict__ d_plane) noexcept
 {
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
-
-    const bool xform_b =
-        !(lb == 0 || mb == GpuAxisMode::xl_cartesian ||
-          (lb == 1 && mb == GpuAxisMode::uniform_cartesian));
-    const bool xform_a =
-        !(la == 0 || ma == GpuAxisMode::xl_cartesian ||
-          (la == 1 && ma == GpuAxisMode::uniform_cartesian));
-
-    double* cur = s_buf0;
-    double* nxt = s_buf1;
-    int cur_b = nb;
-    bool scaled = false;
-
-    if (xform_b) {
-        transform_1e_axis_block_device(lb, mb, na, 1, prescale, ftab, cur, nxt);
-        __syncthreads();
-        cur_b = dim_b;
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (xform_a) {
-        transform_1e_axis_block_device(
-            la, ma, 1, cur_b, scaled ? 1.0 : prescale, ftab, cur, nxt);
-        __syncthreads();
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
+    const double* cur = block_transform_2axis_scaled_device(
+        la, lb, ma, mb, prescale, ftab, s_buf0, s_buf1);
 
     const int total_out = dim_a * dim_b;
-    const double final_scale = scaled ? 1.0 : prescale;
     const auto row0 = static_cast<std::size_t>(task.row_off);
     const auto col0 = static_cast<std::size_t>(task.col_off);
 
@@ -312,7 +270,7 @@ __device__ inline void transform_and_scatter_1e_block_device(
          idx += kOneBodyBlockThreads) {
         const int a = idx / dim_b;
         const int b = idx % dim_b;
-        const double val = final_scale * cur[idx];
+        const double val = cur[idx];
         d_plane[(row0 + static_cast<std::size_t>(a)) * nbf_sub_ket +
                 (col0 + static_cast<std::size_t>(b))] = val;
         if (task.mirror_row_off >= 0) {

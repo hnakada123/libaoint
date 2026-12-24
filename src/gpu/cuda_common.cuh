@@ -38,6 +38,12 @@
 #define LIBAOINT_GPU_FORCEINLINE inline
 #endif
 
+#if defined(__NVCC__) || defined(__CUDA_ARCH__)
+#define LIBAOINT_GPU_NOINLINE __noinline__
+#else
+#define LIBAOINT_GPU_NOINLINE
+#endif
+
 namespace libaoint::gpu::detail {
 
 template <typename T>
@@ -47,6 +53,15 @@ LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE T gpu_ldg(const T* ptr) noexce
     return __ldg(ptr);
 #else
     return *ptr;
+#endif
+}
+
+LIBAOINT_GPU_HOST_DEVICE LIBAOINT_GPU_FORCEINLINE double gpu_rsqrt(double x) noexcept
+{
+#if defined(__CUDA_ARCH__)
+    return ::rsqrt(x);
+#else
+    return 1.0 / std::sqrt(x);
 #endif
 }
 
@@ -518,10 +533,34 @@ public:
     {
         if (count == 0) return nullptr;
         T* ptr = alloc<T>(count);
+        copy_h2d(ptr, host_src, count);
+        return ptr;
+    }
+
+    template <typename T>
+    void copy_h2d(T* d_dst, const T* host_src, std::size_t count) const
+    {
+        if (count == 0) return;
         ScopedCudaDevice guard(arena_.device_id());
         LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-            ptr, host_src, count * sizeof(T), cudaMemcpyHostToDevice, stream_));
-        return ptr;
+            d_dst, host_src, count * sizeof(T), cudaMemcpyHostToDevice, stream_));
+    }
+
+    template <typename T>
+    void copy_d2h(T* host_dst, const T* d_src, std::size_t count) const
+    {
+        if (count == 0) return;
+        ScopedCudaDevice guard(arena_.device_id());
+        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+            host_dst, d_src, count * sizeof(T), cudaMemcpyDeviceToHost, stream_));
+    }
+
+    template <typename T>
+    void memset_zero(T* d_dst, std::size_t count) const
+    {
+        if (count == 0) return;
+        ScopedCudaDevice guard(arena_.device_id());
+        LIBAOINT_CUDA_CHECK(cudaMemsetAsync(d_dst, 0, count * sizeof(T), stream_));
     }
 
     cudaStream_t stream() const noexcept { return stream_; }

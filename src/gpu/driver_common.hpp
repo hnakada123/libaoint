@@ -134,6 +134,94 @@ inline void validate_shell_block_norms(
     validate_shell_block_norms_values(dn, caller);
 }
 
+inline ShellBlockNorms combine_uhf_shell_block_norms(
+    const BasisContext& basis,
+    const ShellBlockNorms& dn_a,
+    const ShellBlockNorms& dn_b,
+    const char* caller)
+{
+    const int nsh = basis.nshells();
+    const auto n = static_cast<std::size_t>(nsh);
+    ShellBlockNorms dn;
+    dn.nshells = nsh;
+    dn.nbf = basis.nbf();
+    dn.pair_max.resize(n * n);
+    dn.pair_l1.resize(n * n);
+    dn.row_max.assign(n, 0.0);
+    dn.row_l1_max.assign(n, 0.0);
+    dn.global_max = 0.0;
+    dn.global_l1_max = 0.0;
+    for (std::size_t idx = 0; idx < n * n; ++idx) {
+        dn.pair_max[idx] = dn_a.pair_max[idx] + dn_b.pair_max[idx];
+        dn.pair_l1[idx] = dn_a.pair_l1[idx] + dn_b.pair_l1[idx];
+        if (!std::isfinite(dn.pair_max[idx]) || !std::isfinite(dn.pair_l1[idx])) {
+            throw std::overflow_error(
+                std::string(caller) + ": envelope ShellBlockNorms overflowed");
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        double rmax = 0.0;
+        double rl1 = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            rmax = std::max(rmax, dn.pair_max[i * n + j]);
+            rl1 = std::max(rl1, dn.pair_l1[i * n + j]);
+        }
+        dn.row_max[i] = rmax;
+        dn.row_l1_max[i] = rl1;
+        dn.global_max = std::max(dn.global_max, rmax);
+        dn.global_l1_max = std::max(dn.global_l1_max, rl1);
+    }
+    return dn;
+}
+
+struct AmBucketStats {
+    std::array<double, kNumAmBuckets> avg_npp{};
+    std::array<int, kNumAmBuckets> max_dim{};
+    std::array<int, kNumAmBuckets> max_d1{};
+    std::array<int, kNumAmBuckets> max_d2{};
+    std::array<std::size_t, kNumAmBuckets> min_tri{};
+    std::array<std::size_t, kNumAmBuckets> max_tri{};
+};
+
+inline AmBucketStats compute_am_bucket_stats(const DeviceBasisCache& bcache) noexcept
+{
+    AmBucketStats st{};
+    st.min_tri.fill(std::numeric_limits<std::size_t>::max());
+    st.max_tri.fill(0u);
+    for (int b = 0; b < kNumAmBuckets; ++b) {
+        const auto ub = static_cast<std::size_t>(b);
+        const int cnt = bcache.bucket_counts[ub];
+        if (cnt <= 0) continue;
+        const int off = bcache.bucket_offsets[ub];
+        std::size_t sum_npp = 0;
+        int mdim = 1;
+        int md1 = 0;
+        int md2 = 0;
+        std::size_t lo = std::numeric_limits<std::size_t>::max();
+        std::size_t hi = 0u;
+        for (int idx = 0; idx < cnt; ++idx) {
+            const auto& pe = bcache.host_shell_pairs[static_cast<std::size_t>(off + idx)];
+            sum_npp += static_cast<std::size_t>(pe.nprim_pairs);
+            const int d1 = bcache.host_shells[static_cast<std::size_t>(pe.i)].dim_out;
+            const int d2 = bcache.host_shells[static_cast<std::size_t>(pe.j)].dim_out;
+            if (d1 > md1) md1 = d1;
+            if (d2 > md2) md2 = d2;
+            const int d12 = d1 * d2;
+            if (d12 > mdim) mdim = d12;
+            const auto tr = static_cast<std::size_t>(pe.tri_idx);
+            if (tr < lo) lo = tr;
+            if (tr > hi) hi = tr;
+        }
+        st.avg_npp[ub] = static_cast<double>(sum_npp) / static_cast<double>(cnt);
+        st.max_dim[ub] = mdim;
+        st.max_d1[ub] = md1;
+        st.max_d2[ub] = md2;
+        st.min_tri[ub] = lo;
+        st.max_tri[ub] = hi;
+    }
+    return st;
+}
+
 inline double sq_dist3(const std::array<double, 3>& a, const std::array<double, 3>& b) noexcept
 {
     const double dx = a[0] - b[0];

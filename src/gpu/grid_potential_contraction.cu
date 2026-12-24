@@ -523,14 +523,14 @@ __global__ __launch_bounds__(kGridContractThreads) void grid_deriv1_atoms_coop_k
                     if (w == 0.0) continue;
                     const GpuCcaComp ca_c = gpu_cca_component(la, idx / nb);
                     const GpuCcaComp cb_c = gpu_cca_component(lb, idx % nb);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phi0);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 1, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[0]);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 1, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[1]);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 0, 1, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[2]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phi0);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 1, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[0]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 1, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[1]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 0, 1, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[2]);
                 }
 
                 double my_r_sum[kMaxNHerm];
@@ -741,18 +741,18 @@ __global__ __launch_bounds__(kGridContractThreads) void grid_deriv2_atoms_coop_k
                     if (w == 0.0) continue;
                     const GpuCcaComp ca_c = gpu_cca_component(la, idx / nb);
                     const GpuCcaComp cb_c = gpu_cca_component(lb, idx % nb);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phi0);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 1, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[0]);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 1, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[1]);
-                    accumulate_nuclear_hermite_phi_elem_device(
-                        lb, ca_c, cb_c, 0, 0, 1, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[2]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phi0);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 1, 0, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[0]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 1, 0, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[1]);
+                    accumulate_hermite_phi_elem_device<true>(
+                        ca_c, cb_c, 0, 0, 1, w, s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiX[2]);
                     if (d_hess_atoms != nullptr) {
                         for (int uv = 0; uv < 6; ++uv) {
-                            accumulate_nuclear_hermite_phi_elem_device(
-                                lb, ca_c, cb_c, kDx2[uv], kDy2[uv], kDz2[uv], w,
+                            accumulate_hermite_phi_elem_device<true>(
+                                ca_c, cb_c, kDx2[uv], kDy2[uv], kDz2[uv], w,
                                 s_e[0], px, s_e[1], py, s_e[2], pz, H, s_phiXX[uv]);
                         }
                     }
@@ -956,12 +956,12 @@ void execute_phi0_to_grids_gpu(
     const auto& host_shells = ob_cache.host_shells;
     const auto& basis_shells = ctx.shells();
 
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
     const std::size_t max_chunk = std::min(kGridChunkPoints, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
-    if (weights_opt != nullptr) {
-        ws_impl.d_grid_weights.ensure(max_chunk, stream);
-    }
-    ws_impl.d_grid_out.ensure(n_comp * max_chunk, stream);
+    double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
+    double* d_grid_weights =
+        (weights_opt != nullptr) ? scope.alloc<double>(max_chunk) : nullptr;
+    double* d_grid_out = scope.alloc<double>(n_comp * max_chunk);
 
     // Stream waves of pre-projected non-zero primitive pairs (`<= 16 MB` per wave)
     std::vector<GpuGridPrimPhiMeta> wave_metas;
@@ -971,60 +971,48 @@ void execute_phi0_to_grids_gpu(
 
     std::vector<double> w_buf0(784), w_buf1(784), phi_tmp(455);
     int wave_max_l_ext = 0;
+    bool first_wave = true;
 
     auto flush_wave = [&]() {
         if (wave_metas.empty()) return;
-        ws_impl.d_grid_prim_meta.upload(wave_metas.data(), wave_metas.size(), stream);
-        ws_impl.d_grid_pool.upload(wave_phi_pool.data(), wave_phi_pool.size(), stream);
+        GpuScratchScope wave_scope(ws_impl.scratch_arena, stream);
+        GpuGridPrimPhiMeta* d_wave_metas =
+            wave_scope.upload(wave_metas.data(), wave_metas.size());
+        double* d_wave_pool =
+            wave_scope.upload(wave_phi_pool.data(), wave_phi_pool.size());
 
         for (std::size_t g0 = 0; g0 < ngrids; g0 += kGridChunkPoints) {
             const std::size_t chunk_n = std::min(kGridChunkPoints, ngrids - g0);
             const std::size_t chunk_elems = n_comp * chunk_n;
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grids_xyz.data(),
-                grids[g0].data(),
-                3u * chunk_n * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
+            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
             if (weights_opt != nullptr) {
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                    ws_impl.d_grid_weights.data(),
-                    weights_opt + g0,
-                    chunk_n * sizeof(double),
-                    cudaMemcpyHostToDevice,
-                    stream));
+                scope.copy_h2d(d_grid_weights, weights_opt + g0, chunk_n);
             }
-            // Upload current host slice (already zeroed before first wave) to accumulate across waves
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grid_out.data(),
-                out_grids + g0 * n_comp,
-                chunk_elems * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
+            if (first_wave) {
+                scope.memset_zero(d_grid_out, chunk_elems);
+            } else {
+                scope.copy_h2d(d_grid_out, out_grids + g0 * n_comp, chunk_elems);
+            }
 
             launch_grid_to_grids_eval_kernel(
                 wave_max_l_ext,
                 deriv_order,
-                ws_impl.d_grids_xyz.data(),
-                (weights_opt != nullptr) ? ws_impl.d_grid_weights.data() : nullptr,
+                d_grids_xyz,
+                d_grid_weights,
                 chunk_n,
-                ws_impl.d_grid_prim_meta.data(),
+                d_wave_metas,
                 wave_metas.size(),
-                ws_impl.d_grid_pool.data(),
+                d_wave_pool,
                 rsh,
                 tables_view,
-                ws_impl.d_grid_out.data(),
+                d_grid_out,
                 stream);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                out_grids + g0 * n_comp,
-                ws_impl.d_grid_out.data(),
-                chunk_elems * sizeof(double),
-                cudaMemcpyDeviceToHost,
-                stream));
+            scope.copy_d2h(out_grids + g0 * n_comp, d_grid_out, chunk_elems);
         }
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+        first_wave = false;
         wave_metas.clear();
         wave_phi_pool.clear();
         wave_max_l_ext = 0;
@@ -1043,7 +1031,7 @@ void execute_phi0_to_grids_gpu(
             load_1e_pair_weight_component_device(
                 i, j, sa.bf_offset, sa.dim_out, sb.bf_offset, sb.dim_out,
                 /*antisym_offdiag=*/false, D, nbf, w_buf0.data());
-            const double* w_cart = transform_1e_weight_transpose_serial_device(
+            const double* w_cart = transform_2axis_weight_transpose_serial_device(
                 sa.l, sb.l,
                 static_cast<GpuAxisMode>(sa.axis_mode),
                 static_cast<GpuAxisMode>(sb.axis_mode),
@@ -1204,12 +1192,13 @@ void contract_grid_potential_from_grids(
     detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
     if (pair_tasks.empty()) return;
 
-    ws_impl.d_one_body_tasks.upload(pair_tasks.data(), pair_tasks.size(), stream);
-    ws_impl.d_df_out.zero(mat_elems, stream);
+    detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+    double* d_V = scope.zero<double>(mat_elems);
 
     const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
-    ws_impl.d_grid_weights.ensure(max_chunk, stream);
+    double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
+    double* d_grid_weights = scope.alloc<double>(max_chunk);
 
     const int max_l0 = 2 * std::max(0, ob_cache.max_l);
     const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
@@ -1220,57 +1209,35 @@ void contract_grid_potential_from_grids(
 
     for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
         const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-            ws_impl.d_grids_xyz.data(),
-            grids[g0].data(),
-            3u * chunk_n * sizeof(double),
-            cudaMemcpyHostToDevice,
-            stream));
-        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-            ws_impl.d_grid_weights.data(),
-            weights + g0,
-            chunk_n * sizeof(double),
-            cudaMemcpyHostToDevice,
-            stream));
+        scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
+        scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
 
         if (max_l0 <= 4) {
             detail::grid_from_grids_coop_kernel<4><<<
                 max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                ws_impl.d_one_body_tasks.data(),
-                static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(),
-                ob_cache.d_prims.data(),
-                ws_impl.d_grids_xyz.data(),
-                ws_impl.d_grid_weights.data(),
-                chunk_n, rsh, prescale, tables_view, nbf,
-                ws_impl.d_df_out.data());
+                d_tasks, static_cast<int>(pair_tasks.size()),
+                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                d_grids_xyz, d_grid_weights,
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         } else if (max_l0 <= 8) {
             detail::grid_from_grids_coop_kernel<8><<<
                 max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                ws_impl.d_one_body_tasks.data(),
-                static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(),
-                ob_cache.d_prims.data(),
-                ws_impl.d_grids_xyz.data(),
-                ws_impl.d_grid_weights.data(),
-                chunk_n, rsh, prescale, tables_view, nbf,
-                ws_impl.d_df_out.data());
+                d_tasks, static_cast<int>(pair_tasks.size()),
+                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                d_grids_xyz, d_grid_weights,
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         } else {
             detail::grid_from_grids_coop_kernel<12><<<
                 max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                ws_impl.d_one_body_tasks.data(),
-                static_cast<int>(pair_tasks.size()),
-                ob_cache.d_shells.data(),
-                ob_cache.d_prims.data(),
-                ws_impl.d_grids_xyz.data(),
-                ws_impl.d_grid_weights.data(),
-                chunk_n, rsh, prescale, tables_view, nbf,
-                ws_impl.d_df_out.data());
+                d_tasks, static_cast<int>(pair_tasks.size()),
+                ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                d_grids_xyz, d_grid_weights,
+                chunk_n, rsh, prescale, tables_view, nbf, d_V);
         }
         LIBAOINT_CUDA_CHECK(cudaGetLastError());
     }
 
-    ws_impl.d_df_out.download(V_out, mat_elems, stream);
+    scope.copy_d2h(V_out, d_V, mat_elems);
     LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
 }
 
@@ -1360,13 +1327,14 @@ void contract_grid_potential_deriv1(
         detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
         if (pair_tasks.empty()) return;
 
-        ws_impl.d_one_body_tasks.upload(pair_tasks.data(), pair_tasks.size(), stream);
-        ws_impl.d_D.upload(D, mat_elems, stream);
-        ws_impl.d_grad.zero(ncoords_atoms, stream);
+        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
+        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        double* d_D = scope.upload(D, mat_elems);
+        double* d_grad = scope.zero<double>(ncoords_atoms);
 
         const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-        ws_impl.d_grids_xyz.ensure(3u * max_chunk);
-        ws_impl.d_grid_weights.ensure(max_chunk);
+        double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
+        double* d_grid_weights = scope.alloc<double>(max_chunk);
 
         const int max_l_ext = 2 * std::max(0, ob_cache.max_l) + 1;
         const unsigned int max_blocks = static_cast<unsigned int>(std::min<std::size_t>(
@@ -1377,60 +1345,35 @@ void contract_grid_potential_deriv1(
 
         for (std::size_t g0 = 0; g0 < ngrids; g0 += detail::kGridChunkPoints) {
             const std::size_t chunk_n = std::min(detail::kGridChunkPoints, ngrids - g0);
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grids_xyz.data(),
-                grids[g0].data(),
-                3u * chunk_n * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grid_weights.data(),
-                weights + g0,
-                chunk_n * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
+            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
+            scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
 
             if (max_l_ext <= 5) {
                 detail::grid_deriv1_atoms_coop_kernel<5><<<
                     max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(),
-                    ob_cache.d_prims.data(),
-                    ws_impl.d_D.data(), nbf,
-                    ws_impl.d_grids_xyz.data(),
-                    ws_impl.d_grid_weights.data(),
-                    chunk_n, rsh, prescale, tables_view,
-                    ws_impl.d_grad.data());
+                    d_tasks, static_cast<int>(pair_tasks.size()),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_D, nbf, d_grids_xyz, d_grid_weights,
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             } else if (max_l_ext <= 8) {
                 detail::grid_deriv1_atoms_coop_kernel<8><<<
                     max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(),
-                    ob_cache.d_prims.data(),
-                    ws_impl.d_D.data(), nbf,
-                    ws_impl.d_grids_xyz.data(),
-                    ws_impl.d_grid_weights.data(),
-                    chunk_n, rsh, prescale, tables_view,
-                    ws_impl.d_grad.data());
+                    d_tasks, static_cast<int>(pair_tasks.size()),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_D, nbf, d_grids_xyz, d_grid_weights,
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             } else {
                 detail::grid_deriv1_atoms_coop_kernel<11><<<
                     max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(),
-                    ob_cache.d_prims.data(),
-                    ws_impl.d_D.data(), nbf,
-                    ws_impl.d_grids_xyz.data(),
-                    ws_impl.d_grid_weights.data(),
-                    chunk_n, rsh, prescale, tables_view,
-                    ws_impl.d_grad.data());
+                    d_tasks, static_cast<int>(pair_tasks.size()),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_D, nbf, d_grids_xyz, d_grid_weights,
+                    chunk_n, rsh, prescale, tables_view, d_grad);
             }
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
 
-        ws_impl.d_grad.download(grad_atoms_out, ncoords_atoms, stream);
+        scope.copy_d2h(grad_atoms_out, d_grad, ncoords_atoms);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
@@ -1532,19 +1475,18 @@ void contract_grid_potential_deriv2(
         detail::build_canonical_pair_tasks_host(ob_cache.nshells, pair_tasks);
         if (pair_tasks.empty()) return;
 
-        ws_impl.d_one_body_tasks.upload(pair_tasks.data(), pair_tasks.size(), stream);
-        ws_impl.d_D.upload(D, mat_elems, stream);
-        if (want_atoms) {
-            ws_impl.d_hess.zero(nhess_atoms, stream);
-        }
+        detail::GpuScratchScope scope(ws_impl.scratch_arena, stream);
+        detail::OneBodyPairTask* d_tasks = scope.upload(pair_tasks.data(), pair_tasks.size());
+        double* d_D = scope.upload(D, mat_elems);
+        double* d_hess = want_atoms ? scope.zero<double>(nhess_atoms) : nullptr;
 
         const std::size_t max_chunk = std::min(detail::kGridChunkPoints, ngrids);
-        ws_impl.d_grids_xyz.ensure(3u * max_chunk);
-        ws_impl.d_grid_weights.ensure(max_chunk);
-        if (want_cross) {
-            ws_impl.d_df_out.ensure(
-                detail::checked_mul_size(ncoords_atoms, 3u * max_chunk, kCaller), stream);
-        }
+        double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
+        double* d_grid_weights = scope.alloc<double>(max_chunk);
+        double* d_cross = want_cross
+            ? scope.alloc<double>(
+                  detail::checked_mul_size(ncoords_atoms, 3u * max_chunk, kCaller))
+            : nullptr;
         std::vector<double> host_cross_chunk;
         if (want_cross && ngrids > detail::kGridChunkPoints) {
             host_cross_chunk.resize(ncoords_atoms * 3u * max_chunk);
@@ -1562,56 +1504,34 @@ void contract_grid_potential_deriv2(
             const std::size_t chunk_g_coords = 3u * chunk_n;
             const std::size_t chunk_cross_elems = ncoords_atoms * chunk_g_coords;
 
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grids_xyz.data(),
-                grids[g0].data(),
-                3u * chunk_n * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                ws_impl.d_grid_weights.data(),
-                weights + g0,
-                chunk_n * sizeof(double),
-                cudaMemcpyHostToDevice,
-                stream));
+            scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
+            scope.copy_h2d(d_grid_weights, weights + g0, chunk_n);
             if (want_cross) {
-                ws_impl.d_df_out.zero(chunk_cross_elems, stream);
+                scope.memset_zero(d_cross, chunk_cross_elems);
             }
 
             if (max_l_ext <= 6) {
                 detail::grid_deriv2_atoms_coop_kernel<6><<<
                     max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(),
-                    ob_cache.d_prims.data(),
-                    ws_impl.d_D.data(), nbf, ncoords_atoms,
-                    ws_impl.d_grids_xyz.data(),
-                    ws_impl.d_grid_weights.data(),
-                    chunk_n, rsh, prescale, tables_view,
-                    want_atoms ? ws_impl.d_hess.data() : nullptr,
-                    want_cross ? ws_impl.d_df_out.data() : nullptr);
+                    d_tasks, static_cast<int>(pair_tasks.size()),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_D, nbf, ncoords_atoms, d_grids_xyz, d_grid_weights,
+                    chunk_n, rsh, prescale, tables_view, d_hess, d_cross);
             } else {
                 detail::grid_deriv2_atoms_coop_kernel<10><<<
                     max_blocks, detail::kGridContractThreads, 0, stream>>>(
-                    ws_impl.d_one_body_tasks.data(),
-                    static_cast<int>(pair_tasks.size()),
-                    ob_cache.d_shells.data(),
-                    ob_cache.d_prims.data(),
-                    ws_impl.d_D.data(), nbf, ncoords_atoms,
-                    ws_impl.d_grids_xyz.data(),
-                    ws_impl.d_grid_weights.data(),
-                    chunk_n, rsh, prescale, tables_view,
-                    want_atoms ? ws_impl.d_hess.data() : nullptr,
-                    want_cross ? ws_impl.d_df_out.data() : nullptr);
+                    d_tasks, static_cast<int>(pair_tasks.size()),
+                    ob_cache.d_shells.data(), ob_cache.d_prims.data(),
+                    d_D, nbf, ncoords_atoms, d_grids_xyz, d_grid_weights,
+                    chunk_n, rsh, prescale, tables_view, d_hess, d_cross);
             }
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
             if (want_cross) {
                 if (chunk_n == ngrids) {
-                    ws_impl.d_df_out.download(hess_atom_grid_out, chunk_cross_elems, stream);
+                    scope.copy_d2h(hess_atom_grid_out, d_cross, chunk_cross_elems);
                 } else {
-                    ws_impl.d_df_out.download(host_cross_chunk.data(), chunk_cross_elems, stream);
+                    scope.copy_d2h(host_cross_chunk.data(), d_cross, chunk_cross_elems);
                     LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
                     for (std::size_t r = 0; r < ncoords_atoms; ++r) {
                         std::copy_n(
@@ -1624,7 +1544,7 @@ void contract_grid_potential_deriv2(
         }
 
         if (want_atoms) {
-            ws_impl.d_hess.download(hess_atoms_out, nhess_atoms, stream);
+            scope.copy_d2h(hess_atoms_out, d_hess, nhess_atoms);
         }
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }

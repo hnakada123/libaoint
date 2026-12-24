@@ -24,58 +24,6 @@
 
 namespace libaoint::gpu::detail {
 
-// ---------------------------------------------------------------------------
-// 2-axis transposed weight transform `[dim_a, dim_b]` -> `[na, nb]`
-// (`W_cart = prescale * (T_a^T * W * T_b)`).
-// ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline const double* transform_1e_weight_transpose_serial_device(
-    int la,
-    int lb,
-    GpuAxisMode ma,
-    GpuAxisMode mb,
-    double prescale,
-    const ::libaoint::detail::GpuFusedTransformTables& ftab,
-    double* __restrict__ buf0,
-    double* __restrict__ buf1) noexcept
-{
-    const int dim_a = gpu_axis_output_dim(la, ma);
-    const int nb = gpu_ncart(lb);
-    const bool xform_b =
-        !(lb == 0 || mb == GpuAxisMode::xl_cartesian ||
-          (lb == 1 && mb == GpuAxisMode::uniform_cartesian));
-    const bool xform_a =
-        !(la == 0 || ma == GpuAxisMode::xl_cartesian ||
-          (la == 1 && ma == GpuAxisMode::uniform_cartesian));
-
-    double* cur = buf0;
-    double* nxt = buf1;
-    int cur_b = gpu_axis_output_dim(lb, mb);
-    bool scaled = false;
-
-    if (xform_b) {
-        transform_xl_axis_transpose_serial_device(
-            lb, mb, dim_a, 1, prescale, ftab, cur, nxt);
-        cur_b = nb;
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (xform_a) {
-        transform_xl_axis_transpose_serial_device(
-            la, ma, 1, cur_b, scaled ? 1.0 : prescale, ftab, cur, nxt);
-        scaled = true;
-        double* tmp = cur;
-        cur = nxt;
-        nxt = tmp;
-    }
-    if (!scaled && prescale != 1.0) {
-        const int tot = gpu_ncart(la) * nb;
-        for (int idx = 0; idx < tot; ++idx) cur[idx] *= prescale;
-    }
-    return cur;
-}
-
 LIBAOINT_GPU_HOST_DEVICE inline void load_1e_pair_weight_component_device(
     int sh_i,
     int sh_j,
@@ -174,6 +122,128 @@ LIBAOINT_GPU_HOST_DEVICE inline void scatter_1e_hess_cross_center_atomic_device(
 }
 
 // ---------------------------------------------------------------------------
+// Family A-1: shared 1D overlap & kinetic derivative axis builder (`d1` / `d2`)
+// ---------------------------------------------------------------------------
+template <int DerivOrder>
+LIBAOINT_GPU_HOST_DEVICE inline void build_ovlp_kin_1d_axis_deriv_device(
+    int la,
+    int lb,
+    int X,
+    bool is_kinetic,
+    double alpha,
+    double beta,
+    double inv_z,
+    double ab_ax,
+    double (&S0_ax)[7][7],
+    double (&S1_ax)[7][7],
+    double (*S2_ax)[7],
+    double (&D0_ax)[7][7],
+    double (&D1_ax)[7][7],
+    double (*D2_ax)[7]) noexcept
+{
+    static_assert(DerivOrder == 1 || DerivOrder == 2, "DerivOrder must be 1 or 2");
+    constexpr int kSovDim = (DerivOrder == 1) ? 9 : 10;
+    constexpr int kDrawDim = (DerivOrder == 1) ? 8 : 9;
+
+    const int kin_extra = is_kinetic ? 1 : 0;
+    const int imax = la + (X == 0 ? DerivOrder : 0);
+    const int jmax = lb + (X == 1 ? DerivOrder : 0);
+    const int imax_s = imax + kin_extra;
+    const int jmax_s = jmax + kin_extra;
+
+    const double sigma = 0.5 * inv_z;
+    const double mu = alpha * beta * inv_z;
+    const double two_a = 2.0 * alpha;
+    const double two_b = 2.0 * beta;
+    const double four_ab = two_a * two_b;
+    const double two_aX = (X == 0) ? two_a : two_b;
+    const double four_aX2 = two_aX * two_aX;
+    const double xpa = (-beta * inv_z) * ab_ax;
+    const double xpb = (alpha * inv_z) * ab_ax;
+    const double g = (X == 0) ? (two_a * xpa) : (two_b * xpb);
+    const double g2 = g * g;
+
+    double s_ov[kSovDim][kSovDim];
+    compute_overlap_1d_device<kSovDim>(imax_s, jmax_s, sigma, xpa, xpb, s_ov);
+
+    for (int i = 0; i <= la; ++i) {
+        for (int j = 0; j <= lb; ++j) {
+            S0_ax[i][j] = s_ov[i][j];
+            if (X == 0) {
+                double v1 = two_aX * s_ov[i + 1][j];
+                if (i > 0) v1 -= static_cast<double>(i) * s_ov[i - 1][j];
+                S1_ax[i][j] = v1;
+                if constexpr (DerivOrder == 2) {
+                    double v2 = four_aX2 * s_ov[i + 2][j] -
+                                two_aX * static_cast<double>(2 * i + 1) * s_ov[i][j];
+                    if (i >= 2) v2 += static_cast<double>(i * (i - 1)) * s_ov[i - 2][j];
+                    S2_ax[i][j] = v2;
+                }
+            } else {
+                double v1 = two_aX * s_ov[i][j + 1];
+                if (j > 0) v1 -= static_cast<double>(j) * s_ov[i][j - 1];
+                S1_ax[i][j] = v1;
+                if constexpr (DerivOrder == 2) {
+                    double v2 = four_aX2 * s_ov[i][j + 2] -
+                                two_aX * static_cast<double>(2 * j + 1) * s_ov[i][j];
+                    if (j >= 2) v2 += static_cast<double>(j * (j - 1)) * s_ov[i][j - 2];
+                    S2_ax[i][j] = v2;
+                }
+            }
+        }
+    }
+    if constexpr (DerivOrder == 2) {
+        S2_ax[0][0] = g2 - 2.0 * mu;
+    }
+
+    if (is_kinetic) {
+        double d_raw[kDrawDim][kDrawDim];
+        for (int i = 0; i <= imax; ++i) {
+            for (int j = 0; j <= jmax; ++j) {
+                double dv = four_ab * s_ov[i + 1][j + 1];
+                if (i > 0) dv -= two_b * static_cast<double>(i) * s_ov[i - 1][j + 1];
+                if (j > 0) dv -= two_a * static_cast<double>(j) * s_ov[i + 1][j - 1];
+                if (i > 0 && j > 0) {
+                    dv += static_cast<double>(i * j) * s_ov[i - 1][j - 1];
+                }
+                d_raw[i][j] = dv;
+            }
+        }
+        for (int i = 0; i <= la; ++i) {
+            for (int j = 0; j <= lb; ++j) {
+                D0_ax[i][j] = d_raw[i][j];
+                if (X == 0) {
+                    double v1 = two_aX * d_raw[i + 1][j];
+                    if (i > 0) v1 -= static_cast<double>(i) * d_raw[i - 1][j];
+                    D1_ax[i][j] = v1;
+                    if constexpr (DerivOrder == 2) {
+                        double v2 = four_aX2 * d_raw[i + 2][j] -
+                                    two_aX * static_cast<double>(2 * i + 1) * d_raw[i][j];
+                        if (i >= 2) v2 += static_cast<double>(i * (i - 1)) * d_raw[i - 2][j];
+                        D2_ax[i][j] = v2;
+                    }
+                } else {
+                    double v1 = two_aX * d_raw[i][j + 1];
+                    if (j > 0) v1 -= static_cast<double>(j) * d_raw[i][j - 1];
+                    D1_ax[i][j] = v1;
+                    if constexpr (DerivOrder == 2) {
+                        double v2 = four_aX2 * d_raw[i][j + 2] -
+                                    two_aX * static_cast<double>(2 * j + 1) * d_raw[i][j];
+                        if (j >= 2) v2 += static_cast<double>(j * (j - 1)) * d_raw[i][j - 2];
+                        D2_ax[i][j] = v2;
+                    }
+                }
+            }
+        }
+        D0_ax[0][0] = 2.0 * mu - g2;
+        D1_ax[0][0] = g * (6.0 * mu - g2);
+        if constexpr (DerivOrder == 2) {
+            D2_ax[0][0] = (12.0 * mu - g2) * g2 - 12.0 * (mu * mu);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Family A-1: `overlap` and `kinetic` `d1` & `d2` direct pair contractions
 // ---------------------------------------------------------------------------
 LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv1_pair_serial_device(
@@ -203,7 +273,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv1_pair_serial_device
     load_1e_pair_weight_component_device(
         sh_i, sh_j, sa.bf_offset, sa.dim_out, sb.bf_offset, sb.dim_out,
         /*antisym_offdiag=*/false, d_D, nbf, w_buf0);
-    const double* w_cart = transform_1e_weight_transpose_serial_device(
+    const double* w_cart = transform_2axis_weight_transpose_serial_device(
         la, lb,
         static_cast<GpuAxisMode>(sa.axis_mode),
         static_cast<GpuAxisMode>(sb.axis_mode),
@@ -212,11 +282,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv1_pair_serial_device
     const int na = gpu_ncart(la);
     const int nb = gpu_ncart(lb);
     const int X = (la <= lb) ? 0 : 1;
-    const int kin_extra = is_kinetic ? 1 : 0;
-    const int imax = la + (X == 0 ? 1 : 0);
-    const int jmax = lb + (X == 1 ? 1 : 0);
-    const int imax_s = imax + kin_extra;
-    const int jmax_s = jmax + kin_extra;
 
     const double ab[3] = {
         sa.center[0] - sb.center[0],
@@ -229,8 +294,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv1_pair_serial_device
     const GpuOneBodyPrim* pa_list = prims + sa.prim_offset;
     const GpuOneBodyPrim* pb_list = prims + sb.prim_offset;
 
-    double s_ov[9][9];
-    double d_raw[8][8];
     double S0[3][7][7];
     double S1[3][7][7];
     double D0[3][7][7];
@@ -250,66 +313,11 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv1_pair_serial_device
 
             const double x = kGpuPi * inv_z;
             const double pref = (is_kinetic ? 0.5 : 1.0) * (x * std::sqrt(x)) * scale;
-            const double sigma = 0.5 * inv_z;
-            const double mu = alpha * beta * inv_z;
-            const double two_a = 2.0 * alpha;
-            const double two_b = 2.0 * beta;
-            const double four_ab = two_a * two_b;
-            const double two_aX = (X == 0) ? two_a : two_b;
-            const double wb_neg = -beta * inv_z;
-            const double wa_pos = alpha * inv_z;
 
             for (int ax = 0; ax < 3; ++ax) {
-                const double xpa = wb_neg * ab[ax];
-                const double xpb = wa_pos * ab[ax];
-                compute_overlap_1d_device<9>(imax_s, jmax_s, sigma, xpa, xpb, s_ov);
-
-                for (int i = 0; i <= la; ++i) {
-                    for (int j = 0; j <= lb; ++j) {
-                        S0[ax][i][j] = s_ov[i][j];
-                        if (X == 0) {
-                            double v1 = two_aX * s_ov[i + 1][j];
-                            if (i > 0) v1 -= static_cast<double>(i) * s_ov[i - 1][j];
-                            S1[ax][i][j] = v1;
-                        } else {
-                            double v1 = two_aX * s_ov[i][j + 1];
-                            if (j > 0) v1 -= static_cast<double>(j) * s_ov[i][j - 1];
-                            S1[ax][i][j] = v1;
-                        }
-                    }
-                }
-
-                if (is_kinetic) {
-                    for (int i = 0; i <= imax; ++i) {
-                        for (int j = 0; j <= jmax; ++j) {
-                            double dv = four_ab * s_ov[i + 1][j + 1];
-                            if (i > 0) dv -= two_b * static_cast<double>(i) * s_ov[i - 1][j + 1];
-                            if (j > 0) dv -= two_a * static_cast<double>(j) * s_ov[i + 1][j - 1];
-                            if (i > 0 && j > 0) {
-                                dv += static_cast<double>(i * j) * s_ov[i - 1][j - 1];
-                            }
-                            d_raw[i][j] = dv;
-                        }
-                    }
-                    for (int i = 0; i <= la; ++i) {
-                        for (int j = 0; j <= lb; ++j) {
-                            D0[ax][i][j] = d_raw[i][j];
-                            if (X == 0) {
-                                double v1 = two_aX * d_raw[i + 1][j];
-                                if (i > 0) v1 -= static_cast<double>(i) * d_raw[i - 1][j];
-                                D1[ax][i][j] = v1;
-                            } else {
-                                double v1 = two_aX * d_raw[i][j + 1];
-                                if (j > 0) v1 -= static_cast<double>(j) * d_raw[i][j - 1];
-                                D1[ax][i][j] = v1;
-                            }
-                        }
-                    }
-                    const double g = (X == 0) ? (two_a * xpa) : (two_b * xpb);
-                    const double g2 = g * g;
-                    D0[ax][0][0] = 2.0 * mu - g2;
-                    D1[ax][0][0] = g * (6.0 * mu - g2);
-                }
+                build_ovlp_kin_1d_axis_deriv_device<1>(
+                    la, lb, X, is_kinetic, alpha, beta, inv_z, ab[ax],
+                    S0[ax], S1[ax], nullptr, D0[ax], D1[ax], nullptr);
             }
 
             for (int ia = 0; ia < na; ++ia) {
@@ -370,7 +378,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv2_pair_serial_device
     load_1e_pair_weight_component_device(
         sh_i, sh_j, sa.bf_offset, sa.dim_out, sb.bf_offset, sb.dim_out,
         /*antisym_offdiag=*/false, d_D, nbf, w_buf0);
-    const double* w_cart = transform_1e_weight_transpose_serial_device(
+    const double* w_cart = transform_2axis_weight_transpose_serial_device(
         la, lb,
         static_cast<GpuAxisMode>(sa.axis_mode),
         static_cast<GpuAxisMode>(sb.axis_mode),
@@ -379,11 +387,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv2_pair_serial_device
     const int na = gpu_ncart(la);
     const int nb = gpu_ncart(lb);
     const int X = (la <= lb) ? 0 : 1;
-    const int kin_extra = is_kinetic ? 1 : 0;
-    const int imax = la + (X == 0 ? 2 : 0);
-    const int jmax = lb + (X == 1 ? 2 : 0);
-    const int imax_s = imax + kin_extra;
-    const int jmax_s = jmax + kin_extra;
 
     const double ab[3] = {
         sa.center[0] - sb.center[0],
@@ -394,8 +397,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv2_pair_serial_device
     const GpuOneBodyPrim* pa_list = prims + sa.prim_offset;
     const GpuOneBodyPrim* pb_list = prims + sb.prim_offset;
 
-    double s_ov[10][10];
-    double d_raw[9][9];
     double S0[3][7][7];
     double S1[3][7][7];
     double S2[3][7][7];
@@ -416,85 +417,11 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_ovlp_kin_deriv2_pair_serial_device
 
             const double x = kGpuPi * inv_z;
             const double pref = (is_kinetic ? 0.5 : 1.0) * (x * std::sqrt(x)) * scale;
-            const double sigma = 0.5 * inv_z;
-            const double mu = alpha * beta * inv_z;
-            const double two_a = 2.0 * alpha;
-            const double two_b = 2.0 * beta;
-            const double four_ab = two_a * two_b;
-            const double two_aX = (X == 0) ? two_a : two_b;
-            const double four_aX2 = two_aX * two_aX;
-            const double wb_neg = -beta * inv_z;
-            const double wa_pos = alpha * inv_z;
 
             for (int ax = 0; ax < 3; ++ax) {
-                const double xpa = wb_neg * ab[ax];
-                const double xpb = wa_pos * ab[ax];
-                const double g = (X == 0) ? (two_a * xpa) : (two_b * xpb);
-                const double g2 = g * g;
-                compute_overlap_1d_device<10>(imax_s, jmax_s, sigma, xpa, xpb, s_ov);
-
-                for (int i = 0; i <= la; ++i) {
-                    for (int j = 0; j <= lb; ++j) {
-                        S0[ax][i][j] = s_ov[i][j];
-                        if (X == 0) {
-                            double v1 = two_aX * s_ov[i + 1][j];
-                            if (i > 0) v1 -= static_cast<double>(i) * s_ov[i - 1][j];
-                            S1[ax][i][j] = v1;
-                            double v2 = four_aX2 * s_ov[i + 2][j] -
-                                        two_aX * static_cast<double>(2 * i + 1) * s_ov[i][j];
-                            if (i >= 2) v2 += static_cast<double>(i * (i - 1)) * s_ov[i - 2][j];
-                            S2[ax][i][j] = v2;
-                        } else {
-                            double v1 = two_aX * s_ov[i][j + 1];
-                            if (j > 0) v1 -= static_cast<double>(j) * s_ov[i][j - 1];
-                            S1[ax][i][j] = v1;
-                            double v2 = four_aX2 * s_ov[i][j + 2] -
-                                        two_aX * static_cast<double>(2 * j + 1) * s_ov[i][j];
-                            if (j >= 2) v2 += static_cast<double>(j * (j - 1)) * s_ov[i][j - 2];
-                            S2[ax][i][j] = v2;
-                        }
-                    }
-                }
-                S2[ax][0][0] = g2 - 2.0 * mu;
-
-                if (is_kinetic) {
-                    for (int i = 0; i <= imax; ++i) {
-                        for (int j = 0; j <= jmax; ++j) {
-                            double dv = four_ab * s_ov[i + 1][j + 1];
-                            if (i > 0) dv -= two_b * static_cast<double>(i) * s_ov[i - 1][j + 1];
-                            if (j > 0) dv -= two_a * static_cast<double>(j) * s_ov[i + 1][j - 1];
-                            if (i > 0 && j > 0) {
-                                dv += static_cast<double>(i * j) * s_ov[i - 1][j - 1];
-                            }
-                            d_raw[i][j] = dv;
-                        }
-                    }
-                    for (int i = 0; i <= la; ++i) {
-                        for (int j = 0; j <= lb; ++j) {
-                            D0[ax][i][j] = d_raw[i][j];
-                            if (X == 0) {
-                                double v1 = two_aX * d_raw[i + 1][j];
-                                if (i > 0) v1 -= static_cast<double>(i) * d_raw[i - 1][j];
-                                D1[ax][i][j] = v1;
-                                double v2 = four_aX2 * d_raw[i + 2][j] -
-                                            two_aX * static_cast<double>(2 * i + 1) * d_raw[i][j];
-                                if (i >= 2) v2 += static_cast<double>(i * (i - 1)) * d_raw[i - 2][j];
-                                D2[ax][i][j] = v2;
-                            } else {
-                                double v1 = two_aX * d_raw[i][j + 1];
-                                if (j > 0) v1 -= static_cast<double>(j) * d_raw[i][j - 1];
-                                D1[ax][i][j] = v1;
-                                double v2 = four_aX2 * d_raw[i][j + 2] -
-                                            two_aX * static_cast<double>(2 * j + 1) * d_raw[i][j];
-                                if (j >= 2) v2 += static_cast<double>(j * (j - 1)) * d_raw[i][j - 2];
-                                D2[ax][i][j] = v2;
-                            }
-                        }
-                    }
-                    D0[ax][0][0] = 2.0 * mu - g2;
-                    D1[ax][0][0] = g * (6.0 * mu - g2);
-                    D2[ax][0][0] = (12.0 * mu - g2) * g2 - 12.0 * (mu * mu);
-                }
+                build_ovlp_kin_1d_axis_deriv_device<2>(
+                    la, lb, X, is_kinetic, alpha, beta, inv_z, ab[ax],
+                    S0[ax], S1[ax], S2[ax], D0[ax], D1[ax], D2[ax]);
             }
 
             for (int ia = 0; ia < na; ++ia) {
@@ -569,7 +496,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void prepare_multipole_weight_cart_serial_device
             sh_i, sh_j, sa.bf_offset, sa.dim_out, sb.bf_offset, sb.dim_out,
             /*antisym_offdiag=*/false, d_D + static_cast<std::size_t>(op) * mat_stride,
             nbf, w_buf0);
-        const double* w_cart = transform_1e_weight_transpose_serial_device(
+        const double* w_cart = transform_2axis_weight_transpose_serial_device(
             la, lb,
             static_cast<GpuAxisMode>(sa.axis_mode),
             static_cast<GpuAxisMode>(sb.axis_mode),
@@ -627,278 +554,6 @@ LIBAOINT_GPU_HOST_DEVICE inline double eval_multipole_1d_deriv_device(
                two_b * static_cast<double>(2 * ib + 1) * m_da(ib);
     if (ib >= 2) v += static_cast<double>(ib * (ib - 1)) * m_da(ib - 2);
     return v;
-}
-
-LIBAOINT_GPU_HOST_DEVICE inline void contract_multipole_deriv1_pair_serial_device(
-    int sh_i,
-    int sh_j,
-    int order,
-    bool is_spherical,
-    const double origin[3],
-    const GpuOneBodyShell* __restrict__ shells,
-    const GpuOneBodyPrim* __restrict__ prims,
-    const double* __restrict__ d_D,
-    std::size_t nbf,
-    double prescale,
-    const GpuMathTablesView& tables,
-    double* __restrict__ w_buf0,
-    double* __restrict__ w_buf1,
-    double* __restrict__ w_mom,
-    double (&ga_out)[3],
-    double (&gb_out)[3]) noexcept
-{
-    for (int ax = 0; ax < 3; ++ax) {
-        ga_out[ax] = 0.0;
-        gb_out[ax] = 0.0;
-    }
-
-    const GpuOneBodyShell sa = shells[sh_i];
-    const GpuOneBodyShell sb = shells[sh_j];
-    if (sa.nprims <= 0 || sb.nprims <= 0 || (sa.atom < 0 && sb.atom < 0)) return;
-
-    prepare_multipole_weight_cart_serial_device(
-        sh_i, sh_j, order, is_spherical, sa, sb, d_D, nbf, prescale, tables,
-        w_buf0, w_buf1, w_mom);
-
-    const int la = sa.l;
-    const int lb = sb.l;
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
-    const int cart_sz = na * nb;
-    const int nmom = gpu_num_multipoles(order);
-    const int imax = la + 1;
-    const int jmax = lb + 1 + order;
-
-    const double ab[3] = {
-        sa.center[0] - sb.center[0],
-        sa.center[1] - sb.center[1],
-        sa.center[2] - sb.center[2],
-    };
-    const double bo[3] = {
-        sb.center[0] - origin[0],
-        sb.center[1] - origin[1],
-        sb.center[2] - origin[2],
-    };
-    const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    const GpuOneBodyPrim* pa_list = prims + sa.prim_offset;
-    const GpuOneBodyPrim* pb_list = prims + sb.prim_offset;
-
-    double M[3][5][7][11];
-
-    for (int ipa = 0; ipa < sa.nprims; ++ipa) {
-        const double alpha = pa_list[ipa].alpha;
-        const double ca = pa_list[ipa].coeff;
-        for (int ipb = 0; ipb < sb.nprims; ++ipb) {
-            const double beta = pb_list[ipb].alpha;
-            const double cacb = ca * pb_list[ipb].coeff;
-            const double inv_z = 1.0 / (alpha + beta);
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_z * ab2);
-            const double scale = cacb * exp_ab;
-            if (scale == 0.0) continue;
-
-            const double x = kGpuPi * inv_z;
-            const double pref = (x * std::sqrt(x)) * scale;
-            const double sigma = 0.5 * inv_z;
-            const double wb_neg = -beta * inv_z;
-            const double wa_pos = alpha * inv_z;
-            const double two_a = 2.0 * alpha;
-            const double two_b = 2.0 * beta;
-
-            for (int ax = 0; ax < 3; ++ax) {
-                compute_overlap_1d_device<11>(
-                    imax, jmax, sigma, wb_neg * ab[ax], wa_pos * ab[ax], M[ax][0]);
-                const double vbo = bo[ax];
-                for (int n = 1; n <= order; ++n) {
-                    const int jlim = jmax - n;
-                    for (int i = 0; i <= imax; ++i) {
-                        for (int j = 0; j <= jlim; ++j) {
-                            M[ax][n][i][j] = std::fma(vbo, M[ax][n - 1][i][j], M[ax][n - 1][i][j + 1]);
-                        }
-                    }
-                }
-            }
-
-            for (int m = 0; m < nmom; ++m) {
-                const GpuMultipoleTriple1e mt = gpu_multipole_triple_1e(m);
-                const double* wm = w_mom + m * cart_sz;
-                for (int ia = 0; ia < na; ++ia) {
-                    const GpuCcaComp ca_c = gpu_cca_component(la, ia);
-                    for (int ib = 0; ib < nb; ++ib) {
-                        const double w = pref * wm[ia * nb + ib];
-                        if (w == 0.0) continue;
-                        const GpuCcaComp cb_c = gpu_cca_component(lb, ib);
-
-                        const double mx0 = M[0][mt.kx][ca_c.lx][cb_c.lx];
-                        const double my0 = M[1][mt.ky][ca_c.ly][cb_c.ly];
-                        const double mz0 = M[2][mt.kz][ca_c.lz][cb_c.lz];
-
-                        const double mAx = eval_multipole_1d_deriv_device(
-                            M[0], mt.kx, ca_c.lx, cb_c.lx, 1, 0, two_a, two_b);
-                        const double mAy = eval_multipole_1d_deriv_device(
-                            M[1], mt.ky, ca_c.ly, cb_c.ly, 1, 0, two_a, two_b);
-                        const double mAz = eval_multipole_1d_deriv_device(
-                            M[2], mt.kz, ca_c.lz, cb_c.lz, 1, 0, two_a, two_b);
-
-                        const double mBx = eval_multipole_1d_deriv_device(
-                            M[0], mt.kx, ca_c.lx, cb_c.lx, 0, 1, two_a, two_b);
-                        const double mBy = eval_multipole_1d_deriv_device(
-                            M[1], mt.ky, ca_c.ly, cb_c.ly, 0, 1, two_a, two_b);
-                        const double mBz = eval_multipole_1d_deriv_device(
-                            M[2], mt.kz, ca_c.lz, cb_c.lz, 0, 1, two_a, two_b);
-
-                        ga_out[0] = std::fma(w, mAx * my0 * mz0, ga_out[0]);
-                        ga_out[1] = std::fma(w, mx0 * mAy * mz0, ga_out[1]);
-                        ga_out[2] = std::fma(w, mx0 * my0 * mAz, ga_out[2]);
-
-                        gb_out[0] = std::fma(w, mBx * my0 * mz0, gb_out[0]);
-                        gb_out[1] = std::fma(w, mx0 * mBy * mz0, gb_out[1]);
-                        gb_out[2] = std::fma(w, mx0 * my0 * mBz, gb_out[2]);
-                    }
-                }
-            }
-        }
-    }
-}
-
-LIBAOINT_GPU_HOST_DEVICE inline void contract_multipole_deriv2_pair_serial_device(
-    int sh_i,
-    int sh_j,
-    int order,
-    bool is_spherical,
-    const double origin[3],
-    const GpuOneBodyShell* __restrict__ shells,
-    const GpuOneBodyPrim* __restrict__ prims,
-    const double* __restrict__ d_D,
-    std::size_t nbf,
-    double prescale,
-    const GpuMathTablesView& tables,
-    double* __restrict__ w_buf0,
-    double* __restrict__ w_buf1,
-    double* __restrict__ w_mom,
-    double (&h_aa)[6],
-    double (&h_ab)[9],
-    double (&h_bb)[6]) noexcept
-{
-    for (int i = 0; i < 6; ++i) {
-        h_aa[i] = 0.0;
-        h_bb[i] = 0.0;
-    }
-    for (int i = 0; i < 9; ++i) h_ab[i] = 0.0;
-
-    const GpuOneBodyShell sa = shells[sh_i];
-    const GpuOneBodyShell sb = shells[sh_j];
-    if (sa.nprims <= 0 || sb.nprims <= 0 || (sa.atom < 0 && sb.atom < 0)) return;
-
-    prepare_multipole_weight_cart_serial_device(
-        sh_i, sh_j, order, is_spherical, sa, sb, d_D, nbf, prescale, tables,
-        w_buf0, w_buf1, w_mom);
-
-    const int la = sa.l;
-    const int lb = sb.l;
-    const int na = gpu_ncart(la);
-    const int nb = gpu_ncart(lb);
-    const int cart_sz = na * nb;
-    const int nmom = gpu_num_multipoles(order);
-    const int imax = la + 2;
-    const int jmax = lb + 2 + order;
-
-    const double ab[3] = {
-        sa.center[0] - sb.center[0],
-        sa.center[1] - sb.center[1],
-        sa.center[2] - sb.center[2],
-    };
-    const double bo[3] = {
-        sb.center[0] - origin[0],
-        sb.center[1] - origin[1],
-        sb.center[2] - origin[2],
-    };
-    const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    const GpuOneBodyPrim* pa_list = prims + sa.prim_offset;
-    const GpuOneBodyPrim* pb_list = prims + sb.prim_offset;
-
-    double M[3][5][7][11];
-    double acc21[21]{};
-
-    for (int ipa = 0; ipa < sa.nprims; ++ipa) {
-        const double alpha = pa_list[ipa].alpha;
-        const double ca = pa_list[ipa].coeff;
-        for (int ipb = 0; ipb < sb.nprims; ++ipb) {
-            const double beta = pb_list[ipb].alpha;
-            const double cacb = ca * pb_list[ipb].coeff;
-            const double inv_z = 1.0 / (alpha + beta);
-            const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-alpha * beta * inv_z * ab2);
-            const double scale = cacb * exp_ab;
-            if (scale == 0.0) continue;
-
-            const double x = kGpuPi * inv_z;
-            const double pref = (x * std::sqrt(x)) * scale;
-            const double sigma = 0.5 * inv_z;
-            const double wb_neg = -beta * inv_z;
-            const double wa_pos = alpha * inv_z;
-            const double two_a = 2.0 * alpha;
-            const double two_b = 2.0 * beta;
-
-            for (int ax = 0; ax < 3; ++ax) {
-                compute_overlap_1d_device<11>(
-                    imax, jmax, sigma, wb_neg * ab[ax], wa_pos * ab[ax], M[ax][0]);
-                const double vbo = bo[ax];
-                for (int n = 1; n <= order; ++n) {
-                    const int jlim = jmax - n;
-                    for (int i = 0; i <= imax; ++i) {
-                        for (int j = 0; j <= jlim; ++j) {
-                            M[ax][n][i][j] = std::fma(vbo, M[ax][n - 1][i][j], M[ax][n - 1][i][j + 1]);
-                        }
-                    }
-                }
-            }
-
-            for (int m = 0; m < nmom; ++m) {
-                const GpuMultipoleTriple1e mt = gpu_multipole_triple_1e(m);
-                const int k_arr[3] = {mt.kx, mt.ky, mt.kz};
-                const double* wm = w_mom + m * cart_sz;
-                for (int ia = 0; ia < na; ++ia) {
-                    const GpuCcaComp ca_c = gpu_cca_component(la, ia);
-                    const int ia_arr[3] = {ca_c.lx, ca_c.ly, ca_c.lz};
-                    for (int ib = 0; ib < nb; ++ib) {
-                        const double w = pref * wm[ia * nb + ib];
-                        if (w == 0.0) continue;
-                        const GpuCcaComp cb_c = gpu_cca_component(lb, ib);
-                        const int ib_arr[3] = {cb_c.lx, cb_c.ly, cb_c.lz};
-
-                        int s = 0;
-                        for (int c1 = 0; c1 < 6; ++c1) {
-                            for (int c2 = c1; c2 < 6; ++c2, ++s) {
-                                int da[3] = {0, 0, 0};
-                                int db[3] = {0, 0, 0};
-                                if (c1 < 3) ++da[c1]; else ++db[c1 - 3];
-                                if (c2 < 3) ++da[c2]; else ++db[c2 - 3];
-                                const double fx = eval_multipole_1d_deriv_device(
-                                    M[0], k_arr[0], ia_arr[0], ib_arr[0], da[0], db[0], two_a, two_b);
-                                const double fy = eval_multipole_1d_deriv_device(
-                                    M[1], k_arr[1], ia_arr[1], ib_arr[1], da[1], db[1], two_a, two_b);
-                                const double fz = eval_multipole_1d_deriv_device(
-                                    M[2], k_arr[2], ia_arr[2], ib_arr[2], da[2], db[2], two_a, two_b);
-                                acc21[s] = std::fma(w, fx * fy * fz, acc21[s]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    int uv = 0;
-    for (int i = 0; i < 3; ++i) {
-        for (int j = i; j < 3; ++j, ++uv) {
-            h_aa[uv] = acc21[gpu_tri_index(6, i, j)];
-            h_bb[uv] = acc21[gpu_tri_index(6, 3 + i, 3 + j)];
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            h_ab[3 * i + j] = acc21[gpu_tri_index(6, i, 3 + j)];
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -974,8 +629,8 @@ LIBAOINT_GPU_HOST_DEVICE inline double nuclear_e_deriv_at_device(
     return v2;
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline void accumulate_nuclear_hermite_phi_elem_device(
-    int lb,
+template <bool Atomic>
+LIBAOINT_GPU_HOST_DEVICE inline void accumulate_hermite_phi_elem_device(
     const GpuCcaComp& ca_c,
     const GpuCcaComp& cb_c,
     int dx_ord,
@@ -991,7 +646,6 @@ LIBAOINT_GPU_HOST_DEVICE inline void accumulate_nuclear_hermite_phi_elem_device(
     const ::libaoint::detail::GpuHermiteTables12& H,
     double* __restrict__ phi_out) noexcept
 {
-    (void)lb;
     if (weight == 0.0) return;
     const int ix = ca_c.lx, jx = cb_c.lx;
     const int iy = ca_c.ly, jy = cb_c.ly;
@@ -1000,7 +654,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void accumulate_nuclear_hermite_phi_elem_device(
     const int umax = iy + jy + dy_ord;
     const int vmax = iz + jz + dz_ord;
 
-    double ex_v[12], ey_v[12], ez_v[12];
+    double ex_v[13], ey_v[13], ez_v[13];
     for (int t = 0; t <= tmax; ++t) {
         ex_v[t] = nuclear_e_deriv_at_device(Ex, px, dx_ord, ix, jx, t);
     }
@@ -1019,7 +673,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void accumulate_nuclear_hermite_phi_elem_device(
             if (wxy == 0.0) continue;
             const short* idx_z = H.index[t][u];
             for (int v = 0; v <= vmax; ++v) {
-                gpu_atomic_add_f64(phi_out + idx_z[v], wxy * ez_v[v]);
+                if constexpr (Atomic) {
+                    gpu_atomic_add_f64(phi_out + idx_z[v], wxy * ez_v[v]);
+                } else {
+                    const int h = idx_z[v];
+                    phi_out[h] = std::fma(wxy, ez_v[v], phi_out[h]);
+                }
             }
         }
     }
@@ -1314,7 +973,7 @@ LIBAOINT_GPU_HOST_DEVICE inline double eval_nuclear_elem_shifted_r_device(
     const int umax = iy + jy + dy_ord;
     const int vmax = iz + jz + dz_ord;
 
-    double ex_v[12], ey_v[12], ez_v[12];
+    double ex_v[13], ey_v[13], ez_v[13];
     for (int t = 0; t <= tmax; ++t) ex_v[t] = nuclear_e_deriv_at_device(Ex, px, dx_ord, ix, jx, t);
     for (int u = 0; u <= umax; ++u) ey_v[u] = nuclear_e_deriv_at_device(Ey, py, dy_ord, iy, jy, u);
     for (int v = 0; v <= vmax; ++v) ez_v[v] = nuclear_e_deriv_at_device(Ez, pz, dz_ord, iz, jz, v);
@@ -1451,6 +1110,62 @@ LIBAOINT_GPU_HOST_DEVICE inline void decode_1e_d2_21_orders_device(
         }
     }
 }
+
+// Exact distributional Poisson cusp terms for `d2` coincident `(s|s)` `opVop`
+// with a bare point charge at `sa.center == sb.center`.
+LIBAOINT_GPU_HOST_DEVICE inline void eval_opvop_d2_cusp_prim_terms_device(
+    int X,
+    bool coin_same_shell,
+    double alpha,
+    double beta,
+    double inv_z,
+    double pref,
+    double& c_xc_diag,
+    double& c_xx_diag,
+    double& c_tau) noexcept
+{
+    const double alpha_X = (X == 0) ? alpha : beta;
+    const double alpha_Y = (X == 0) ? beta : alpha;
+    const double mu = alpha * beta * inv_z;
+    c_xc_diag = coin_same_shell ? 0.0 : (4.0 / 3.0) * pref * mu * (alpha_Y - alpha_X);
+    c_xx_diag = (8.0 / 3.0) * pref * mu * alpha_X * (alpha_X + 5.0 * alpha_Y) * inv_z;
+    c_tau = ((X == 0) ? 1.0 : -1.0) * (4.0 / 3.0) * pref * alpha * beta;
+}
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+__device__ inline void store_1e_deriv1_pair_ao_block_device(
+    int sh_i,
+    int sh_j,
+    const GpuOneBodyShell& sa,
+    const GpuOneBodyShell& sb,
+    double scale,
+    bool antisym_offdiag,
+    std::size_t nbf,
+    const double* __restrict__ s_ao,
+    double* __restrict__ d_plane) noexcept
+{
+    const int dim_a = sa.dim_out;
+    const int dim_b = sb.dim_out;
+    const int total_out = dim_a * dim_b;
+    const auto row0 = static_cast<std::size_t>(sa.bf_offset);
+    const auto col0 = static_cast<std::size_t>(sb.bf_offset);
+    const double mirror_sign = antisym_offdiag ? -1.0 : 1.0;
+
+    for (int idx = static_cast<int>(threadIdx.x);
+         idx < total_out;
+         idx += kOneBodyBlockThreads) {
+        const int a = idx / dim_b;
+        const int b = idx % dim_b;
+        const double val = scale * s_ao[idx];
+        const std::size_t r = row0 + static_cast<std::size_t>(a);
+        const std::size_t c = col0 + static_cast<std::size_t>(b);
+        d_plane[r * nbf + c] = val;
+        if (sh_i != sh_j) {
+            d_plane[c * nbf + r] = mirror_sign * val;
+        }
+    }
+}
+#endif
 
 void compute_one_body_block_gpu(
     const Evaluator& ev,

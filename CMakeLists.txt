@@ -399,28 +399,37 @@ if(LIBAOINT_ENABLE_CUDA)
   find_package(CUDAToolkit REQUIRED)
 
   add_library(libaoint_gpu
+    src/gpu/ao_transform.cu
     src/gpu/c_api_gpu.cpp
     src/gpu/cphf_deriv1.cu
     src/gpu/deriv1.cu
     src/gpu/deriv2.cu
     src/gpu/device_api.cu
     src/gpu/device_tables.cu
-    src/gpu/df.cu
+    src/gpu/df_2c.cu
+    src/gpu/df_3c_d0.cu
+    src/gpu/df_3c_deriv.cu
     src/gpu/df_batch_half.cu
     src/gpu/df_contraction.cu
     src/gpu/df_cphf_deriv1.cu
+    src/gpu/df_hermite_j.cu
     src/gpu/df_mo_deriv.cu
     src/gpu/df_mo_rik.cu
     src/gpu/df_rik_deriv1.cu
-    src/gpu/eri4c_mo.cu
+    src/gpu/eri4c_block_d0.cu
+    src/gpu/eri4c_block_deriv.cu
+    src/gpu/eri4c_mo_transform.cu
     src/gpu/fock.cu
     src/gpu/general_2body_2c.cu
     src/gpu/general_2body_3c.cu
     src/gpu/general_2body_4c.cu
     src/gpu/grid_potential.cu
     src/gpu/grid_potential_contraction.cu
+    src/gpu/linalg.cu
     src/gpu/one_body.cu
-    src/gpu/one_body_deriv.cu
+    src/gpu/one_body_cphf_deriv1.cu
+    src/gpu/one_body_deriv_block.cu
+    src/gpu/one_body_deriv_contract.cu
     src/gpu/overlap_3c_contraction.cu
     src/gpu/overlap_3c_gpu.cu
     src/gpu/workspace_gpu.cu

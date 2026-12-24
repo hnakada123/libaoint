@@ -20,38 +20,6 @@
 
 namespace libaoint::gpu::detail {
 
-inline void gpu_compute_e_coefficients_1d(
-    int imax, int jmax, double sigma, double xpa, double xpb, double* E) noexcept
-{
-    const int stride_j = imax + jmax + 1;
-    const int stride_i = (jmax + 1) * stride_j;
-    auto idx = [stride_i, stride_j](int i, int j, int t) noexcept {
-        return i * stride_i + j * stride_j + t;
-    };
-
-    E[idx(0, 0, 0)] = 1.0;
-    for (int i = 0; i < imax; ++i) {
-        for (int t = 0; t <= i + 1; ++t) {
-            double val = 0.0;
-            if (t > 0) val += sigma * E[idx(i, 0, t - 1)];
-            if (t <= i) val += xpa * E[idx(i, 0, t)];
-            if (t + 1 <= i) val += static_cast<double>(t + 1) * E[idx(i, 0, t + 1)];
-            E[idx(i + 1, 0, t)] = val;
-        }
-    }
-    for (int i = 0; i <= imax; ++i) {
-        for (int j = 0; j < jmax; ++j) {
-            for (int t = 0; t <= i + j + 1; ++t) {
-                double val = 0.0;
-                if (t > 0) val += sigma * E[idx(i, j, t - 1)];
-                if (t <= i + j) val += xpb * E[idx(i, j, t)];
-                if (t + 1 <= i + j) val += static_cast<double>(t + 1) * E[idx(i, j, t + 1)];
-                E[idx(i, j + 1, t)] = val;
-            }
-        }
-    }
-}
-
 inline void gpu_build_1d_shell_deriv_e(
     int la, int lb, int X, int max_order, double alpha_X,
     int stride_i, int stride_j,
@@ -193,7 +161,8 @@ inline GpuGridPoolMeta build_gpu_grid_hermite_pool(
                 const double pa_ax = -wb_pos * ab[ax];
                 const double pb_ax = wa_pos * ab[ax];
                 e_tmp.fill(0.0);
-                gpu_compute_e_coefficients_1d(imax, jmax, sigma, pa_ax, pb_ax, e_tmp.data());
+                compute_e_coeffs_1d_device(
+                    imax, jmax, stride_j, sigma, pa_ax, pb_ax, e_tmp.data());
                 std::copy_n(
                     e_tmp.data(), e_base_sz,
                     e_pool.data() + base + static_cast<std::size_t>(ax * e_base_sz));
@@ -249,13 +218,6 @@ inline GpuGridPoolMeta build_gpu_grid_hermite_pool(
     return meta;
 }
 
-LIBAOINT_GPU_HOST_DEVICE inline int gpu_grid_hess_idx(int P, int Q) noexcept
-{
-    const int lo = (P < Q) ? P : Q;
-    const int hi = (P < Q) ? Q : P;
-    return gpu_tri_index(9, lo, hi);
-}
-
 LIBAOINT_GPU_HOST_DEVICE inline void build_gpu_grid_active_map(
     int deriv_order, int X, int map_out[21]) noexcept
 {
@@ -273,13 +235,13 @@ LIBAOINT_GPU_HOST_DEVICE inline void build_gpu_grid_active_map(
     int uv = 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j, ++uv) {
-            map_out[uv] = gpu_grid_hess_idx(6 + i, 6 + j);
-            map_out[15 + uv] = gpu_grid_hess_idx(3 * X + i, 3 * X + j);
+            map_out[uv] = gpu_hess9_slot(6 + i, 6 + j);
+            map_out[15 + uv] = gpu_hess9_slot(3 * X + i, 3 * X + j);
         }
     }
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
-            map_out[6 + 3 * i + j] = gpu_grid_hess_idx(3 * X + i, 6 + j);
+            map_out[6 + 3 * i + j] = gpu_hess9_slot(3 * X + i, 6 + j);
         }
     }
 }

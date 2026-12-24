@@ -261,18 +261,18 @@ __global__ void grid_potential_trans_inv_kernel(
 
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
-            const double xgv = slot(gpu_grid_hess_idx(3 * X + i, 6 + j))[k];
-            const double ggv = slot(gpu_grid_hess_idx(6 + i, 6 + j))[k];
-            const double xxv = slot(gpu_grid_hess_idx(3 * X + i, 3 * X + j))[k];
-            slot(gpu_grid_hess_idx(3 * Y + i, 6 + j))[k] = -(xgv + ggv);
-            slot(gpu_grid_hess_idx(3 * X + i, 3 * Y + j))[k] = -(xxv + xgv);
+            const double xgv = slot(gpu_hess9_slot(3 * X + i, 6 + j))[k];
+            const double ggv = slot(gpu_hess9_slot(6 + i, 6 + j))[k];
+            const double xxv = slot(gpu_hess9_slot(3 * X + i, 3 * X + j))[k];
+            slot(gpu_hess9_slot(3 * Y + i, 6 + j))[k] = -(xgv + ggv);
+            slot(gpu_hess9_slot(3 * X + i, 3 * Y + j))[k] = -(xxv + xgv);
         }
     }
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
-            const double xy_ji = slot(gpu_grid_hess_idx(3 * X + j, 3 * Y + i))[k];
-            const double yg = slot(gpu_grid_hess_idx(3 * Y + i, 6 + j))[k];
-            slot(gpu_grid_hess_idx(3 * Y + i, 3 * Y + j))[k] = -(xy_ji + yg);
+            const double xy_ji = slot(gpu_hess9_slot(3 * X + j, 3 * Y + i))[k];
+            const double yg = slot(gpu_hess9_slot(3 * Y + i, 6 + j))[k];
+            slot(gpu_hess9_slot(3 * Y + i, 3 * Y + j))[k] = -(xy_ji + yg);
         }
     }
 }
@@ -400,7 +400,8 @@ void execute_grid_potential_gpu(
 
     ScopedCudaDevice dev_guard(ws_impl.device_id);
     cudaStream_t stream = ws_impl.stream;
-    ws_impl.d_grid_pool.upload(flat_pool.data(), flat_pool.size(), stream);
+    GpuScratchScope scope(ws_impl.scratch_arena, stream);
+    double* d_grid_pool = scope.upload(flat_pool.data(), flat_pool.size());
 
     const int la = meta.la;
     const int lb = meta.lb;
@@ -409,45 +410,29 @@ void execute_grid_potential_gpu(
 
     constexpr std::size_t kChunkGrids = 65536u;
     const std::size_t max_chunk = std::min(kChunkGrids, ngrids);
-    ws_impl.d_grids_xyz.ensure(3u * max_chunk, stream);
-    ws_impl.d_grid_cart.ensure(n_active * max_chunk * static_cast<std::size_t>(cart_sz), stream);
-    ws_impl.d_grid_out.ensure(nsets * max_chunk * out_sz, stream);
+    double* d_grids_xyz = scope.alloc<double>(3u * max_chunk);
+    double* d_grid_cart =
+        scope.alloc<double>(n_active * max_chunk * static_cast<std::size_t>(cart_sz));
+    double* d_grid_out = scope.alloc<double>(nsets * max_chunk * out_sz);
 
     const GpuMathTablesView tables_view = *ws_impl.tables;
     const bool use_tier1 = (deriv_order == 0 && (la + lb) <= 4);
 
     for (std::size_t g0 = 0; g0 < ngrids; g0 += kChunkGrids) {
         const std::size_t chunk_n = std::min(kChunkGrids, ngrids - g0);
-        LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-            ws_impl.d_grids_xyz.data(),
-            grids[g0].data(),
-            3u * chunk_n * sizeof(double),
-            cudaMemcpyHostToDevice,
-            stream));
+        scope.copy_h2d(d_grids_xyz, grids[g0].data(), 3u * chunk_n);
 
         if (use_tier1) {
             constexpr unsigned int kThreads = 128u;
             const auto blocks = static_cast<unsigned int>((chunk_n + kThreads - 1u) / kThreads);
             grid_potential_tier1_d0_kernel<<<blocks, kThreads, 0, stream>>>(
-                meta,
-                ws_impl.d_grid_pool.data(),
-                ws_impl.d_grids_xyz.data(),
-                chunk_n,
-                rsh,
-                tables_view,
-                ws_impl.d_grid_cart.data());
+                meta, d_grid_pool, d_grids_xyz, chunk_n, rsh, tables_view, d_grid_cart);
         } else {
             const auto blocks = static_cast<unsigned int>(
                 (chunk_n + static_cast<std::size_t>(kTier2GridsPerBlock) - 1u) /
                 static_cast<std::size_t>(kTier2GridsPerBlock));
             grid_potential_tier2_coop_kernel<<<blocks, kTier2BlockThreads, 0, stream>>>(
-                meta,
-                ws_impl.d_grid_pool.data(),
-                ws_impl.d_grids_xyz.data(),
-                chunk_n,
-                rsh,
-                tables_view,
-                ws_impl.d_grid_cart.data());
+                meta, d_grid_pool, d_grids_xyz, chunk_n, rsh, tables_view, d_grid_cart);
         }
         LIBAOINT_CUDA_CHECK(cudaGetLastError());
 
@@ -460,9 +445,7 @@ void execute_grid_potential_gpu(
                 la, lb, deriv_order, meta.X,
                 mode_a, mode_b, prescale,
                 chunk_n, cart_sz, static_cast<int>(out_sz),
-                tables_view.fused_xform,
-                ws_impl.d_grid_cart.data(),
-                ws_impl.d_grid_out.data());
+                tables_view.fused_xform, d_grid_cart, d_grid_out);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
 
@@ -471,18 +454,13 @@ void execute_grid_potential_gpu(
             const std::size_t len = chunk_n * out_sz;
             const auto blocks = static_cast<unsigned int>((len + kThreads - 1u) / kThreads);
             grid_potential_trans_inv_kernel<<<blocks, kThreads, 0, stream>>>(
-                deriv_order, meta.X, len, ws_impl.d_grid_out.data());
+                deriv_order, meta.X, len, d_grid_out);
             LIBAOINT_CUDA_CHECK(cudaGetLastError());
         }
 
         const std::size_t slice_elems = chunk_n * out_sz;
         for (std::size_t d = 0; d < nsets; ++d) {
-            LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
-                out + (d * ngrids + g0) * out_sz,
-                ws_impl.d_grid_out.data() + d * slice_elems,
-                slice_elems * sizeof(double),
-                cudaMemcpyDeviceToHost,
-                stream));
+            scope.copy_d2h(out + (d * ngrids + g0) * out_sz, d_grid_out + d * slice_elems, slice_elems);
         }
     }
 

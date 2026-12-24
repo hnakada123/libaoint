@@ -58,12 +58,38 @@ __global__ __launch_bounds__(kOverlap3cBlockThreads) void overlap_3c_tier1_kerne
 
     double cart_acc[64];
     double xform_tmp[64];
-    evaluate_overlap_3c_triplet_serial_device(
+    evaluate_overlap_3c_triplet_serial_device<64>(
         deriv_order, tasks[tid],
         shells1, prims1, shells2, prims2, shells3, prims3,
         prescale, tables, n2, n3, set_vol,
         cart_acc, xform_tmp, d_out);
 }
+
+struct Ovlp3cBlockCoopAccumPolicy {
+    int tid;
+    int deriv_order;
+    int la, lb, lc;
+    int nb, nc;
+    int si_raw, sj_raw;
+    int X, Y;
+    int ncart3;
+    double* __restrict__ cart_acc;
+
+    __device__ inline void operator()(
+        const double* __restrict__ s_x,
+        const double* __restrict__ s_y,
+        const double* __restrict__ s_z,
+        double two_aX,
+        double two_aY) noexcept
+    {
+        for (int elem = tid; elem < ncart3; elem += kOverlap3cBlockThreads) {
+            accumulate_overlap_3c_elem_from_1d_device(
+                deriv_order, la, lb, lc, nb, nc, si_raw, sj_raw,
+                X, Y, two_aX, two_aY,
+                s_x, s_y, s_z, ncart3, elem, cart_acc);
+        }
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Tier-2 block-cooperative kernel (`128` threads = `1` triplet, `d0..d2`, `l <= 7/6/5`)
@@ -130,11 +156,8 @@ __global__ __launch_bounds__(kOverlap3cBlockThreads) void overlap_3c_tier2_kerne
         }
         __syncthreads();
 
-        int Z = 0;
-        if (lb > la && lb >= lc) Z = 1;
-        else if (lc > la && lc > lb) Z = 2;
-        const int X = (Z == 0) ? 1 : 0;
-        const int Y = (Z == 2) ? 1 : 2;
+        int Z = 0, X = 1, Y = 2;
+        choose_ovlp3c_omitted_center_device(la, lb, lc, Z, X, Y);
 
         const int imax = la + (deriv_order > 0 && Z != 0 ? deriv_order : 0);
         const int jmax = lb + (deriv_order > 0 && Z != 1 ? deriv_order : 0);
@@ -142,100 +165,11 @@ __global__ __launch_bounds__(kOverlap3cBlockThreads) void overlap_3c_tier2_kerne
         const int sj_raw = kmax + 1;
         const int si_raw = (jmax + 1) * sj_raw;
 
-        const double ba[3] = {
-            sb.center[0] - sa.center[0],
-            sb.center[1] - sa.center[1],
-            sb.center[2] - sa.center[2],
-        };
-        const double ca_d[3] = {
-            sc.center[0] - sa.center[0],
-            sc.center[1] - sa.center[1],
-            sc.center[2] - sa.center[2],
-        };
-        const double cb_d[3] = {
-            sc.center[0] - sb.center[0],
-            sc.center[1] - sb.center[1],
-            sc.center[2] - sb.center[2],
-        };
-        const double ab2 = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2];
-        const double cb2 = cb_d[0] * cb_d[0] + cb_d[1] * cb_d[1] + cb_d[2] * cb_d[2];
-        const bool all_colocated = (ab2 == 0.0) && (cb2 == 0.0);
-
-        const GpuOneBodyPrim* pa_list = prims1 + sa.prim_offset;
-        const GpuOneBodyPrim* pb_list = prims2 + sb.prim_offset;
-        const GpuOneBodyPrim* pc_list = prims3 + sc.prim_offset;
-
-        for (int ia = 0; ia < sa.nprims; ++ia) {
-            const double alpha = pa_list[ia].alpha;
-            const double ca_p = pa_list[ia].coeff;
-            for (int ib = 0; ib < sb.nprims; ++ib) {
-                const double beta = pb_list[ib].alpha;
-                const double cb_p = pb_list[ib].coeff;
-                const double p = alpha + beta;
-                const double inv_p = 1.0 / p;
-                const double arg_ab = (ab2 == 0.0) ? 0.0 : (alpha * beta * inv_p * ab2);
-                const double exp_ab = (ab2 == 0.0) ? 1.0 : std::exp(-arg_ab);
-                const double kab = (ca_p * cb_p) * exp_ab;
-                if (kab == 0.0) continue;
-
-                const double beta_ba[3] = {beta * ba[0], beta * ba[1], beta * ba[2]};
-                const double neg_alpha_ba[3] = {-alpha * ba[0], -alpha * ba[1], -alpha * ba[2]};
-                const double num_gc[3] = {
-                    -(alpha * ca_d[0] + beta * cb_d[0]),
-                    -(alpha * ca_d[1] + beta * cb_d[1]),
-                    -(alpha * ca_d[2] + beta * cb_d[2]),
-                };
-                const double pc0 = num_gc[0] * inv_p;
-                const double pc1 = num_gc[1] * inv_p;
-                const double pc2_z = num_gc[2] * inv_p;
-                const double pc2 = pc0 * pc0 + pc1 * pc1 + pc2_z * pc2_z;
-
-                for (int ic = 0; ic < sc.nprims; ++ic) {
-                    const double gamma = pc_list[ic].alpha;
-                    const double cc_p = pc_list[ic].coeff;
-                    const double inv_eta = 1.0 / (p + gamma);
-                    const double arg_pc = (pc2 == 0.0) ? 0.0 : (p * gamma * inv_eta * pc2);
-                    if (!all_colocated && (arg_ab + arg_pc) > 40.0) {
-                        const double amp_a = prim_amp_bound_3c_device(ca_p, alpha, la, deriv_order);
-                        const double amp_b = prim_amp_bound_3c_device(cb_p, beta, lb, deriv_order);
-                        const double amp_c = prim_amp_bound_3c_device(cc_p, gamma, lc, deriv_order);
-                        const double bnd = amp_a * amp_b * amp_c * 6.2 *
-                                           (inv_eta * std::sqrt(inv_eta)) *
-                                           std::exp(-0.9375 * (arg_ab + arg_pc));
-                        if (bnd < 1.0e-19) continue;
-                    }
-                    const double exp_pc = (pc2 == 0.0) ? 1.0 : std::exp(-arg_pc);
-                    const double kabc = kab * cc_p * exp_pc;
-                    if (kabc == 0.0) continue;
-
-                    const double pi_eta = kGpuPi * inv_eta;
-                    const double pref = (pi_eta * std::sqrt(pi_eta)) * kabc;
-                    const double sigma = 0.5 * inv_eta;
-                    const double two_exps[3] = {2.0 * alpha, 2.0 * beta, 2.0 * gamma};
-                    const double two_aX = two_exps[X];
-                    const double two_aY = two_exps[Y];
-
-                    if (tid < 3) {
-                        const int ax = tid;
-                        const double ga = std::fma(gamma, ca_d[ax], beta_ba[ax]) * inv_eta;
-                        const double gb = std::fma(gamma, cb_d[ax], neg_alpha_ba[ax]) * inv_eta;
-                        const double gc = (kmax > 0) ? (num_gc[ax] * inv_eta) : 0.0;
-                        const double seed = (ax == 0) ? pref : 1.0;
-                        compute_overlap_3c_1d_device(
-                            imax, jmax, kmax, seed, sigma, ga, gb, gc, s_1d[ax]);
-                    }
-                    __syncthreads();
-
-                    for (int elem = tid; elem < ncart3; elem += kOverlap3cBlockThreads) {
-                        accumulate_overlap_3c_elem_from_1d_device(
-                            deriv_order, la, lb, lc, nb, nc, si_raw, sj_raw,
-                            X, Y, two_aX, two_aY,
-                            s_1d[0], s_1d[1], s_1d[2], ncart3, elem, cart_acc);
-                    }
-                    __syncthreads();
-                }
-            }
-        }
+        Ovlp3cBlockCoopAccumPolicy accum_policy{
+            tid, deriv_order, la, lb, lc, nb, nc, si_raw, sj_raw, X, Y, ncart3, cart_acc};
+        for_each_overlap_3c_prim_1d_device<Ovlp3cBlockExec, 512>(
+            deriv_order, sa, prims1, sb, prims2, sc, prims3,
+            imax, jmax, kmax, X, Y, s_1d, accum_policy);
 
         const int dim1 = sa.dim_out;
         const int dim2 = sb.dim_out;
@@ -285,14 +219,10 @@ __global__ __launch_bounds__(kOverlap3cBlockThreads) void overlap_3c_tier2_kerne
             }
         } else {
             for (int idx = tid; idx < total_out; idx += kOverlap3cBlockThreads) {
+                Ovlp3cHess45ScatterPolicy scatter{
+                    dim2, dim3, task.r1, task.r2, task.r3, n2, n3, set_vol, idx, d_out};
                 reconstruct_and_scatter_3c_hess45_elem_device(
-                    cart_acc, ncart3, idx, X, Y, Z,
-                    [&](int plane, double val) noexcept {
-                        scatter_overlap_3c_element_device(
-                            dim2, dim3, task.r1, task.r2, task.r3, -1, -1,
-                            n2, n3, idx, val,
-                            d_out + static_cast<std::size_t>(plane) * set_vol);
-                    });
+                    cart_acc, ncart3, idx, X, Y, Z, scatter);
             }
         }
         __syncthreads();
@@ -503,7 +433,8 @@ void compute_overlap_3c_block(
             }
         }
 
-        ws_impl.d_df_out.zero(chunk_total, stream);
+        detail::GpuScratchScope chunk_scope(ws_impl.scratch_arena, stream);
+        double* d_out = chunk_scope.zero<double>(chunk_total);
 
         const std::size_t n_t1 = tier1_tasks.size();
         const std::size_t n_t2 = tier2_tasks.size();
@@ -512,7 +443,8 @@ void compute_overlap_3c_block(
             all_tasks.reserve(n_t1 + n_t2);
             all_tasks.insert(all_tasks.end(), tier1_tasks.begin(), tier1_tasks.end());
             all_tasks.insert(all_tasks.end(), tier2_tasks.begin(), tier2_tasks.end());
-            ws_impl.d_overlap_3c_tasks.upload(all_tasks.data(), all_tasks.size(), stream);
+            detail::Overlap3cTask* d_tasks =
+                chunk_scope.upload(all_tasks.data(), all_tasks.size());
 
             if (n_t1 > 0) {
                 const unsigned int grid = static_cast<unsigned int>(
@@ -520,17 +452,11 @@ void compute_overlap_3c_block(
                     detail::kOverlap3cBlockThreads);
                 detail::overlap_3c_tier1_kernel<<<
                     grid, detail::kOverlap3cBlockThreads, 0, stream>>>(
-                    deriv,
-                    ws_impl.d_overlap_3c_tasks.data(),
-                    static_cast<int>(n_t1),
-                    cache1.d_shells.data(),
-                    cache1.d_prims.data(),
-                    cache2.d_shells.data(),
-                    cache2.d_prims.data(),
-                    cache3.d_shells.data(),
-                    cache3.d_prims.data(),
-                    prescale, tables_view,
-                    n2, n3, chunk_vol, ws_impl.d_df_out.data());
+                    deriv, d_tasks, static_cast<int>(n_t1),
+                    cache1.d_shells.data(), cache1.d_prims.data(),
+                    cache2.d_shells.data(), cache2.d_prims.data(),
+                    cache3.d_shells.data(), cache3.d_prims.data(),
+                    prescale, tables_view, n2, n3, chunk_vol, d_out);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
 
@@ -542,44 +468,33 @@ void compute_overlap_3c_block(
                 double* xform_scr = nullptr;
                 if ((n_active + 1) * max_tier2_ncart3 > detail::kOverlap3cFastSharedDoubles) {
                     stride = static_cast<std::size_t>(max_tier2_ncart3);
-                    ws_impl.d_block_cart_scratch.ensure(
+                    cart_scr = chunk_scope.alloc<double>(
                         static_cast<std::size_t>(grid) *
-                        static_cast<std::size_t>(n_active) * stride, stream);
-                    ws_impl.d_block_xform_scratch.ensure(
-                        static_cast<std::size_t>(grid) * stride, stream);
-                    cart_scr = ws_impl.d_block_cart_scratch.data();
-                    xform_scr = ws_impl.d_block_xform_scratch.data();
+                        static_cast<std::size_t>(n_active) * stride);
+                    xform_scr = chunk_scope.alloc<double>(
+                        static_cast<std::size_t>(grid) * stride);
                 }
                 detail::overlap_3c_tier2_kernel<<<
                     grid, detail::kOverlap3cBlockThreads, 0, stream>>>(
-                    deriv,
-                    ws_impl.d_overlap_3c_tasks.data() + n_t1,
-                    static_cast<int>(n_t2),
-                    cache1.d_shells.data(),
-                    cache1.d_prims.data(),
-                    cache2.d_shells.data(),
-                    cache2.d_prims.data(),
-                    cache3.d_shells.data(),
-                    cache3.d_prims.data(),
-                    prescale, tables_view,
-                    n2, n3, chunk_vol,
-                    cart_scr, xform_scr, stride,
-                    ws_impl.d_df_out.data());
+                    deriv, d_tasks + n_t1, static_cast<int>(n_t2),
+                    cache1.d_shells.data(), cache1.d_prims.data(),
+                    cache2.d_shells.data(), cache2.d_prims.data(),
+                    cache3.d_shells.data(), cache3.d_prims.data(),
+                    prescale, tables_view, n2, n3, chunk_vol,
+                    cart_scr, xform_scr, stride, d_out);
                 LIBAOINT_CUDA_CHECK(cudaGetLastError());
             }
         }
 
         const std::size_t r1_dst_off = (bf1_chunk_base - bf1_base) * n23;
         if (single_pass) {
-            ws_impl.d_df_out.download(out, chunk_total, stream);
+            chunk_scope.copy_d2h(out, d_out, chunk_total);
         } else {
             for (std::size_t set = 0; set < nsets; ++set) {
-                LIBAOINT_CUDA_CHECK(cudaMemcpyAsync(
+                chunk_scope.copy_d2h(
                     out + set * vol + r1_dst_off,
-                    ws_impl.d_df_out.data() + set * chunk_vol,
-                    chunk_vol * sizeof(double),
-                    cudaMemcpyDeviceToHost,
-                    stream));
+                    d_out + set * chunk_vol,
+                    chunk_vol);
             }
         }
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));

@@ -249,9 +249,12 @@ struct DeviceChargeCache {
 };
 
 struct GpuInternalAccess {
-    static Workspace::Impl& impl(Workspace& ws) { return ws.impl(); }
-    static const Workspace::Impl& impl(const Workspace& ws) { return ws.impl(); }
+    using Impl = Workspace::Impl;
+    static Impl& impl(Workspace& ws) { return ws.impl(); }
+    static const Impl& impl(const Workspace& ws) { return ws.impl(); }
 };
+
+using GpuWorkspaceImpl = GpuInternalAccess::Impl;
 
 void compute_auto_d0_pair_schwarz_norms_gpu(
     int device_id,
@@ -285,40 +288,7 @@ struct Workspace::Impl {
     detail::DeviceOneBodyBasisCache one_body_cache_c;
     detail::DeviceChargeCache charge_cache;
 
-    // Reusable scratch buffers for `compute_grid_potential` & `contract_grid_potential_*`
-    detail::DeviceBuffer<double> d_grid_pool;
-    detail::DeviceBuffer<double> d_grids_xyz;
-    detail::DeviceBuffer<double> d_grid_weights;
-    detail::DeviceBuffer<double> d_grid_cart;
-    detail::DeviceBuffer<double> d_grid_out;
-    detail::DeviceBuffer<detail::GpuGridPrimPhiMeta> d_grid_prim_meta;
-
-    // Reusable scratch buffers for `contract_fock` and `contract_2body_deriv{1,2}`
-    detail::DeviceBuffer<double> d_D;
-    detail::DeviceBuffer<double> d_J;
-    detail::DeviceBuffer<double> d_K;
-    detail::DeviceBuffer<double> d_grad;
-    detail::DeviceBuffer<double> d_hess;
-    detail::DeviceBuffer<double> d_pair_max;
-    detail::DeviceBuffer<double> d_row_max;
-    detail::DeviceBuffer<double> d_fock_bra_bound;
-    detail::DeviceBuffer<std::uint8_t> d_sym_flags;
-    detail::DeviceBuffer<detail::QuartetTask> d_tasks;
-    detail::DeviceBuffer<unsigned int> d_task_count;
-    detail::DeviceBuffer<double> d_block_cart_scratch;
-    detail::DeviceBuffer<double> d_block_xform_scratch;
-    detail::DeviceBuffer<double> d_block_vrr_scratch;
-
-    // Reusable scratch buffers for 1-body & 2c / 3c DF (`compute_matrix*`, `compute3c_block`, `contract_3c_*`)
-    detail::DeviceBuffer<double> d_df_out;
-    detail::DeviceBuffer<double> d_aux_vec;
-    detail::DeviceBuffer<detail::Df2cTask> d_df_2c_tasks;
-    detail::DeviceBuffer<detail::Df3cTask> d_df_3c_tasks;
-    detail::DeviceBuffer<detail::Df3cContractTask> d_df_3c_contract_tasks;
-    detail::DeviceBuffer<detail::OneBodyPairTask> d_one_body_tasks;
-    detail::DeviceBuffer<detail::Overlap3cTask> d_overlap_3c_tasks;
-    detail::DeviceBuffer<detail::Overlap3cContractTask> d_overlap_3c_contract_tasks;
-    detail::DeviceBuffer<int> d_charge_atoms;
+    // Kernel-term table for general isotropic 2-body operators + LIFO scratch arena
     detail::DeviceBuffer<::libaoint::detail::GpuKernelTerm> d_kernel_terms;
     detail::GpuScratchArena scratch_arena;
 

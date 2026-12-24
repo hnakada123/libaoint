@@ -68,6 +68,13 @@ LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_tri_index(int n, int p, int q) noexce
     return ::libaoint::engine::tri_index(n, p, q);
 }
 
+LIBAOINT_GPU_HOST_DEVICE constexpr int gpu_hess9_slot(int p, int q) noexcept
+{
+    const int lo = (p < q) ? p : q;
+    const int hi = (p < q) ? q : p;
+    return gpu_tri_index(9, lo, hi);
+}
+
 LIBAOINT_GPU_HOST_DEVICE constexpr GpuCcaComp gpu_cca_component(int l, int idx) noexcept
 {
     return ::libaoint::engine::cca_component(l, idx);
@@ -411,5 +418,142 @@ LIBAOINT_GPU_HOST_DEVICE inline void transform_xl_axis_transpose_serial_device(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Shared 1D McMurchie-Davidson Hermite expansion coefficients `E^{i,j}_t`
+// (`stride_i = (jmax + 1) * stride_t`).
+// ---------------------------------------------------------------------------
+LIBAOINT_GPU_HOST_DEVICE inline void compute_e_coeffs_1d_device(
+    int imax,
+    int jmax,
+    int stride_t,
+    double sigma,
+    double xpa,
+    double xpb,
+    double* __restrict__ E) noexcept
+{
+    const int stride_i = (jmax + 1) * stride_t;
+    auto idx = [stride_i, stride_t](int i, int j, int t) noexcept {
+        return i * stride_i + j * stride_t + t;
+    };
+
+    E[idx(0, 0, 0)] = 1.0;
+    for (int i = 0; i < imax; ++i) {
+        for (int t = 0; t <= i + 1; ++t) {
+            double val = 0.0;
+            if (t > 0) val += sigma * E[idx(i, 0, t - 1)];
+            if (t <= i) val += xpa * E[idx(i, 0, t)];
+            if (t + 1 <= i) val += static_cast<double>(t + 1) * E[idx(i, 0, t + 1)];
+            E[idx(i + 1, 0, t)] = val;
+        }
+    }
+    for (int i = 0; i <= imax; ++i) {
+        for (int j = 0; j < jmax; ++j) {
+            for (int t = 0; t <= i + j + 1; ++t) {
+                double val = 0.0;
+                if (t > 0) val += sigma * E[idx(i, j, t - 1)];
+                if (t <= i + j) val += xpb * E[idx(i, j, t)];
+                if (t + 1 <= i + j) val += static_cast<double>(t + 1) * E[idx(i, j, t + 1)];
+                E[idx(i, j + 1, t)] = val;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2-axis transposed weight transformation `[dim_a, dim_b]` -> `[na, nb]`
+// (`W_cart = prescale * (T_a^T * W * T_b)`).
+// ---------------------------------------------------------------------------
+LIBAOINT_GPU_HOST_DEVICE inline const double* transform_2axis_weight_transpose_serial_device(
+    int la,
+    int lb,
+    GpuAxisMode ma,
+    GpuAxisMode mb,
+    double prescale,
+    const ::libaoint::detail::GpuFusedTransformTables& ftab,
+    double* __restrict__ buf0,
+    double* __restrict__ buf1) noexcept
+{
+    const int dim_a = gpu_axis_output_dim(la, ma);
+    const int nb = gpu_ncart(lb);
+    const bool xform_b = !::libaoint::engine::is_xl_axis_identity(lb, mb);
+    const bool xform_a = !::libaoint::engine::is_xl_axis_identity(la, ma);
+
+    double* cur = buf0;
+    double* nxt = buf1;
+    int cur_b = gpu_axis_output_dim(lb, mb);
+    bool scaled = false;
+
+    if (xform_b) {
+        transform_xl_axis_transpose_serial_device(
+            lb, mb, dim_a, 1, prescale, ftab, cur, nxt);
+        cur_b = nb;
+        scaled = true;
+        double* tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+    }
+    if (xform_a) {
+        transform_xl_axis_transpose_serial_device(
+            la, ma, 1, cur_b, scaled ? 1.0 : prescale, ftab, cur, nxt);
+        scaled = true;
+        double* tmp = cur;
+        cur = nxt;
+        nxt = tmp;
+    }
+    if (!scaled && prescale != 1.0) {
+        const int tot = gpu_ncart(la) * nb;
+        for (int idx = 0; idx < tot; ++idx) cur[idx] *= prescale;
+    }
+    return cur;
+}
+
+#if defined(__CUDACC__) || defined(__CUDA__)
+// Block-cooperative in-place tetrahedral Hermite recurrence `s_R[0 .. nherm(L)-1]`
+// (`0 <= L <= 24`, works with both `GpuHermiteTables12` and `GpuHermiteTables24`).
+template <typename HermiteTablesT>
+__device__ inline void eval_tetrahedral_hermite_r_inplace_block_device(
+    int L,
+    const HermiteTablesT& H,
+    const double* __restrict__ s_G,
+    const double PQ[3],
+    double* __restrict__ s_R) noexcept
+{
+    const int tid = static_cast<int>(threadIdx.x);
+    const int bdim = static_cast<int>(blockDim.x);
+
+    if (L <= 2) {
+        if (tid == 0) {
+            ::libaoint::engine::scalar_math::eval_tetrahedral_hermite_r_inplace_scalar(
+                L, H, s_G, PQ, s_R);
+        }
+        __syncthreads();
+        return;
+    }
+
+    if (tid == 0) s_R[0] = s_G[L];
+    __syncthreads();
+
+    for (int m = L - 1; m >= 0; --m) {
+        const int s_max = L - m;
+        for (int s = s_max; s >= 1; --s) {
+            const int h_beg = gpu_num_hermite(s - 1);
+            const int h_end = gpu_num_hermite(s);
+            for (int h = h_beg + tid; h < h_end; h += bdim) {
+                const int ax = static_cast<int>(H.axis[h]);
+                const double cf = H.coef[h];
+                if (cf != 0.0) {
+                    s_R[h] = std::fma(PQ[ax], s_R[H.lower1[h]], cf * s_R[H.lower2[h]]);
+                } else {
+                    s_R[h] = PQ[ax] * s_R[H.lower1[h]];
+                }
+            }
+            __syncthreads();
+        }
+        if (tid == 0) s_R[0] = s_G[m];
+        __syncthreads();
+    }
+}
+#endif
 
 }  // namespace libaoint::gpu::detail

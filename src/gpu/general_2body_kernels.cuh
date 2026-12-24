@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "ao_transform.cuh"
 #include "deriv1_kernels.cuh"
 #include "deriv2_kernels.cuh"
 #include "device_tables.cuh"
@@ -152,51 +153,6 @@ LIBAOINT_GPU_HOST_DEVICE inline double eval_gen_hermite_e_deriv_device(
 }
 
 #if defined(__CUDACC__) || defined(__CUDA__)
-// Block-cooperative in-place tetrahedral Hermite recurrence `s_R[0 .. nherm(L)-1]`
-// (`0 <= L <= 24`). Each order shell `s = L - m .. 1` only reads orders `s - 1`
-// and `s - 2`, so threads safely parallelize within each shell `s` in a single buffer!
-__device__ inline void eval_tetrahedral_hermite_r_inplace_block_device(
-    int L,
-    const ::libaoint::detail::GpuHermiteTables24& H,
-    const double* __restrict__ s_G,
-    const double PQ[3],
-    double* __restrict__ s_R) noexcept
-{
-    const int tid = static_cast<int>(threadIdx.x);
-    const int bdim = static_cast<int>(blockDim.x);
-
-    if (L <= 2) {
-        if (tid == 0) {
-            eval_tetrahedral_hermite_r_inplace_serial_device(L, H, s_G, PQ, s_R);
-        }
-        __syncthreads();
-        return;
-    }
-
-    if (tid == 0) s_R[0] = s_G[L];
-    __syncthreads();
-
-    for (int m = L - 1; m >= 0; --m) {
-        const int s_max = L - m;
-        for (int s = s_max; s >= 1; --s) {
-            const int h_beg = gpu_num_hermite(s - 1);
-            const int h_end = gpu_num_hermite(s);
-            for (int h = h_beg + tid; h < h_end; h += bdim) {
-                const int ax = static_cast<int>(H.axis[h]);
-                const double cf = H.coef[h];
-                if (cf != 0.0) {
-                    s_R[h] = std::fma(PQ[ax], s_R[H.lower1[h]], cf * s_R[H.lower2[h]]);
-                } else {
-                    s_R[h] = PQ[ax] * s_R[H.lower1[h]];
-                }
-            }
-            __syncthreads();
-        }
-        if (tid == 0) s_R[0] = s_G[m];
-        __syncthreads();
-    }
-}
-
 __device__ inline void init_hermite_tuv_lookup_block_device(
     int max_ord,
     const ::libaoint::detail::GpuHermiteTables24& H,
@@ -350,14 +306,13 @@ __device__ inline void accumulate_general_4c_single_deriv_cart_block_device(
     }
     __syncthreads();
 }
-#endif
-
 // ---------------------------------------------------------------------------
-// 1. 2-Centre General Kernel Pair Evaluator (`(P | Q)`, `d0`, `d1`, `d2`)
-//    Exploits `PA = PB = QC = QD = 0` (`(P, unit | Q, unit)`): differentiating
-//    `P` by `(dt, du, dv)` is an exact `+1` shift in `R_{t+t'+dt, u+u'+du, v+v'+dv}`!
+// 1. Block-Cooperative 2-Centre General Kernel Pair Evaluator (`(P | Q)`, `d0..d2`)
+//    Exploits `PA = PB = QC = QD = 0` parity sparsity and translational invariance,
+//    using caller shared memory (`s_Ep_ax[351]`, `s_Eq_ax[351]`, `s_G[26]`) with
+//    zero per-thread local-memory array spills.
 // ---------------------------------------------------------------------------
-LIBAOINT_GPU_HOST_DEVICE inline void eval_general_2c_pair_blocks_serial_device(
+__device__ inline void eval_general_2c_pair_blocks_block_device(
     int lp,
     int lq,
     GpuAxisMode mp,
@@ -371,13 +326,18 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_general_2c_pair_blocks_serial_device(
     int deriv_order,
     double prescale,
     const GpuMathTablesView& tables,
-    double* __restrict__ R_buf,      // [gpu_num_hermite(lp + lq + deriv_order)] (<= 680)
-    double* __restrict__ Y_buf,      // [gpu_num_hermite(lp + deriv_order) * gpu_ncart(lq)] (<= 4320)
-    double* __restrict__ cart_buf0,  // [gpu_ncart(lp) * gpu_ncart(lq)] (<= 1296)
-    double* __restrict__ cart_buf1,  // [gpu_ncart(lp) * gpu_ncart(lq)] (<= 1296)
-    double* __restrict__ ao_out,     // [n_unique_blocks, dim_p, dim_q] (1 for d0, 3 for d1, 6 for d2)
+    double* __restrict__ s_R,         // [gpu_num_hermite(lp + lq + deriv_order)] (<= 680)
+    double* __restrict__ s_Ep_ax,     // [kGenHermiteEAxisSize] (351)
+    double* __restrict__ s_Eq_ax,     // [kGenHermiteEAxisSize] (351)
+    double* __restrict__ s_G,         // [kGpuMaxHermiteOrder + 1] (26)
+    double* __restrict__ Y_buf,       // [gpu_num_hermite(lp + deriv_order) * gpu_ncart(lq)] (<= 4320)
+    double* __restrict__ s_cart0,     // [gpu_ncart(lp) * gpu_ncart(lq)] (<= 1296)
+    double* __restrict__ s_cart1,     // [gpu_ncart(lp) * gpu_ncart(lq)] (<= 1296)
+    double* __restrict__ ao_out,      // [n_unique_blocks, dim_p, dim_q]
     std::size_t block_stride) noexcept
 {
+    const int tid = static_cast<int>(threadIdx.x);
+    const int bdim = static_cast<int>(blockDim.x);
     const int dim_p = gpu_axis_output_dim(lp, mp);
     const int dim_q = gpu_axis_output_dim(lq, mq);
     const std::size_t ao_sz = static_cast<std::size_t>(dim_p) * static_cast<std::size_t>(dim_q);
@@ -386,8 +346,11 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_general_2c_pair_blocks_serial_device(
     if (n_p_prims <= 0 || n_q_prims <= 0 || nterms <= 0 || prescale == 0.0) {
         for (int b = 0; b < n_ublk; ++b) {
             double* dst = ao_out + static_cast<std::size_t>(b) * block_stride;
-            for (std::size_t k = 0; k < ao_sz; ++k) dst[k] = 0.0;
+            for (std::size_t k = static_cast<std::size_t>(tid); k < ao_sz; k += bdim) {
+                dst[k] = 0.0;
+            }
         }
+        __syncthreads();
         return;
     }
 
@@ -398,142 +361,25 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_general_2c_pair_blocks_serial_device(
     const int nh_p = gpu_num_hermite(lp_h);
     const auto& H = *tables.hermite24;
     const auto& ftab = *tables.fused_xform;
+    const std::uint8_t* tuv165 = tables.hermite_tuv165;
 
-    double Ep_ax[kGenHermiteEAxisSize];
-    double Eq_ax[kGenHermiteEAxisSize];
-    double G_stk[kGpuMaxHermiteOrder + 1];
-
-    // Accumulate raw AO/Cart blocks in `ao_out`? Careful: `dim_p * dim_q` can be
-    // smaller than `np * nq` when spherical! So accumulate per unique shift `(dt, du, dv)`!
-    // Even better: for `2c`, `Y_tot` summed over all `(ip, iq)` depends ONLY on `(P, Q)`?
-    // NO! `E_P` depends on `half_inv_P = 0.5 / alpha_P`!
-    // Wait: for `ip` fixed, `Y_buf[0 .. nh_p * nq - 1]` sums over ALL `iq = 0 .. n_q_prims - 1`,
-    // and `n_ublk <= 6`! Let's check: can we zero `ao_out` and transform each `ip`? No, transforming
-    // once at the end is 10x faster and exact! We only have `n_ublk <= 6` blocks (`<= 6 * 36 * 36`?
-    // Wait: at `deriv_order == 2`, `lp, lq <= 5`, so `np, nq <= 21`, `6 * 21 * 21 = 2646` doubles!
-    // At `deriv_order == 1`, `lp, lq <= 6`, `np, nq <= 28`, `3 * 28 * 28 = 2352` doubles!
-    // At `deriv_order == 0`, `lp, lq <= 7`, `np, nq <= 36`, `1 * 36 * 36 = 1296` doubles!).
-    // Or we evaluate block `b = 0 .. n_ublk - 1` into `cart_buf0`, transform once into
-    // `ao_out + b * block_stride`! Wait: `n_p_prims * n_q_prims` for auxiliary fitting shells is
-    // almost always `1 * 1 = 1` (auxiliary fitting shells in RI-JK/MP2 are uncontracted!), so
-    // building `R_contracted` or evaluating `Y_buf` once for `b = 0..n_ublk-1` is ultra-fast!
-    // Look: if we sum over `ip` into `cart_blocks` when `n_ublk == 1`, or loop `b = 0 .. n_ublk - 1`
-    // OUTSIDE `transform_2c_axes_serial_device` while keeping `Y_buf` per `ip` across ALL `b`?!
-    // WAIT A SECOND! If we keep `cart_all[6 * 441]` (only `2646` doubles, or use `cart_buf0` per `b`!):
-    const int shifts_d0[1][3] = {{0, 0, 0}};
-    const int shifts_d1[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    const int shifts_d2[6][3] = {
+    static constexpr int kShiftsD0[1][3] = {{0, 0, 0}};
+    static constexpr int kShiftsD1[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    static constexpr int kShiftsD2[6][3] = {
         {2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
-    const auto* shifts =
-        (deriv_order == 0) ? shifts_d0 : ((deriv_order == 1) ? shifts_d1 : shifts_d2);
+    const int (*shifts)[3] =
+        (deriv_order == 0) ? kShiftsD0 : ((deriv_order == 1) ? kShiftsD1 : kShiftsD2);
 
-    // Since `n_ublk == 1` (`<= 1296` Cart), `n_ublk == 3` (`<= 2352` Cart), `n_ublk == 6` (`<= 2646` Cart),
-    // max `n_ublk * np * nq <= 2646` doubles! Even simpler: zero `ao_out`, and for each `b`
-    // (or in one `ip` pass when `n_p_prims == 1`, which is 99.9% of DF shells!), transform once!
-    if (n_p_prims == 1) {
-        const GpuRysPreparedPair bp = p_prims[0];
-        for (int idx = 0; idx < nh_p * nq; ++idx) Y_buf[idx] = 0.0;
+    const int y_tot = nh_p * nq;
+    const int cart_tot = np * nq;
 
-        for (int iq = 0; iq < n_q_prims; ++iq) {
-            const GpuRysPreparedPair kp = q_prims[iq];
-            const double pq[3] = {
-                bp.center[0] - kp.center[0],
-                bp.center[1] - kp.center[1],
-                bp.center[2] - kp.center[2],
-            };
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-
-            eval_kernel_terms_core_device(
-                terms, nterms, rho, T, L, base_pref, /*apply_hermite_rho_powers=*/true,
-                tables, G_stk);
-            eval_tetrahedral_hermite_r_inplace_serial_device(L, H, G_stk, pq, R_buf);
-            build_gen_hermite_e_axis_device(lq, 0, kp.half_inv, 0.0, 0.0, Eq_ax);
-
-            for (int cq = 0; cq < nq; ++cq) {
-                const GpuCcaComp comp_q = gpu_cca_component(lq, cq);
-                const int qx = comp_q.lx, qy = comp_q.ly, qz = comp_q.lz;
-                for (int hp = 0; hp < nh_p; ++hp) {
-                    // Decode `(tp, up, vp)`? Even faster: iterate `(tp, up, vp)` directly!
-                    (void)hp;
-                    break;
-                }
-                for (int ord = 0; ord <= lp_h; ++ord) {
-                    for (int tp = ord; tp >= 0; --tp) {
-                        for (int up = ord - tp; up >= 0; --up) {
-                            const int vp = ord - tp - up;
-                            const int hp = H.index[tp][up][vp];
-                            double sum = 0.0;
-                            // For `PA == 0`, `E_ax[q, 0, tq]` is zero whenever `(q - tq)` is odd!
-                            for (int tq = (qx & 1); tq <= qx; tq += 2) {
-                                const double ex =
-                                    ((tq & 1) ? -1.0 : 1.0) * Eq_ax[gen_hermite_e_offset(qx, 0, tq)];
-                                for (int uq = (qy & 1); uq <= qy; uq += 2) {
-                                    const double exy =
-                                        ex * (((uq & 1) ? -1.0 : 1.0) *
-                                              Eq_ax[gen_hermite_e_offset(qy, 0, uq)]);
-                                    const short* idx_v = H.index[tp + tq][up + uq] + vp;
-                                    double sz = 0.0;
-                                    for (int vq = (qz & 1); vq <= qz; vq += 2) {
-                                        const double ez =
-                                            ((vq & 1) ? -1.0 : 1.0) *
-                                            Eq_ax[gen_hermite_e_offset(qz, 0, vq)];
-                                        sz = std::fma(ez, R_buf[idx_v[vq]], sz);
-                                    }
-                                    sum = std::fma(exy, sz, sum);
-                                }
-                            }
-                            Y_buf[hp * nq + cq] += sum;
-                        }
-                    }
-                }
-            }
-        }
-
-        build_gen_hermite_e_axis_device(lp, 0, bp.half_inv, 0.0, 0.0, Ep_ax);
-        for (int b = 0; b < n_ublk; ++b) {
-            const int dt = shifts[b][0];
-            const int du = shifts[b][1];
-            const int dv = shifts[b][2];
-            for (int cp = 0; cp < np; ++cp) {
-                const GpuCcaComp comp_p = gpu_cca_component(lp, cp);
-                const int px_c = comp_p.lx, py_c = comp_p.ly, pz_c = comp_p.lz;
-                double* dst_row = cart_buf0 + cp * nq;
-                for (int cq = 0; cq < nq; ++cq) dst_row[cq] = 0.0;
-
-                for (int tp = (px_c & 1); tp <= px_c; tp += 2) {
-                    const double ex = Ep_ax[gen_hermite_e_offset(px_c, 0, tp)];
-                    for (int up = (py_c & 1); up <= py_c; up += 2) {
-                        const double exy = ex * Ep_ax[gen_hermite_e_offset(py_c, 0, up)];
-                        for (int vp = (pz_c & 1); vp <= pz_c; vp += 2) {
-                            const double c_p = exy * Ep_ax[gen_hermite_e_offset(pz_c, 0, vp)];
-                            const int hp = H.index[tp + dt][up + du][vp + dv];
-                            const double* y_row = Y_buf + hp * nq;
-                            for (int cq = 0; cq < nq; ++cq) {
-                                dst_row[cq] = std::fma(c_p, y_row[cq], dst_row[cq]);
-                            }
-                        }
-                    }
-                }
-            }
-            const double* ao_blk = transform_2c_axes_serial_device(
-                lp, lq, mp, mq, prescale, ftab, cart_buf0, cart_buf1);
-            double* out_dst = ao_out + static_cast<std::size_t>(b) * block_stride;
-            for (std::size_t k = 0; k < ao_sz; ++k) out_dst[k] = ao_blk[k];
-        }
-        return;
-    }
-
-    // Multi-primitive contracted auxiliary `P` shell:
-    for (int b = 0; b < n_ublk; ++b) {
-        double* out_dst = ao_out + static_cast<std::size_t>(b) * block_stride;
-        for (std::size_t k = 0; k < ao_sz; ++k) out_dst[k] = 0.0;
-    }
     for (int ip = 0; ip < n_p_prims; ++ip) {
         const GpuRysPreparedPair bp = p_prims[ip];
-        for (int idx = 0; idx < nh_p * nq; ++idx) Y_buf[idx] = 0.0;
+        for (int idx = tid; idx < y_tot; idx += bdim) Y_buf[idx] = 0.0;
+        if (tid == 0) {
+            build_gen_hermite_e_axis_device(lp, 0, bp.half_inv, 0.0, 0.0, s_Ep_ax);
+        }
+        __syncthreads();
 
         for (int iq = 0; iq < n_q_prims; ++iq) {
             const GpuRysPreparedPair kp = q_prims[iq];
@@ -542,84 +388,97 @@ LIBAOINT_GPU_HOST_DEVICE inline void eval_general_2c_pair_blocks_serial_device(
                 bp.center[1] - kp.center[1],
                 bp.center[2] - kp.center[2],
             };
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+            if (tid == 0) {
+                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+                const double rho = bp.zeta * kp.zeta * ex41;
+                const double T = rho * (pq[0] * pq[0] + pq[1] * pq[1] + pq[2] * pq[2]);
+                const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
+                eval_kernel_terms_core_device(
+                    terms, nterms, rho, T, L, base_pref, /*apply_hermite_rho_powers=*/true,
+                    tables, s_G);
+            }
+            if (tid == 1 || bdim == 1) {
+                build_gen_hermite_e_axis_device(lq, 0, kp.half_inv, 0.0, 0.0, s_Eq_ax);
+            }
+            __syncthreads();
 
-            eval_kernel_terms_core_device(
-                terms, nterms, rho, T, L, base_pref, /*apply_hermite_rho_powers=*/true,
-                tables, G_stk);
-            eval_tetrahedral_hermite_r_inplace_serial_device(L, H, G_stk, pq, R_buf);
-            build_gen_hermite_e_axis_device(lq, 0, kp.half_inv, 0.0, 0.0, Eq_ax);
+            eval_tetrahedral_hermite_r_inplace_block_device(L, H, s_G, pq, s_R);
 
-            for (int cq = 0; cq < nq; ++cq) {
+            for (int idx = tid; idx < y_tot; idx += bdim) {
+                const int hp = idx / nq;
+                const int cq = idx % nq;
+                const int tp = static_cast<int>(tuv165[3 * hp + 0]);
+                const int up = static_cast<int>(tuv165[3 * hp + 1]);
+                const int vp = static_cast<int>(tuv165[3 * hp + 2]);
                 const GpuCcaComp comp_q = gpu_cca_component(lq, cq);
                 const int qx = comp_q.lx, qy = comp_q.ly, qz = comp_q.lz;
-                for (int ord = 0; ord <= lp_h; ++ord) {
-                    for (int tp = ord; tp >= 0; --tp) {
-                        for (int up = ord - tp; up >= 0; --up) {
-                            const int vp = ord - tp - up;
-                            const int hp = H.index[tp][up][vp];
-                            double sum = 0.0;
-                            for (int tq = (qx & 1); tq <= qx; tq += 2) {
-                                const double ex =
-                                    ((tq & 1) ? -1.0 : 1.0) * Eq_ax[gen_hermite_e_offset(qx, 0, tq)];
-                                for (int uq = (qy & 1); uq <= qy; uq += 2) {
-                                    const double exy =
-                                        ex * (((uq & 1) ? -1.0 : 1.0) *
-                                              Eq_ax[gen_hermite_e_offset(qy, 0, uq)]);
-                                    const short* idx_v = H.index[tp + tq][up + uq] + vp;
-                                    double sz = 0.0;
-                                    for (int vq = (qz & 1); vq <= qz; vq += 2) {
-                                        const double ez =
-                                            ((vq & 1) ? -1.0 : 1.0) *
-                                            Eq_ax[gen_hermite_e_offset(qz, 0, vq)];
-                                        sz = std::fma(ez, R_buf[idx_v[vq]], sz);
-                                    }
-                                    sum = std::fma(exy, sz, sum);
-                                }
-                            }
-                            Y_buf[hp * nq + cq] += sum;
+
+                double sum = 0.0;
+                for (int tq = (qx & 1); tq <= qx; tq += 2) {
+                    const double ex =
+                        ((tq & 1) ? -1.0 : 1.0) * s_Eq_ax[gen_hermite_e_offset(qx, 0, tq)];
+                    for (int uq = (qy & 1); uq <= qy; uq += 2) {
+                        const double exy =
+                            ex * (((uq & 1) ? -1.0 : 1.0) *
+                                  s_Eq_ax[gen_hermite_e_offset(qy, 0, uq)]);
+                        const short* idx_v = H.index[tp + tq][up + uq] + vp;
+                        double sz = 0.0;
+                        for (int vq = (qz & 1); vq <= qz; vq += 2) {
+                            const double ez =
+                                ((vq & 1) ? -1.0 : 1.0) *
+                                s_Eq_ax[gen_hermite_e_offset(qz, 0, vq)];
+                            sz = std::fma(ez, s_R[idx_v[vq]], sz);
                         }
+                        sum = std::fma(exy, sz, sum);
                     }
                 }
+                Y_buf[idx] += sum;
             }
+            __syncthreads();
         }
 
-        build_gen_hermite_e_axis_device(lp, 0, bp.half_inv, 0.0, 0.0, Ep_ax);
         for (int b = 0; b < n_ublk; ++b) {
             const int dt = shifts[b][0];
             const int du = shifts[b][1];
             const int dv = shifts[b][2];
-            for (int cp = 0; cp < np; ++cp) {
+            for (int idx = tid; idx < cart_tot; idx += bdim) {
+                const int cp = idx / nq;
+                const int cq = idx % nq;
                 const GpuCcaComp comp_p = gpu_cca_component(lp, cp);
                 const int px_c = comp_p.lx, py_c = comp_p.ly, pz_c = comp_p.lz;
-                double* dst_row = cart_buf0 + cp * nq;
-                for (int cq = 0; cq < nq; ++cq) dst_row[cq] = 0.0;
-
+                double val = 0.0;
                 for (int tp = (px_c & 1); tp <= px_c; tp += 2) {
-                    const double ex = Ep_ax[gen_hermite_e_offset(px_c, 0, tp)];
+                    const double ex = s_Ep_ax[gen_hermite_e_offset(px_c, 0, tp)];
                     for (int up = (py_c & 1); up <= py_c; up += 2) {
-                        const double exy = ex * Ep_ax[gen_hermite_e_offset(py_c, 0, up)];
+                        const double exy = ex * s_Ep_ax[gen_hermite_e_offset(py_c, 0, up)];
                         for (int vp = (pz_c & 1); vp <= pz_c; vp += 2) {
-                            const double c_p = exy * Ep_ax[gen_hermite_e_offset(pz_c, 0, vp)];
+                            const double c_p = exy * s_Ep_ax[gen_hermite_e_offset(pz_c, 0, vp)];
                             const int hp = H.index[tp + dt][up + du][vp + dv];
-                            const double* y_row = Y_buf + hp * nq;
-                            for (int cq = 0; cq < nq; ++cq) {
-                                dst_row[cq] = std::fma(c_p, y_row[cq], dst_row[cq]);
-                            }
+                            val = std::fma(c_p, Y_buf[hp * nq + cq], val);
                         }
                     }
                 }
+                s_cart0[idx] = val;
             }
-            const double* ao_blk = transform_2c_axes_serial_device(
-                lp, lq, mp, mq, prescale, ftab, cart_buf0, cart_buf1);
+            __syncthreads();
+
+            const double* ao_blk = block_transform_2axis_scaled_device(
+                lp, lq, mp, mq, prescale, ftab, s_cart0, s_cart1);
             double* out_dst = ao_out + static_cast<std::size_t>(b) * block_stride;
-            for (std::size_t k = 0; k < ao_sz; ++k) out_dst[k] += ao_blk[k];
+            if (ip == 0) {
+                for (std::size_t k = static_cast<std::size_t>(tid); k < ao_sz; k += bdim) {
+                    out_dst[k] = ao_blk[k];
+                }
+            } else {
+                for (std::size_t k = static_cast<std::size_t>(tid); k < ao_sz; k += bdim) {
+                    out_dst[k] += ao_blk[k];
+                }
+            }
+            __syncthreads();
         }
     }
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Internal GPU dispatch declarations (`src/gpu/general_2body.cu`)

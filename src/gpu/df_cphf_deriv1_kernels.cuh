@@ -3,17 +3,9 @@
 // Host/device mathematical building blocks for RI-CPHF / RI-CPKS and
 // analytical RI-Hessian 2-centre & 3-centre Density-Fitting 1st nuclear
 // derivative skeleton contractions over coordinate windows `[sub_c0, sub_c1)`:
-//   - `contract_2c_deriv1_to_aux*` (`BraKet::xs_xs`, `d1`, `l_P, l_Q <= 6`):
-//       `w^(x)_P = sum_Q (d(P | Q)/dR_x) * c_Q`
-//   - `contract_3c_deriv1_to_aux*` (`BraKet::xs_xx` / `xx_xs`, `d1`,
-//     `l_aux <= 6, l_obs <= 5`):
-//       `v^(x)_P = sum_{mu,nu} (d(P | mu nu)/dR_x) * D_{mu,nu}`
-//   - `contract_3c_deriv1_from_aux*` (`BraKet::xs_xx` / `xx_xs`, `d1`,
-//     `l_aux <= 6, l_obs <= 5`):
-//       `J^(x),3c_{mu,nu} = sum_P c_P * (d(P | mu nu)/dR_x)`
-//
-// Exploits Cartesian separability and translational invariance so 3D/4D
-// Cartesian intermediate tensors are never materialized.
+//   - `contract_2c_deriv1_to_aux_pair_serial_device` (`BraKet::xs_xs`, `d1`)
+//   - `contract_3c_deriv1_to_aux_serial_device` (`BraKet::xs_xx` / `xx_xs`, `d1`)
+//   - `contract_3c_deriv1_from_aux_serial_device` (`BraKet::xs_xx` / `xx_xs`, `d1`).
 
 #pragma once
 
@@ -54,10 +46,49 @@ LIBAOINT_GPU_HOST_DEVICE inline int collect_active_df3c_atoms_device(
 }
 
 // ---------------------------------------------------------------------------
-// 1. 2-centre DF `d1` auxiliary matvec (`p > q`, `sp.atom != sq.atom`,
-//    `l_P, l_Q <= 6`, max 1D VRR `(6+1)*(6+2) = 56 <= 64`).
-//    Used directly by Tier-1 GPU threads (`l_P + l_Q <= 3`) and host tests.
+// 1. 2-centre DF `d1` auxiliary matvec (`p > q`, `sp.atom != sq.atom`, `l <= 6`)
 // ---------------------------------------------------------------------------
+struct Df2cDeriv1ToAuxSerialPolicy {
+    Df2cRysMeta meta;
+    int np;
+    int nq;
+    const double* cp_cart;
+    const double* cq_cart;
+    double* up_cart;
+    double* uq_cart;
+
+    LIBAOINT_GPU_HOST_DEVICE inline void operator()(
+        const double* __restrict__ Ix,
+        const double* __restrict__ Iy,
+        const double* __restrict__ Iz,
+        double two_aX) const noexcept
+    {
+        for (int ia = 0; ia < np; ++ia) {
+            const GpuCcaComp cp = gpu_cca_component(meta.lp, ia);
+            const double cp_a = cp_cart[ia];
+            for (int ib_c = 0; ib_c < nq; ++ib_c) {
+                const double cq_b = cq_cart[ib_c];
+                if (cp_a == 0.0 && cq_b == 0.0) continue;
+                const GpuCcaComp cq = gpu_cca_component(meta.lq, ib_c);
+                double d1[3];
+                eval_2c_d1_elem_from_vrr_device(
+                    cp, cq, meta.s_k, meta.X, meta.step_x, two_aX, Ix, Iy, Iz, d1);
+                const double vp0 = meta.sign_p * d1[0];
+                const double vp1 = meta.sign_p * d1[1];
+                const double vp2 = meta.sign_p * d1[2];
+
+                up_cart[0 * np + ia] = std::fma(vp0, cq_b, up_cart[0 * np + ia]);
+                up_cart[1 * np + ia] = std::fma(vp1, cq_b, up_cart[1 * np + ia]);
+                up_cart[2 * np + ia] = std::fma(vp2, cq_b, up_cart[2 * np + ia]);
+
+                uq_cart[0 * nq + ib_c] = std::fma(vp0, cp_a, uq_cart[0 * nq + ib_c]);
+                uq_cart[1 * nq + ib_c] = std::fma(vp1, cp_a, uq_cart[1 * nq + ib_c]);
+                uq_cart[2 * nq + ib_c] = std::fma(vp2, cp_a, uq_cart[2 * nq + ib_c]);
+            }
+        }
+    }
+};
+
 LIBAOINT_GPU_HOST_DEVICE inline void contract_2c_deriv1_to_aux_pair_serial_device(
     int p,
     int q,
@@ -110,99 +141,11 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_2c_deriv1_to_aux_pair_serial_devic
     for (int idx = 0; idx < 3 * np; ++idx) up_cart[idx] = 0.0;
     for (int idx = 0; idx < 3 * nq; ++idx) uq_cart[idx] = 0.0;
 
-    const int X = (lp <= lq) ? 0 : 1;
-    const int lp_ext = lp + (X == 0 ? 1 : 0);
-    const int lq_ext = lq + (X == 1 ? 1 : 0);
-    const int s_k = lp_ext + 1;
-    const int step_x = (X == 0) ? 1 : s_k;
-    const double sign_p = (X == 0) ? 1.0 : -1.0;
-    const int nroots = (lp + lq + 1) / 2 + 1;  // <= 7
-
-    double t2_arr[16];
-    double prefW_arr[16];
-    double Ix[64];
-    double Iy[64];
-    double Iz[64];
-
-    const GpuRysPreparedPair* b_pp = aux_prim_pairs + sp.prim_pair_offset;
-    const GpuRysPreparedPair* k_pp = aux_prim_pairs + sq.prim_pair_offset;
-
-    for (int ib = 0; ib < sp.nprim_pairs; ++ib) {
-        const GpuRysPreparedPair bp = b_pp[ib];
-        for (int ik = 0; ik < sq.nprim_pairs; ++ik) {
-            const GpuRysPreparedPair kp = k_pp[ik];
-            const double two_aX = (X == 0) ? bp.two_alpha_a : kp.two_alpha_a;
-
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
-            for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lq_ext, 0, 1.0,
-                    cx[0] * tr, cx[0] * tr, -cpx[0] * tr, -cpx[0] * tr,
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lq_ext, 0, prefW_arr[r],
-                    cx[1] * tr, cx[1] * tr, -cpx[1] * tr, -cpx[1] * tr,
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lq_ext, 0, 1.0,
-                    cx[2] * tr, cx[2] * tr, -cpx[2] * tr, -cpx[2] * tr,
-                    b10, b00, bp01, Iz);
-
-                for (int ia = 0; ia < np; ++ia) {
-                    const GpuCcaComp cp = gpu_cca_component(lp, ia);
-                    const double cp_a = cp_cart[ia];
-                    for (int ib_c = 0; ib_c < nq; ++ib_c) {
-                        const double cq_b = cq_cart[ib_c];
-                        if (cp_a == 0.0 && cq_b == 0.0) continue;
-                        const GpuCcaComp cq = gpu_cca_component(lq, ib_c);
-                        double d1[3];
-                        eval_2c_d1_elem_from_vrr_device(
-                            cp, cq, s_k, X, step_x, two_aX, Ix, Iy, Iz, d1);
-                        const double vp0 = sign_p * d1[0];
-                        const double vp1 = sign_p * d1[1];
-                        const double vp2 = sign_p * d1[2];
-
-                        up_cart[0 * np + ia] = std::fma(vp0, cq_b, up_cart[0 * np + ia]);
-                        up_cart[1 * np + ia] = std::fma(vp1, cq_b, up_cart[1 * np + ia]);
-                        up_cart[2 * np + ia] = std::fma(vp2, cq_b, up_cart[2 * np + ia]);
-
-                        uq_cart[0 * nq + ib_c] = std::fma(vp0, cp_a, uq_cart[0 * nq + ib_c]);
-                        uq_cart[1 * nq + ib_c] = std::fma(vp1, cp_a, uq_cart[1 * nq + ib_c]);
-                        uq_cart[2 * nq + ib_c] = std::fma(vp2, cp_a, uq_cart[2 * nq + ib_c]);
-                    }
-                }
-            }
-        }
-    }
+    const Df2cRysMeta meta = make_df2c_rys_meta<1>(lp, lq);
+    DfRysSerialCtx<64, 16> ctx;
+    Df2cDeriv1ToAuxSerialPolicy policy{meta, np, nq, cp_cart, cq_cart, up_cart, uq_cart};
+    for_each_df2c_rys_vrr_root_device<1>(
+        sp, aux_prim_pairs, sq, aux_prim_pairs, meta, rsh, tables, ctx, policy);
 
     double up_ao[3 * 28];
     double uq_ao[3 * 28];
@@ -250,10 +193,47 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_2c_deriv1_to_aux_pair_serial_devic
 
 // ---------------------------------------------------------------------------
 // 2. 3-centre DF `d1` density-to-auxiliary projection (`l_aux <= 6, l_obs <= 5`)
-//    `v^(x)_P += sum_{mu in i, nu in j} (d(P | mu nu)/dR_x) * W_{mu,nu}`.
-//    Used directly by Tier-1 GPU threads (`L_total <= 3`, `VrrCap = 64`) and
-//    host tests (`VrrCap = 392`).
 // ---------------------------------------------------------------------------
+struct Df3cDeriv1ToAuxSerialPolicy {
+    Df3cRysMeta meta;
+    int np;
+    int n_hi;
+    int n_lo;
+    const double* w_obs_cart;
+    double* u6_cart;
+
+    LIBAOINT_GPU_HOST_DEVICE inline void operator()(
+        const double* __restrict__ Ix,
+        const double* __restrict__ Iy,
+        const double* __restrict__ Iz,
+        const double (&two_a)[3]) const noexcept
+    {
+        const int c0 = meta.c0;
+        const int c1 = meta.c1;
+        for (int ib_c = 0; ib_c < n_hi; ++ib_c) {
+            const GpuCcaComp ch = gpu_cca_component(meta.l_hi, ib_c);
+            for (int ic = 0; ic < n_lo; ++ic) {
+                const double w = w_obs_cart[ib_c * n_lo + ic];
+                if (w == 0.0) continue;
+                const GpuCcaComp cl = gpu_cca_component(meta.l_lo, ic);
+                for (int ia = 0; ia < np; ++ia) {
+                    const GpuCcaComp cp = gpu_cca_component(meta.lp, ia);
+                    double d6[6];
+                    eval_df3c_d1_6_from_vrr_device(
+                        cp, ch, cl, meta.s_k, meta.s_l,
+                        c0, meta.step_c[c0], two_a[c0],
+                        c1, meta.step_c[c1], two_a[c1],
+                        Ix, Iy, Iz, d6);
+                    for (int s = 0; s < 6; ++s) {
+                        u6_cart[s * np + ia] =
+                            std::fma(w, d6[s], u6_cart[s * np + ia]);
+                    }
+                }
+            }
+        }
+    }
+};
+
 template <int VrrCap = 392>
 LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_to_aux_serial_device(
     const Df3cContractTask& task,
@@ -293,121 +273,17 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_to_aux_serial_device(
         prescale, *tables.fused_xform, w_buf0, w_buf1);
 
     const int lp = sp.l;
-    const int l_hi = s_hi.l;
-    const int l_lo = s_lo.l;
-
-    int drop_c = 0;
-    int kept_c[2] = {1, 2};
-    choose_df3c_dropped_center_device(lp, l_hi, l_lo, drop_c, kept_c);
-    const int c0 = kept_c[0];
-    const int c1 = kept_c[1];
-
-    const int lp_ext = lp + ((drop_c != 0) ? 1 : 0);
-    const int lhi_ext = l_hi + ((drop_c != 1) ? 1 : 0);
-    const int llo_ext = l_lo + ((drop_c != 2) ? 1 : 0);
-
     const int np = gpu_ncart(lp);
-    const int n_hi = gpu_ncart(l_hi);
-    const int n_lo = gpu_ncart(l_lo);
-
     double u6_cart[6 * 28];
     double u6_ao[6 * 28];
     for (int idx = 0; idx < 6 * np; ++idx) u6_cart[idx] = 0.0;
 
-    const int nroots = (lp + l_hi + l_lo + 1) / 2 + 1;  // <= 9
-    const int s_k = lp_ext + 1;
-    const int s_l = (lhi_ext + 1) * s_k;
-    const int step_c[3] = {1, s_k, s_l};
-
-    double t2_arr[18];
-    double prefW_arr[18];
-    double Ix[VrrCap];
-    double Iy[VrrCap];
-    double Iz[VrrCap];
-
-    const GpuRysPreparedPair* b_pp = aux_prim_pairs + sp.prim_pair_offset;
-    const GpuRysPreparedPair* k_pp = obs_prim_pairs + kp_entry.prim_pair_offset;
-
-    for (int ib = 0; ib < sp.nprim_pairs; ++ib) {
-        const GpuRysPreparedPair bp = b_pp[ib];
-        for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-            const GpuRysPreparedPair kp = k_pp[ik];
-            const double two_a[3] = {bp.two_alpha_a, kp.two_alpha_a, kp.two_alpha_b};
-
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
-            for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    -cpx[0] * tr, -cpx[0] * tr,
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    -cpx[1] * tr, -cpx[1] * tr,
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    -cpx[2] * tr, -cpx[2] * tr,
-                    b10, b00, bp01, Iz);
-
-                for (int ib_c = 0; ib_c < n_hi; ++ib_c) {
-                    const GpuCcaComp ch = gpu_cca_component(l_hi, ib_c);
-                    for (int ic = 0; ic < n_lo; ++ic) {
-                        const double w = w_obs_cart[ib_c * n_lo + ic];
-                        if (w == 0.0) continue;
-                        const GpuCcaComp cl = gpu_cca_component(l_lo, ic);
-                        for (int ia = 0; ia < np; ++ia) {
-                            const GpuCcaComp cp = gpu_cca_component(lp, ia);
-                            double d6[6];
-                            eval_df3c_d1_6_from_vrr_device(
-                                cp, ch, cl, s_k, s_l,
-                                c0, step_c[c0], two_a[c0],
-                                c1, step_c[c1], two_a[c1],
-                                Ix, Iy, Iz, d6);
-                            for (int s = 0; s < 6; ++s) {
-                                u6_cart[s * np + ia] =
-                                    std::fma(w, d6[s], u6_cart[s * np + ia]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    const Df3cRysMeta meta = make_df3c_rys_meta<1>(lp, s_hi.l, s_lo.l);
+    DfRysSerialCtx<VrrCap, 18> ctx;
+    Df3cDeriv1ToAuxSerialPolicy policy{
+        meta, np, gpu_ncart(s_hi.l), gpu_ncart(s_lo.l), w_obs_cart, u6_cart};
+    for_each_df3c_rys_vrr_root_device<1>(
+        sp, aux_prim_pairs, kp_entry, obs_prim_pairs, meta, rsh, tables, ctx, policy);
 
     transform_xl_axis_serial_device(
         lp, static_cast<GpuAxisMode>(sp.axis_mode),
@@ -418,8 +294,8 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_to_aux_serial_device(
 
     for (int ua = 0; ua < n_uniq; ++ua) {
         const int A = uniq_atoms[ua];
-        const int sig0 = (atoms_c[c0] == A ? 1 : 0) - (atoms_c[drop_c] == A ? 1 : 0);
-        const int sig1 = (atoms_c[c1] == A ? 1 : 0) - (atoms_c[drop_c] == A ? 1 : 0);
+        const int sig0 = (atoms_c[meta.c0] == A ? 1 : 0) - (atoms_c[meta.drop_c] == A ? 1 : 0);
+        const int sig1 = (atoms_c[meta.c1] == A ? 1 : 0) - (atoms_c[meta.drop_c] == A ? 1 : 0);
         if (sig0 == 0 && sig1 == 0) continue;
 
         for (int ax = 0; ax < 3; ++ax) {
@@ -441,12 +317,50 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_to_aux_serial_device(
 }
 
 // ---------------------------------------------------------------------------
-// 3. 3-centre DF `d1` auxiliary-to-orbital matrix assembly
-//    (`l_aux <= 6, l_obs <= 5`):
-//    `J^(x),3c_{mu,nu} += sum_{p in P} c_p * (d(p | mu nu)/dR_x)`.
-//    `j6_cart` has capacity `6 * n_hi * n_lo` (`<= 6 * 441 = 2646`),
-//    `j_buf0`, `j_buf1` each have capacity `n_hi * n_lo` (`<= 441`).
+// 3. 3-centre DF `d1` auxiliary-to-orbital matrix assembly (`l_aux <= 6, l_obs <= 5`)
 // ---------------------------------------------------------------------------
+struct Df3cDeriv1FromAuxSerialPolicy {
+    Df3cRysMeta meta;
+    int np;
+    int n_hi;
+    int n_lo;
+    int ncart_obs;
+    const double* c_cart;
+    double* j6_cart;
+
+    LIBAOINT_GPU_HOST_DEVICE inline void operator()(
+        const double* __restrict__ Ix,
+        const double* __restrict__ Iy,
+        const double* __restrict__ Iz,
+        const double (&two_a)[3]) const noexcept
+    {
+        const int c0 = meta.c0;
+        const int c1 = meta.c1;
+        for (int ia = 0; ia < np; ++ia) {
+            const double ca = c_cart[ia];
+            if (ca == 0.0) continue;
+            const GpuCcaComp cp = gpu_cca_component(meta.lp, ia);
+            for (int ib_c = 0; ib_c < n_hi; ++ib_c) {
+                const GpuCcaComp ch = gpu_cca_component(meta.l_hi, ib_c);
+                for (int ic = 0; ic < n_lo; ++ic) {
+                    const GpuCcaComp cl = gpu_cca_component(meta.l_lo, ic);
+                    double d6[6];
+                    eval_df3c_d1_6_from_vrr_device(
+                        cp, ch, cl, meta.s_k, meta.s_l,
+                        c0, meta.step_c[c0], two_a[c0],
+                        c1, meta.step_c[c1], two_a[c1],
+                        Ix, Iy, Iz, d6);
+                    const int obs_elem = ib_c * n_lo + ic;
+                    for (int s = 0; s < 6; ++s) {
+                        j6_cart[s * ncart_obs + obs_elem] = std::fma(
+                            ca, d6[s], j6_cart[s * ncart_obs + obs_elem]);
+                    }
+                }
+            }
+        }
+    }
+};
+
 template <int VrrCap = 392>
 LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_from_aux_serial_device(
     const Df3cContractTask& task,
@@ -489,118 +403,17 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_from_aux_serial_device(
     const int lp = sp.l;
     const int l_hi = s_hi.l;
     const int l_lo = s_lo.l;
-
-    int drop_c = 0;
-    int kept_c[2] = {1, 2};
-    choose_df3c_dropped_center_device(lp, l_hi, l_lo, drop_c, kept_c);
-    const int c0 = kept_c[0];
-    const int c1 = kept_c[1];
-
-    const int lp_ext = lp + ((drop_c != 0) ? 1 : 0);
-    const int lhi_ext = l_hi + ((drop_c != 1) ? 1 : 0);
-    const int llo_ext = l_lo + ((drop_c != 2) ? 1 : 0);
-
     const int np = gpu_ncart(lp);
     const int n_hi = gpu_ncart(l_hi);
     const int n_lo = gpu_ncart(l_lo);
     const int ncart_obs = n_hi * n_lo;
     for (int idx = 0; idx < 6 * ncart_obs; ++idx) j6_cart[idx] = 0.0;
 
-    const int nroots = (lp + l_hi + l_lo + 1) / 2 + 1;  // <= 9
-    const int s_k = lp_ext + 1;
-    const int s_l = (lhi_ext + 1) * s_k;
-    const int step_c[3] = {1, s_k, s_l};
-
-    double t2_arr[18];
-    double prefW_arr[18];
-    double Ix[VrrCap];
-    double Iy[VrrCap];
-    double Iz[VrrCap];
-
-    const GpuRysPreparedPair* b_pp = aux_prim_pairs + sp.prim_pair_offset;
-    const GpuRysPreparedPair* k_pp = obs_prim_pairs + kp_entry.prim_pair_offset;
-
-    for (int ib = 0; ib < sp.nprim_pairs; ++ib) {
-        const GpuRysPreparedPair bp = b_pp[ib];
-        for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
-            const GpuRysPreparedPair kp = k_pp[ik];
-            const double two_a[3] = {bp.two_alpha_a, kp.two_alpha_a, kp.two_alpha_b};
-
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
-            for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    -cpx[0] * tr, -cpx[0] * tr,
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    -cpx[1] * tr, -cpx[1] * tr,
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    lp_ext, 0, lhi_ext, llo_ext, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    -cpx[2] * tr, -cpx[2] * tr,
-                    b10, b00, bp01, Iz);
-
-                for (int ia = 0; ia < np; ++ia) {
-                    const double ca = c_cart[ia];
-                    if (ca == 0.0) continue;
-                    const GpuCcaComp cp = gpu_cca_component(lp, ia);
-                    for (int ib_c = 0; ib_c < n_hi; ++ib_c) {
-                        const GpuCcaComp ch = gpu_cca_component(l_hi, ib_c);
-                        for (int ic = 0; ic < n_lo; ++ic) {
-                            const GpuCcaComp cl = gpu_cca_component(l_lo, ic);
-                            double d6[6];
-                            eval_df3c_d1_6_from_vrr_device(
-                                cp, ch, cl, s_k, s_l,
-                                c0, step_c[c0], two_a[c0],
-                                c1, step_c[c1], two_a[c1],
-                                Ix, Iy, Iz, d6);
-                            const int obs_elem = ib_c * n_lo + ic;
-                            for (int s = 0; s < 6; ++s) {
-                                j6_cart[s * ncart_obs + obs_elem] = std::fma(
-                                    ca, d6[s], j6_cart[s * ncart_obs + obs_elem]);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    const Df3cRysMeta meta = make_df3c_rys_meta<1>(lp, l_hi, l_lo);
+    DfRysSerialCtx<VrrCap, 18> ctx;
+    Df3cDeriv1FromAuxSerialPolicy policy{meta, np, n_hi, n_lo, ncart_obs, c_cart, j6_cart};
+    for_each_df3c_rys_vrr_root_device<1>(
+        sp, aux_prim_pairs, kp_entry, obs_prim_pairs, meta, rsh, tables, ctx, policy);
 
     const int dim_hi = s_hi.dim_out;
     const int dim_lo = s_lo.dim_out;
@@ -611,8 +424,8 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_3c_deriv1_from_aux_serial_device(
 
     for (int ua = 0; ua < n_uniq; ++ua) {
         const int A = uniq_atoms[ua];
-        const int sig0 = (atoms_c[c0] == A ? 1 : 0) - (atoms_c[drop_c] == A ? 1 : 0);
-        const int sig1 = (atoms_c[c1] == A ? 1 : 0) - (atoms_c[drop_c] == A ? 1 : 0);
+        const int sig0 = (atoms_c[meta.c0] == A ? 1 : 0) - (atoms_c[meta.drop_c] == A ? 1 : 0);
+        const int sig1 = (atoms_c[meta.c1] == A ? 1 : 0) - (atoms_c[meta.drop_c] == A ? 1 : 0);
         if (sig0 == 0 && sig1 == 0) continue;
 
         for (int ax = 0; ax < 3; ++ax) {
