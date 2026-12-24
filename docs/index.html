@@ -202,7 +202,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
           </div>
         </div>
       </div>
-      <ul class="card-grid guide-cards">
+      <ul class="card-grid guide-cards guide-cards-pair">
         <li>
           <a class="link-card" href="derivatives.html">
             <span class="link-card-label">表 · 微分と出力</span>
@@ -227,6 +227,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-more">報告書を読む →</span>
           </a>
         </li>
+        <li>
+          <a class="link-card" href="gpu-accuracy.html">
+            <span class="link-card-label">報告書 · GPU 計算精度</span>
+            <span class="link-card-title">GPU バックエンドの計算精度検証</span>
+            <span class="link-card-desc">CUDA バックエンド libaoint::gpu が返す積分・1 次・2 次微分・直接縮約テンソルの誤差を、4 倍精度参照値と全 22 演算子にわたって実機で検証。</span>
+            <span class="link-card-more">報告書を読む →</span>
+          </a>
+        </li>
       </ul>
     </section>
 
@@ -234,7 +242,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">ドキュメント</h2>
       <p class="section-intro">初めての方は 01 から読んでください。ライブラリのビルド・インストールと動作確認は <a href="build-linux.html">Linux</a>・<a href="build-macos.html">macOS</a>・<a href="build-msvc.html">Windows（MSVC）</a> の環境別ガイドを、CMake オプションや他言語連携など共通の組み込みリファレンスは <a href="build.html">ビルド方法とプログラムへのリンク</a> を参照してください。SCF プログラムなどに libaoint を組み込むときは、02 から 05 の組み込みガイドを順に読みます。
-        組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、オプションの CUDA バックエンドの使い方は <a href="gpu.html">GPU（CUDA）バックエンド</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、<a href="integral-guides.html">積分ごとのガイド</a>の一覧か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。計算方法の理論と実装は<a href="theory.html">理論と実装の解説</a>にまとめています。</p>
+        組み込みガイドはどの積分にも共通の手順で、マルチスレッドと SIMD の設計・実装パターンは <a href="parallelization.html">並列化・マルチスレッド対応</a> に、オプションの CUDA バックエンドの使い方と実機精度検証は <a href="gpu.html">GPU（CUDA）バックエンド</a>・<a href="gpu-accuracy.html">GPU バックエンドの計算精度検証</a> に、全クラス・関数・C ABI の仕様は <a href="api.html">API リファレンス</a> にまとめています。積分ごとのガイドは、<a href="integral-guides.html">積分ごとのガイド</a>の一覧か、<a href="#integrals">計算できる積分</a>の表の「ガイド」からたどれます。計算方法の理論と実装は<a href="theory.html">理論と実装の解説</a>にまとめています。</p>
 
       <h3 class="guide-group">はじめに・ビルド</h3>
       <ul class="card-grid guide-cards guide-cards-pair">

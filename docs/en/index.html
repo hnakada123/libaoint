@@ -202,7 +202,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
           </div>
         </div>
       </div>
-      <ul class="card-grid guide-cards">
+      <ul class="card-grid guide-cards guide-cards-pair">
         <li>
           <a class="link-card" href="derivatives.html">
             <span class="link-card-label">Table · Derivatives and output</span>
@@ -227,6 +227,14 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
             <span class="link-card-more">Read the report →</span>
           </a>
         </li>
+        <li>
+          <a class="link-card" href="gpu-accuracy.html">
+            <span class="link-card-label">Report · GPU accuracy</span>
+            <span class="link-card-title">GPU accuracy verification</span>
+            <span class="link-card-desc">Errors of the integrals, first and second derivatives, and direct contractions computed on CUDA GPUs by libaoint::gpu, verified against independent quadruple-precision reference values across all 22 operators.</span>
+            <span class="link-card-more">Read the report →</span>
+          </a>
+        </li>
       </ul>
     </section>
 
@@ -234,7 +242,7 @@ libaoint::<span class="libaoint-api">finalize</span>();</code></pre>
       <p class="eyebrow">GUIDES</p>
       <h2 class="section-title" id="guides-title">Documentation</h2>
       <p class="section-intro">If you are new to libaoint, start with 01. Follow the platform walkthrough for <a href="build-linux.html">Linux</a>, <a href="build-macos.html">macOS</a>, or <a href="build-msvc.html">Windows (MSVC)</a> to build, install, and verify the library, and see <a href="build.html">Building libaoint and linking it to your program</a> for shared integration options (CMake options, FetchContent, multi-language linking). To embed libaoint in an SCF program or similar, read embedding guides 02 through 05 in order.
-        The embedding guides describe steps common to all integrals. <a href="parallelization.html">Parallelization and multithreading</a> covers the design and implementation patterns for multithreading and SIMD, <a href="gpu.html">GPU (CUDA) backend</a> explains how to use the optional CUDA backend, and the <a href="api.html">API reference</a> gives the specifications of all classes, functions, and the C ABI. You can reach the guides for each integral from the <a href="integral-guides.html">Guides by integral</a> list or from the “Guides” links in the <a href="#integrals">Supported integrals</a> tables. <a href="theory.html">Theory and implementation notes</a> covers the theory and implementation of the computational methods.</p>
+        The embedding guides describe steps common to all integrals. <a href="parallelization.html">Parallelization and multithreading</a> covers the design and implementation patterns for multithreading and SIMD, <a href="gpu.html">GPU (CUDA) backend</a> and <a href="gpu-accuracy.html">GPU accuracy verification</a> cover usage and numerical verification of the optional CUDA backend, and the <a href="api.html">API reference</a> gives the specifications of all classes, functions, and the C ABI. You can reach the guides for each integral from the <a href="integral-guides.html">Guides by integral</a> list or from the “Guides” links in the <a href="#integrals">Supported integrals</a> tables. <a href="theory.html">Theory and implementation notes</a> covers the theory and implementation of the computational methods.</p>
 
       <h3 class="guide-group">Getting started and build</h3>
       <ul class="card-grid guide-cards guide-cards-pair">

@@ -10,6 +10,13 @@ if(LIBAOINT_HAVE_QUADMATH)
   # __float128 literals and libquadmath need the GNU dialect
   set_target_properties(accuracy_q128 PROPERTIES CXX_EXTENSIONS ON)
 
+  if(LIBAOINT_ENABLE_CUDA)
+    add_executable(accuracy_gpu_q128 accuracy_gpu_q128.cpp)
+    target_include_directories(accuracy_gpu_q128 PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    target_link_libraries(accuracy_gpu_q128 PRIVATE libaoint::gpu libaoint::libaoint quadmath)
+    set_target_properties(accuracy_gpu_q128 PROPERTIES CXX_EXTENSIONS ON)
+  endif()
+
   # Where the error comes from (docs/en/accuracy.html, section 06, "Verification
   # of the Direct Rys path at high angular momentum").
   # accuracy_rys_override replaces `libaoint::engine::rys::roots_weights` at

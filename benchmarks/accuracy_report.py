@@ -2434,6 +2434,7 @@ def build(res, cause):
             "<strong>The results are from a single environment.</strong> With a different compiler, different optimization options or a different CPU (FMA, SIMD width), the order of operations and the rounding change, and so do the trailing digits. "
             "The order of magnitude of the error is unlikely to change, but this has not been checked.",
             "<strong>The errors are those of individual integrals.</strong> The errors of quantities that sum integrals, such as the Fock matrix, the energy or the gradient, were not measured.",
+            "<strong>CUDA GPU backend.</strong> The errors of <code>libaoint::gpu</code> (<code>libaoint_gpu</code>)—including four-, three-, and two-center block evaluation, <code class=\"libaoint-api\">GridPotentialEngine</code>, <code class=\"libaoint-api\">ThreeCenterOverlapEngine</code>, all 22 operators, direct contractions such as <code>contract_fock</code> and <code>contract_2body_deriv{1,2}</code>, and DSchwarz <code>cutoff</code> screening—are measured separately in <a href=\"gpu-accuracy.html\">GPU accuracy verification</a>.",
             "<strong>Shared inputs.</strong> The reference values also use libaoint's normalized contraction coefficients and transformation coefficients to spherical harmonics (<a href=\"#reference\">Section 03</a>).",
         )}
       </div>
@@ -2448,6 +2449,7 @@ def build(res, cause):
             "<strong>測定していない API。</strong><code class=\"libaoint-api\">Evaluator</code>（<code>compute_matrix</code>、<code>compute2</code>、<code>compute3c_batch</code>、<code>contract_fock</code>、<code>contract_2body_deriv{1,2}</code> など）と C・Fortran の API を通した値。内部エンジンは共通ですが、この測定は <code class=\"libaoint-api\">Engine</code>::<code class=\"libaoint-api\">compute</code> だけを通しています。Schwarz の上限によるスクリーニングも対象外です。",
             "<strong>1 つの環境での結果です。</strong>コンパイラ、最適化オプション、CPU（FMA や SIMD の幅）が変わると、演算の順序と丸めが変わり、末尾の桁は変わります。誤差の桁が変わるとは考えにくいですが、確かめてはいません。",
             "<strong>個々の積分の誤差です。</strong>Fock 行列やエネルギー、勾配のような、積分を足し合わせた量の誤差は測っていません。",
+            "<strong>CUDA GPU バックエンド。</strong><code>libaoint::gpu</code>（<code>libaoint_gpu</code>）の 4・3・2 中心ブロック評価、<code class=\"libaoint-api\">GridPotentialEngine</code>、<code class=\"libaoint-api\">ThreeCenterOverlapEngine</code>、全 22 演算子、<code>contract_fock</code> や <code>contract_2body_deriv{1,2}</code> などの直接縮約、および DSchwarz <code>cutoff</code> スクリーニングの誤差は、別途 <a href=\"gpu-accuracy.html\">GPU バックエンドの計算精度検証</a>で測っています。",
             "<strong>共有している入力。</strong>規格化した縮約係数と球面調和関数への変換係数は libaoint のものを参照値でも使っています（<a href=\"#reference\">03 節</a>）。",
         )}
       </div>
