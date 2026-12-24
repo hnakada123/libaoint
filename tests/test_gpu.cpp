@@ -5387,6 +5387,268 @@ void test_fock_ctop_chunked_etilde_and_wigner_so3_gpu()
     if (st.failed > 0) ++g_failed;
 }
 
+void test_fock_deriv1_vjp_gpu()
+{
+    using namespace libaoint;
+    libaoint_test::Stats st;
+    gpu::Workspace gws(0, gpu::FallbackPolicy::error);
+
+    // 1. Multi-tier RSH (`coulomb` & `erfx_coulomb`) covering Tier-1 (`s/p`),
+    //    AO-Hermite (`s/p/d/f/g`), Tier-2 Rys (`e_tilde` disabled + `l = 5` `h` shell),
+    //    floating shells (`atom == -1`), symmetric & non-symmetric `D`, multi-density
+    //    batching, `J`-only / `K`-only, DSchwarz-`d1` screening (including large `v`),
+    //    and exact adjoint identity against `contract_2body_deriv1`.
+    {
+        const std::vector<Shell> shells{
+            Shell{{2.8, 0.75}, {{0, false, {0.55, 0.60}}}, {0.0, 0.0, 0.0}},
+            Shell{{1.4, 0.45}, {{1, false, {0.50, 0.65}}}, {0.8, -0.4, 0.5}},
+            Shell{{1.1}, {{2, true, {1.0}}}, {-0.7, 0.9, -0.3}},
+            Shell{{0.95}, {{3, false, {1.0}}}, {0.4, 1.2, -0.8}},
+            Shell{{0.85}, {{4, true, {1.0}}}, {-1.0, -0.6, 0.7}},
+            Shell{{0.80}, {{5, true, {1.0}}}, {0.6, -0.9, -0.5}},
+            Shell{{1.2}, {{1, true, {1.0}}}, {0.2, 0.3, 1.1}},  // floating center (-1)
+        };
+        const std::vector<int> atoms{0, 1, 2, 0, 1, 2, -1};
+        const BasisContext ctx(shells, atoms);
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t mat = nbf * nbf;
+        const std::size_t nc = 3u * static_cast<std::size_t>(ctx.natoms());
+
+        std::vector<double> D_sym(mat), D_gen(mat);
+        for (std::size_t r = 0; r < nbf; ++r) {
+            for (std::size_t c = 0; c < nbf; ++c) {
+                const double sv =
+                    0.05 * std::cos(0.19 * static_cast<double>(r + c)) /
+                    (1.0 + 0.15 * std::abs(static_cast<double>(r) - static_cast<double>(c)));
+                D_sym[r * nbf + c] = sv;
+                D_gen[r * nbf + c] =
+                    sv + 0.02 * std::sin(0.23 * static_cast<double>(r) - 0.17 * static_cast<double>(c));
+            }
+        }
+
+        std::vector<double> v0(nc), v1(nc);
+        for (std::size_t x = 0; x < nc; ++x) {
+            v0[x] = 0.35 * std::sin(0.7 * static_cast<double>(x + 1));
+            v1[x] = -0.25 * std::cos(1.1 * static_cast<double>(x + 2));
+        }
+
+        std::vector<double> D_batch(3 * mat, 0.0);
+        std::copy(D_sym.begin(), D_sym.end(), D_batch.begin());
+        std::copy(D_gen.begin(), D_gen.end(), D_batch.begin() + static_cast<std::ptrdiff_t>(mat));
+        std::copy(D_sym.begin(), D_sym.end(), D_batch.begin() + static_cast<std::ptrdiff_t>(2 * mat));
+
+        std::vector<double> v_batch(3 * nc, 0.0);  // slice 2 has v == 0 -> exact zero output
+        std::copy(v0.begin(), v0.end(), v_batch.begin());
+        std::copy(v1.begin(), v1.end(), v_batch.begin() + static_cast<std::ptrdiff_t>(nc));
+
+        Evaluator ev_erfx(
+            ctx, Operator::erfx_coulomb, 1, 0.0, std::array<double, 3>{0.42, 0.75, 0.30});
+        SchwarzBounds sb_erfx(
+            ctx, Operator::erfx_coulomb, 1, std::array<double, 3>{0.42, 0.75, 0.30});
+        ev_erfx.set_schwarz_bounds(&sb_erfx);
+
+        // Reference via explicit contraction of `contract_fock_deriv1_batch`
+        std::vector<double> J_full(2 * nc * mat, 0.0), K_full(2 * nc * mat, 0.0);
+        gpu::contract_fock_deriv1_batch(
+            ev_erfx, 2u, D_batch.data(), J_full.data(), K_full.data(), gws, 0.0);
+
+        auto build_ref = [&](std::size_t dm, const std::vector<double>& v,
+                             std::vector<double>& J_ref, std::vector<double>& K_ref) {
+            J_ref.assign(mat, 0.0);
+            K_ref.assign(mat, 0.0);
+            for (std::size_t x = 0; x < nc; ++x) {
+                const double vx = v[x];
+                const double* Jx = J_full.data() + (dm * nc + x) * mat;
+                const double* Kx = K_full.data() + (dm * nc + x) * mat;
+                for (std::size_t m = 0; m < mat; ++m) {
+                    J_ref[m] += vx * Jx[m];
+                    K_ref[m] += vx * Kx[m];
+                }
+            }
+        };
+        std::vector<double> J_ref0, K_ref0, J_ref1, K_ref1;
+        build_ref(0u, v0, J_ref0, K_ref0);
+        build_ref(1u, v1, J_ref1, K_ref1);
+
+        // Verify under both cached `E_tilde` (AO-Hermite) and `limit = 0` (Tier-2 Rys)
+        for (std::size_t lim : {gpu::Workspace::default_e_tilde_cache_limit_bytes, std::size_t(0)}) {
+            gws.set_e_tilde_cache_limit_bytes(lim);
+
+            std::vector<double> J_got(mat, -9.0), K_got(mat, -9.0);
+            gpu::contract_fock_deriv1_vjp(
+                ev_erfx, D_sym.data(), v0.data(), J_got.data(), K_got.data(), gws, 0.0);
+            for (std::size_t m = 0; m < mat; ++m) {
+                st.check(J_got[m], J_ref0[m], 1e-12, 1e-11, "VJP RSH sym J");
+                st.check(K_got[m], K_ref0[m], 1e-12, 1e-11, "VJP RSH sym K");
+            }
+
+            // Batch (3 densities: sym, non-sym, zero-v)
+            std::vector<double> Jb_got(3 * mat, -5.0), Kb_got(3 * mat, -5.0);
+            gpu::contract_fock_deriv1_vjp_batch(
+                ev_erfx, 3u, D_batch.data(), v_batch.data(), Jb_got.data(), Kb_got.data(), gws, 0.0);
+            for (std::size_t m = 0; m < mat; ++m) {
+                st.check(Jb_got[m], J_ref0[m], 1e-12, 1e-11, "VJP batch[0] sym J");
+                st.check(Kb_got[m], K_ref0[m], 1e-12, 1e-11, "VJP batch[0] sym K");
+                st.check(Jb_got[mat + m], J_ref1[m], 1e-12, 1e-11, "VJP batch[1] non-sym J");
+                st.check(Kb_got[mat + m], K_ref1[m], 1e-12, 1e-11, "VJP batch[1] non-sym K");
+                st.check(Jb_got[2 * mat + m], 0.0, 1e-15, 0.0, "VJP batch[2] zero-v J");
+                st.check(Kb_got[2 * mat + m], 0.0, 1e-15, 0.0, "VJP batch[2] zero-v K");
+            }
+
+            // J-only and K-only on non-symmetric D
+            std::vector<double> J_only(mat, -3.0), K_only(mat, -3.0);
+            gpu::contract_fock_deriv1_vjp(
+                ev_erfx, D_gen.data(), v1.data(), J_only.data(), nullptr, gws, 0.0);
+            gpu::contract_fock_deriv1_vjp(
+                ev_erfx, D_gen.data(), v1.data(), nullptr, K_only.data(), gws, 0.0);
+            for (std::size_t m = 0; m < mat; ++m) {
+                st.check(J_only[m], J_ref1[m], 1e-12, 1e-11, "VJP J-only non-sym");
+                st.check(K_only[m], K_ref1[m], 1e-12, 1e-11, "VJP K-only non-sym");
+            }
+        }
+        gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
+
+        // Screening test with large-magnitude `v_coords` (`1e5`) + `cutoff = 1e-10`
+        std::vector<double> v_huge(nc);
+        for (std::size_t x = 0; x < nc; ++x) v_huge[x] = 1.0e5 * v0[x];
+        std::vector<double> J_scr(mat, 0.0), K_scr(mat, 0.0);
+        const ShellBlockNorms dn_sym = compute_shell_block_norms(ctx, D_sym.data());
+        gpu::contract_fock_deriv1_vjp(
+            ev_erfx, D_sym.data(), v_huge.data(), J_scr.data(), K_scr.data(), gws, 1e-10, &dn_sym);
+        for (std::size_t m = 0; m < mat; ++m) {
+            st.check(J_scr[m], 1.0e5 * J_ref0[m], 1e-8, 1e-10, "VJP large-v DSchwarz-d1 J");
+            st.check(K_scr[m], 1.0e5 * K_ref0[m], 1e-8, 1e-10, "VJP large-v DSchwarz-d1 K");
+        }
+
+        // Exact adjoint identity: `v . grad_2e(D_sym) == 0.5 * Tr[D_sym * (j_s * J_vjp - k_s * K_vjp)]`
+        std::vector<double> grad_2e(nc, 0.0);
+        const double j_s = 1.2, k_s = 0.65;
+        gpu::contract_2body_deriv1(ev_erfx, D_sym.data(), grad_2e.data(), gws, j_s, k_s, 0.0);
+        double lhs_v_dot_g = 0.0;
+        for (std::size_t x = 0; x < nc; ++x) lhs_v_dot_g += v0[x] * grad_2e[x];
+        double rhs_tr = 0.0;
+        for (std::size_t m = 0; m < mat; ++m) {
+            rhs_tr += 0.5 * D_sym[m] * (j_s * J_ref0[m] - k_s * K_ref0[m]);
+        }
+        st.check(rhs_tr, lhs_v_dot_g, 1e-12, 1e-12, "VJP adjoint identity vs contract_2body_deriv1");
+    }
+
+    // 2. General non-RSH two-body operators (`stg_x_coulomb`, `cgtg`, `delta`, `r12`) +
+    //    translational invariance (no floating centers) + edge/error contracts
+    {
+        const std::vector<Shell> sh{
+            Shell{{1.7, 0.45}, {{0, false, {0.6, 0.5}}}, {0.0, 0.0, 0.0}},
+            Shell{{1.1}, {{1, false, {1.0}}}, {0.9, -0.3, 0.4}},
+            Shell{{0.85}, {{2, true, {1.0}}}, {-0.5, 0.7, -0.2}},
+        };
+        const BasisContext ctx(sh, std::vector<int>{0, 1, 2});
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t mat = nbf * nbf;
+        const std::size_t nc = 3u * static_cast<std::size_t>(ctx.natoms());
+
+        std::vector<double> D_batch(2 * mat, 0.0), v_batch(2 * nc, 0.0);
+        for (std::size_t r = 0; r < nbf; ++r) {
+            for (std::size_t c = 0; c < nbf; ++c) {
+                D_batch[r * nbf + c] = 0.07 * static_cast<double>(r + c + 1);
+                D_batch[mat + r * nbf + c] = 0.04 * static_cast<double>(2 * r + 1) - 0.03 * static_cast<double>(c);
+            }
+        }
+        for (std::size_t x = 0; x < nc; ++x) {
+            v_batch[x] = 0.3 * std::cos(0.9 * static_cast<double>(x + 1));
+            v_batch[nc + x] = -0.2 * std::sin(1.3 * static_cast<double>(x + 1));
+        }
+
+        const ContractedGaussianGeminal gem{{1.1, 0.45}, {0.5, -0.25}};
+        const Evaluator evs[4] = {
+            Evaluator(ctx, Operator::stg_x_coulomb, 1, 0.0, 0.70),
+            Evaluator(ctx, Operator::cgtg, 1, 0.0, gem),
+            Evaluator(ctx, Operator::delta, 1, 0.0),
+            Evaluator(ctx, Operator::r12, 1, 0.0),
+        };
+        for (int oi = 0; oi < 4; ++oi) {
+            std::vector<double> Jf(2 * nc * mat, 0.0), Kf(2 * nc * mat, 0.0);
+            gpu::contract_fock_deriv1_batch(
+                evs[oi], 2u, D_batch.data(), Jf.data(), Kf.data(), gws, 0.0);
+
+            std::vector<double> Jv(2 * mat, -1.0), Kv(2 * mat, -1.0);
+            gpu::contract_fock_deriv1_vjp_batch(
+                evs[oi], 2u, D_batch.data(), v_batch.data(), Jv.data(), Kv.data(), gws, 0.0);
+
+            for (std::size_t dm = 0; dm < 2u; ++dm) {
+                for (std::size_t m = 0; m < mat; ++m) {
+                    double jr = 0.0, kr = 0.0;
+                    for (std::size_t x = 0; x < nc; ++x) {
+                        const double vx = v_batch[dm * nc + x];
+                        jr += vx * Jf[(dm * nc + x) * mat + m];
+                        kr += vx * Kf[(dm * nc + x) * mat + m];
+                    }
+                    st.check(Jv[dm * mat + m], jr, 1e-12, 1e-11, "VJP general op J");
+                    st.check(Kv[dm * mat + m], kr, 1e-12, 1e-11, "VJP general op K");
+                }
+            }
+        }
+
+        // Rigid translation `v_A = (0.4, -0.7, 0.25)` on all atoms -> exact zero VJP
+        std::vector<double> v_trans(nc);
+        for (int a = 0; a < ctx.natoms(); ++a) {
+            v_trans[static_cast<std::size_t>(3 * a + 0)] = 0.4;
+            v_trans[static_cast<std::size_t>(3 * a + 1)] = -0.7;
+            v_trans[static_cast<std::size_t>(3 * a + 2)] = 0.25;
+        }
+        Evaluator ev_coul(ctx, Operator::coulomb, 1, 0.0);
+        std::vector<double> J_tr(mat, 1.0), K_tr(mat, 1.0);
+        gpu::contract_fock_deriv1_vjp(
+            ev_coul, D_batch.data(), v_trans.data(), J_tr.data(), K_tr.data(), gws, 0.0);
+        for (std::size_t m = 0; m < mat; ++m) {
+            st.check(J_tr[m], 0.0, 1e-13, 0.0, "VJP rigid translation invariance J == 0");
+            st.check(K_tr[m], 0.0, 1e-13, 0.0, "VJP rigid translation invariance K == 0");
+        }
+
+        // Edge case: `natoms == 0` (all floating shells) zero-initializes output cleanly
+        const BasisContext ctx_float(sh, std::vector<int>{-1, -1, -1});
+        Evaluator ev_float(ctx_float, Operator::coulomb, 1, 0.0);
+        std::vector<double> J_fl(mat, 99.0), K_fl(mat, 99.0);
+        gpu::contract_fock_deriv1_vjp(
+            ev_float, D_batch.data(), nullptr, J_fl.data(), K_fl.data(), gws, 0.0);
+        for (std::size_t m = 0; m < mat; ++m) {
+            st.check(J_fl[m], 0.0, 0.0, 0.0, "VJP natoms==0 zero-initializes J");
+            st.check(K_fl[m], 0.0, 0.0, 0.0, "VJP natoms==0 zero-initializes K");
+        }
+
+        // Error contract checks
+        Evaluator ev_d0(ctx, Operator::coulomb, 0, 0.0);
+        expect_throws<std::logic_error>(
+            [&] {
+                gpu::contract_fock_deriv1_vjp(
+                    ev_d0, D_batch.data(), v_batch.data(), J_tr.data(), K_tr.data(), gws);
+            },
+            "VJP rejects deriv_order != 1");
+        expect_throws<std::invalid_argument>(
+            [&] {
+                gpu::contract_fock_deriv1_vjp(
+                    ev_coul, D_batch.data(), v_batch.data(), nullptr, nullptr, gws);
+            },
+            "VJP rejects both J_vjp_out and K_vjp_out == nullptr");
+        expect_throws<std::invalid_argument>(
+            [&] {
+                gpu::contract_fock_deriv1_vjp(
+                    ev_coul, D_batch.data(), nullptr, J_tr.data(), K_tr.data(), gws);
+            },
+            "VJP rejects nullptr v_coords when natoms > 0");
+        std::vector<double> v_nan = v_trans;
+        v_nan[1] = std::numeric_limits<double>::quiet_NaN();
+        expect_throws<std::invalid_argument>(
+            [&] {
+                gpu::contract_fock_deriv1_vjp(
+                    ev_coul, D_batch.data(), v_nan.data(), J_tr.data(), K_tr.data(), gws);
+            },
+            "VJP rejects NaN v_coords");
+    }
+
+    st.report("GPU Directional 1st Nuclear Derivative Fock Contraction (VJP)");
+    if (st.failed > 0) ++g_failed;
+}
+
 }  // namespace
 
 int main()
@@ -5423,6 +5685,7 @@ int main()
     test_options_v2_unified_contractions_gpu();
     test_step1_audit_bugfix_regressions_gpu();
     test_fock_ctop_chunked_etilde_and_wigner_so3_gpu();
+    test_fock_deriv1_vjp_gpu();
 
     libaoint::finalize();
     return g_failed == 0 ? 0 : 1;

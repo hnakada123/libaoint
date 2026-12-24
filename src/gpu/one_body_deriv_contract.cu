@@ -5,6 +5,7 @@
 // across all 11 one-body operators (`BraKet::x_x`).
 
 #include "libaoint/gpu/contraction.h"
+#include "libaoint/gpu/device_api.h"
 #include "libaoint/gpu/evaluator.h"
 
 #include "libaoint/config.h"
@@ -1169,6 +1170,7 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_nuclear_opvop_d
 
 void contract_1body_deriv_common(
     int required_deriv,
+    bool io_is_device,
     const char* caller,
     const Evaluator& ev,
     const double* D,
@@ -1247,9 +1249,17 @@ void contract_1body_deriv_common(
     if (out_len > 0 && d_elems > 0 && buffers_overlap(D, d_elems, out_buf, out_len)) {
         throw std::invalid_argument(std::string(caller) + ": D and output buffers must not overlap");
     }
-    validate_host_finite(D, d_elems, "D", caller);
+    if (!io_is_device) {
+        validate_host_finite(D, d_elems, "D", caller);
+    }
     if (out_len > 0) {
-        std::fill_n(out_buf, out_len, 0.0);
+        if (io_is_device) {
+            ScopedCudaDevice dev_guard(ws_impl.device_id);
+            LIBAOINT_CUDA_CHECK(
+                cudaMemsetAsync(out_buf, 0, out_len * sizeof(double), ws_impl.stream));
+        } else {
+            std::fill_n(out_buf, out_len, 0.0);
+        }
     }
     if (out_len == 0 || d_elems == 0) return;
 
@@ -1360,8 +1370,8 @@ void contract_1body_deriv_common(
         ? scope.upload(active_charge_atoms.data(), active_charge_atoms.size())
         : nullptr;
     OneBodyPairTask* d_tasks = scope.upload(tasks.data(), tasks.size());
-    double* d_D = scope.upload(D, d_elems);
-    double* d_out = scope.zero<double>(out_len);
+    const double* d_D = io_is_device ? D : scope.upload(D, d_elems);
+    double* d_out = io_is_device ? out_buf : scope.zero<double>(out_len);
 
     const GpuMathTablesView tables_view = *ws_impl.tables;
     const unsigned int max_blocks =
@@ -1470,8 +1480,10 @@ void contract_1body_deriv_common(
         }
     }
 
-    scope.copy_d2h(out_buf, d_out, out_len);
-    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    if (!io_is_device) {
+        scope.copy_d2h(out_buf, d_out, out_len);
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
 }
 
 }  // namespace
@@ -1486,7 +1498,7 @@ void contract_1body_deriv1(
     const int* charge_atoms)
 {
     detail::contract_1body_deriv_common(
-        1, "libaoint::gpu::contract_1body_deriv1",
+        1, /*io_is_device=*/false, "libaoint::gpu::contract_1body_deriv1",
         ev, D, grad_out, ws, charge_atoms);
 }
 
@@ -1498,8 +1510,32 @@ void contract_1body_deriv2(
     const int* charge_atoms)
 {
     detail::contract_1body_deriv_common(
-        2, "libaoint::gpu::contract_1body_deriv2",
+        2, /*io_is_device=*/false, "libaoint::gpu::contract_1body_deriv2",
         ev, D, hess_out, ws, charge_atoms);
+}
+
+void contract_1body_deriv1_device(
+    const Evaluator& ev,
+    const double* d_D,
+    double* d_grad_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    detail::contract_1body_deriv_common(
+        1, /*io_is_device=*/true, "libaoint::gpu::contract_1body_deriv1_device",
+        ev, d_D, d_grad_out, ws, charge_atoms);
+}
+
+void contract_1body_deriv2_device(
+    const Evaluator& ev,
+    const double* d_D,
+    double* d_hess_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    detail::contract_1body_deriv_common(
+        2, /*io_is_device=*/true, "libaoint::gpu::contract_1body_deriv2_device",
+        ev, d_D, d_hess_out, ws, charge_atoms);
 }
 
 }  // namespace libaoint::gpu

@@ -1060,6 +1060,44 @@ int libaoint_gpu_contract_fock_deriv1_batch_coord_range(
     double cutoff,
     const libaoint_shell_block_norms_t* dnorms_envelope);
 
+/* Directional 1st nuclear derivative 4-center 2-electron Fock contraction
+ * (VJP, `braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`, matching bra
+ * and ket basis, all 11 two-body operators) contracting `nbf x nbf` row-major
+ * host density matrix `D` (symmetric or general) and length-`3 * natoms` host
+ * nuclear-coordinate vector `v_coords` in bounded `O(nbf^2)` memory into
+ * zero-initialized row-major host `J_vjp_out` and/or `K_vjp_out` (`nbf x nbf`,
+ * at least one non-NULL when `nbf > 0`):
+ *   `J_vjp_out[mu * nbf + nu] = sum_x v_coords[x] * sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D[kap * nbf + lam]`,
+ *   `K_vjp_out[mu * nbf + nu] = sum_x v_coords[x] * sum_{kap, lam} (d(mu kap | nu lam)/dR_x) * D[kap * nbf + lam]`.
+ */
+int libaoint_gpu_contract_fock_deriv1_vjp(
+    const libaoint_evaluator_t* ev,
+    const double* D,
+    const double* v_coords,
+    double* J_vjp_out,
+    double* K_vjp_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Multi-density batched directional 1st nuclear derivative 4-center Fock
+ * contraction (VJP, `braket == LIBAOINT_BRAKET_XX_XX`, `deriv_order == 1`,
+ * all 11 two-body operators) contracting `ndens` packed `[nbf, nbf]` host
+ * density matrices `D_batch` and `ndens` packed `[3 * natoms]` host
+ * nuclear-coordinate vectors `v_coords_batch` into zero-initialized row-major
+ * host `J_vjp_batch_out` and/or `K_vjp_batch_out` (`[ndens, nbf, nbf]`).
+ */
+int libaoint_gpu_contract_fock_deriv1_vjp_batch(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* D_batch,
+    const double* v_coords_batch,
+    double* J_vjp_batch_out,
+    double* K_vjp_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
 /* -------------------------------------------------------------------------
  * 2-center & 3-center DF 1st nuclear derivative skeleton contractions
  * (RI-CPHF / RI-CPKS & analytical RI-Hessian)
@@ -1740,6 +1778,134 @@ int libaoint_gpu_compute_pair_schwarz_norms_device(
 int libaoint_gpu_compute_aux_schwarz_norms_device(
     const libaoint_evaluator_t* ev,
     double* d_aux_norms_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_contract_fock_deriv1_vjp` (`nbf x nbf`). */
+int libaoint_gpu_contract_fock_deriv1_vjp_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    const double* d_v_coords,
+    double* d_J_vjp_out,
+    double* d_K_vjp_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms);
+
+/* Device-resident `libaoint_gpu_contract_fock_deriv1_vjp_batch`
+ * (`[ndens, nbf, nbf]`).
+ */
+int libaoint_gpu_contract_fock_deriv1_vjp_batch_device(
+    const libaoint_evaluator_t* ev,
+    size_t ndens,
+    const double* d_D_batch,
+    const double* d_v_coords_batch,
+    double* d_J_vjp_batch_out,
+    double* d_K_vjp_batch_out,
+    libaoint_gpu_workspace_t* ws,
+    double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope);
+
+/* Device-resident `libaoint_gpu_contract_1body_deriv1` (`3 * natoms` doubles;
+ * `charge_atoms` is an optional host mapping array of length `ncharge_atoms`).
+ */
+int libaoint_gpu_contract_1body_deriv1_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_grad_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Device-resident `libaoint_gpu_contract_1body_deriv2`
+ * (`(3 * natoms) x (3 * natoms)` doubles; `charge_atoms` is an optional host
+ * mapping array of length `ncharge_atoms`).
+ */
+int libaoint_gpu_contract_1body_deriv2_device(
+    const libaoint_evaluator_t* ev,
+    const double* d_D,
+    double* d_hess_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Device-resident `libaoint_gpu_compute_1body_deriv1_matrices`
+ * (`[3 * natoms, ncomp, nbf, nbf]`; `charge_atoms` is an optional host mapping
+ * array of length `ncharge_atoms`).
+ */
+int libaoint_gpu_compute_1body_deriv1_matrices_device(
+    const libaoint_evaluator_t* ev,
+    double* d_deriv_matrices_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Device-resident `libaoint_gpu_compute_1body_deriv1_matrices_coord_range`
+ * (`[coord_end - coord_begin, ncomp, nbf, nbf]`).
+ */
+int libaoint_gpu_compute_1body_deriv1_matrices_coord_range_device(
+    const libaoint_evaluator_t* ev,
+    size_t coord_begin,
+    size_t coord_end,
+    double* d_deriv_matrices_out,
+    libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms,
+    const int* charge_atoms);
+
+/* Device-resident `libaoint_gpu_contract_grid_potential_to_grids`
+ * (`d_grids_xyz` holds `3 * ngrids` device doubles; `d_out` holds
+ * `{1, 3, 6} * ngrids` device doubles for `deriv_order` in `{0, 1, 2}`).
+ */
+int libaoint_gpu_contract_grid_potential_to_grids_device(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* d_D,
+    size_t ngrids,
+    const double* d_grids_xyz,
+    double* d_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_contract_grid_potential_from_grids`
+ * (`deriv_order == 0`; `d_V_out` holds `nbf x nbf` symmetric device doubles).
+ */
+int libaoint_gpu_contract_grid_potential_from_grids_device(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    size_t ngrids,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    double* d_V_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_contract_grid_potential_deriv1`
+ * (`deriv_order == 1`; `d_grad_atoms_out` (`3 * natoms`) and/or
+ * `d_grad_grids_out` (`3 * ngrids`) may be NULL).
+ */
+int libaoint_gpu_contract_grid_potential_deriv1_device(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* d_D,
+    size_t ngrids,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    double* d_grad_atoms_out,
+    double* d_grad_grids_out,
+    libaoint_gpu_workspace_t* ws);
+
+/* Device-resident `libaoint_gpu_contract_grid_potential_deriv2`
+ * (`deriv_order == 2`; `d_hess_atoms_out` (`(3*natoms)^2`),
+ * `d_hess_grids_diag_out` (`6 * ngrids`), and `d_hess_atom_grid_out`
+ * (`(3*natoms) x (3*ngrids)`) may individually be NULL).
+ */
+int libaoint_gpu_contract_grid_potential_deriv2_device(
+    const libaoint_grid_engine_t* eng,
+    const libaoint_basis_t* basis,
+    const double* d_D,
+    size_t ngrids,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    double* d_hess_atoms_out,
+    double* d_hess_grids_diag_out,
+    double* d_hess_atom_grid_out,
     libaoint_gpu_workspace_t* ws);
 
 /* -------------------------------------------------------------------------

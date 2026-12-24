@@ -1692,6 +1692,169 @@ void test_per_call_enforce_unit_norm()
             int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t,
                     const double*, double*, double*, libaoint_workspace_t*, double)>::value,
         "CPU C99 descriptor & range ABI signatures");
+
+    // Step 2 differentiable AI / zero-copy device API & VJP Fock contraction signatures
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1_vjp),
+            void (*)(const libaoint::Evaluator&, const double*, const double*,
+                     double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1_vjp signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1_vjp_batch),
+            void (*)(const libaoint::Evaluator&, std::size_t, const double*, const double*,
+                     double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1_vjp_batch signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1_vjp_device),
+            void (*)(const libaoint::Evaluator&, const double*, const double*,
+                     double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1_vjp_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_fock_deriv1_vjp_batch_device),
+            void (*)(const libaoint::Evaluator&, std::size_t, const double*, const double*,
+                     double*, double*, libaoint::gpu::Workspace&, double,
+                     const libaoint::ShellBlockNorms*)>::value,
+        "gpu::contract_fock_deriv1_vjp_batch_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_1body_deriv1_device),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::contract_1body_deriv1_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_1body_deriv2_device),
+            void (*)(const libaoint::Evaluator&, const double*, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::contract_1body_deriv2_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_1body_deriv1_matrices_device),
+            void (*)(const libaoint::Evaluator&, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::compute_1body_deriv1_matrices_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::compute_1body_deriv1_matrices_coord_range_device),
+            void (*)(const libaoint::Evaluator&, std::size_t, std::size_t, double*,
+                     libaoint::gpu::Workspace&, const int*)>::value,
+        "gpu::compute_1body_deriv1_matrices_coord_range_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_grid_potential_to_grids_device),
+            void (*)(const libaoint::GridPotentialEngine&, const libaoint::BasisContext&,
+                     const double*, const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&)>::value,
+        "gpu::contract_grid_potential_to_grids_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_grid_potential_from_grids_device),
+            void (*)(const libaoint::GridPotentialEngine&, const libaoint::BasisContext&,
+                     const double*, const double*, std::size_t, double*,
+                     libaoint::gpu::Workspace&)>::value,
+        "gpu::contract_grid_potential_from_grids_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_grid_potential_deriv1_device),
+            void (*)(const libaoint::GridPotentialEngine&, const libaoint::BasisContext&,
+                     const double*, const double*, const double*, std::size_t,
+                     double*, double*, libaoint::gpu::Workspace&)>::value,
+        "gpu::contract_grid_potential_deriv1_device signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint::gpu::contract_grid_potential_deriv2_device),
+            void (*)(const libaoint::GridPotentialEngine&, const libaoint::BasisContext&,
+                     const double*, const double*, const double*, std::size_t,
+                     double*, double*, libaoint::gpu::Workspace&, double*)>::value,
+        "gpu::contract_grid_potential_deriv2_device signature");
+
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1_vjp),
+            int (*)(const libaoint_evaluator_t*, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1_vjp C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1_vjp_batch),
+            int (*)(const libaoint_evaluator_t*, std::size_t, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1_vjp_batch C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1_vjp_device),
+            int (*)(const libaoint_evaluator_t*, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1_vjp_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_fock_deriv1_vjp_batch_device),
+            int (*)(const libaoint_evaluator_t*, std::size_t, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*, double,
+                    const libaoint_shell_block_norms_t*)>::value,
+        "libaoint_gpu_contract_fock_deriv1_vjp_batch_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_1body_deriv1_device),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_contract_1body_deriv1_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_1body_deriv2_device),
+            int (*)(const libaoint_evaluator_t*, const double*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_contract_1body_deriv2_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_compute_1body_deriv1_matrices_device),
+            int (*)(const libaoint_evaluator_t*, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_compute_1body_deriv1_matrices_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_compute_1body_deriv1_matrices_coord_range_device),
+            int (*)(const libaoint_evaluator_t*, std::size_t, std::size_t, double*,
+                    libaoint_gpu_workspace_t*, std::size_t, const int*)>::value,
+        "libaoint_gpu_compute_1body_deriv1_matrices_coord_range_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_to_grids_device),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, double*,
+                    libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_to_grids_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_from_grids_device),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    std::size_t, const double*, const double*, double*,
+                    libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_from_grids_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_deriv1_device),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, const double*,
+                    double*, double*, libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_deriv1_device C ABI signature");
+    static_assert(
+        std::is_same<
+            decltype(&libaoint_gpu_contract_grid_potential_deriv2_device),
+            int (*)(const libaoint_grid_engine_t*, const libaoint_basis_t*,
+                    const double*, std::size_t, const double*, const double*,
+                    double*, double*, double*, libaoint_gpu_workspace_t*)>::value,
+        "libaoint_gpu_contract_grid_potential_deriv2_device C ABI signature");
 }
 
 }  // namespace

@@ -668,6 +668,57 @@ void contract_fock_deriv1_batch_coord_range(
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms_envelope = nullptr);
 
+/// Directional 1st nuclear derivative 4-centre 2-electron Fock contraction
+/// (vector-Jacobian product / VJP, `ev.braket() == BraKet::xx_xx`,
+/// `ev.deriv_order() == 1`, matching `bra_basis()` and `ket_basis()` including
+/// `shell2atom()`, `nbf = ev.bra_basis().nbf()`,
+/// `natoms = max(0, ev.bra_basis().natoms())`) across all 11 two-body operators
+/// (`l <= 5`). Contracts 1st-derivative quartet integrals directly in bounded
+/// `O(nbf^2)` memory with an `nbf x nbf` row-major host density matrix `D`
+/// (symmetric or general) and a length-`3 * natoms` host nuclear-coordinate
+/// perturbation / cotangent vector `v_coords`, without materializing
+/// `[3 * natoms, nbf, nbf]` intermediate tensors, writing zero-initialized
+/// row-major host `J_vjp_out` and/or `K_vjp_out` (`[nbf, nbf]`, at least one
+/// non-null when `nbf > 0`):
+///   `J_vjp_out[mu * nbf + nu] = sum_{x = 0..3*natoms-1} v_coords[x] *`
+///   `    sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D[kap * nbf + lam]`,
+///   `K_vjp_out[mu * nbf + nu] = sum_{x = 0..3*natoms-1} v_coords[x] *`
+///   `    sum_{kap, lam} (d(mu kap | nu lam)/dR_x) * D[kap * nbf + lam]`.
+void contract_fock_deriv1_vjp(
+    const Evaluator& ev,
+    const double* D,
+    const double* v_coords,
+    double* J_vjp_out,
+    double* K_vjp_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Multi-density batched directional 1st nuclear derivative 4-centre Fock
+/// contraction (VJP, `ev.braket() == BraKet::xx_xx`, `ev.deriv_order() == 1`,
+/// matching `bra_basis()` and `ket_basis()`, across all 11 two-body operators,
+/// `l <= 5`). Evaluates 1st-derivative quartet integrals once per surviving
+/// quartet and contracts simultaneously against `ndens` packed `[nbf, nbf]`
+/// row-major host density matrices `D_batch` (`[ndens, nbf, nbf]`) and `ndens`
+/// packed `[3 * natoms]` host nuclear-coordinate vectors `v_coords_batch`
+/// (`[ndens, 3 * natoms]`), writing zero-initialized row-major host
+/// `J_vjp_batch_out` and/or `K_vjp_batch_out` of shape `[ndens, nbf, nbf]`
+/// (at least one non-null when `ndens * nbf > 0`):
+///   `J_vjp_batch_out[(d * nbf + mu) * nbf + nu] = sum_{x = 0..3*natoms-1}`
+///   `    v_coords_batch[d * (3*natoms) + x] * sum_{kap, lam} (d(mu nu | kap lam)/dR_x) * D_batch[d, kap, lam]`,
+///   `K_vjp_batch_out[(d * nbf + mu) * nbf + nu] = sum_{x = 0..3*natoms-1}`
+///   `    v_coords_batch[d * (3*natoms) + x] * sum_{kap, lam} (d(mu kap | nu lam)/dR_x) * D_batch[d, kap, lam]`.
+void contract_fock_deriv1_vjp_batch(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_batch,
+    const double* v_coords_batch,
+    double* J_vjp_batch_out,
+    double* K_vjp_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
+
 // ---------------------------------------------------------------------------
 // 2-centre & 3-centre DF 1st nuclear derivative skeleton contractions
 // (RI-CPHF / RI-CPKS & analytical RI-Hessian)

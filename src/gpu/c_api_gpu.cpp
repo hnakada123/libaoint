@@ -1071,6 +1071,33 @@ int libaoint_gpu_contract_fock_deriv1_batch_coord_range(
     });
 }
 
+int libaoint_gpu_contract_fock_deriv1_vjp(
+    const libaoint_evaluator_t* ev, const double* D, const double* v_coords,
+    double* J_vjp_out, double* K_vjp_out,
+    libaoint_gpu_workspace_t* ws, double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return guard_ev_ws(__func__, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_fock_deriv1_vjp(
+            e, D, v_coords, J_vjp_out, K_vjp_out, w, cutoff, unwrap_norms(dnorms));
+    });
+}
+
+int libaoint_gpu_contract_fock_deriv1_vjp_batch(
+    const libaoint_evaluator_t* ev, size_t ndens,
+    const double* D_batch, const double* v_coords_batch,
+    double* J_vjp_batch_out, double* K_vjp_batch_out,
+    libaoint_gpu_workspace_t* ws, double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope)
+{
+    return guard_ev_ws(__func__, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_fock_deriv1_vjp_batch(
+            e, ndens, D_batch, v_coords_batch,
+            J_vjp_batch_out, K_vjp_batch_out, w,
+            cutoff, unwrap_norms(dnorms_envelope));
+    });
+}
+
 int libaoint_gpu_contract_2c_deriv1_to_aux(
     const libaoint_evaluator_t* ev, const double* c_aux, double* w_aux_deriv_out,
     libaoint_gpu_workspace_t* ws, double cutoff)
@@ -1596,6 +1623,138 @@ int libaoint_gpu_compute_aux_schwarz_norms_device(
 {
     return guard_ev_ws(__func__, ev, ws, [&](const auto& e, auto& w) {
         libaoint::gpu::compute_aux_schwarz_norms_device(e, d_aux_norms_out, w);
+    });
+}
+
+int libaoint_gpu_contract_fock_deriv1_vjp_device(
+    const libaoint_evaluator_t* ev, const double* d_D, const double* d_v_coords,
+    double* d_J_vjp_out, double* d_K_vjp_out,
+    libaoint_gpu_workspace_t* ws, double cutoff,
+    const libaoint_shell_block_norms_t* dnorms)
+{
+    return guard_ev_ws(__func__, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_fock_deriv1_vjp_device(
+            e, d_D, d_v_coords, d_J_vjp_out, d_K_vjp_out, w, cutoff, unwrap_norms(dnorms));
+    });
+}
+
+int libaoint_gpu_contract_fock_deriv1_vjp_batch_device(
+    const libaoint_evaluator_t* ev, size_t ndens,
+    const double* d_D_batch, const double* d_v_coords_batch,
+    double* d_J_vjp_batch_out, double* d_K_vjp_batch_out,
+    libaoint_gpu_workspace_t* ws, double cutoff,
+    const libaoint_shell_block_norms_t* dnorms_envelope)
+{
+    return guard_ev_ws(__func__, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_fock_deriv1_vjp_batch_device(
+            e, ndens, d_D_batch, d_v_coords_batch,
+            d_J_vjp_batch_out, d_K_vjp_batch_out, w,
+            cutoff, unwrap_norms(dnorms_envelope));
+    });
+}
+
+int libaoint_gpu_contract_1body_deriv1_device(
+    const libaoint_evaluator_t* ev, const double* d_D, double* d_grad_out,
+    libaoint_gpu_workspace_t* ws, size_t ncharge_atoms, const int* charge_atoms)
+{
+    const char* const caller = __func__;
+    return guard_ev_ws(caller, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_1body_deriv1_device(
+            e, d_D, d_grad_out, w,
+            validate_c_charge_atoms(e, ncharge_atoms, charge_atoms, caller));
+    });
+}
+
+int libaoint_gpu_contract_1body_deriv2_device(
+    const libaoint_evaluator_t* ev, const double* d_D, double* d_hess_out,
+    libaoint_gpu_workspace_t* ws, size_t ncharge_atoms, const int* charge_atoms)
+{
+    const char* const caller = __func__;
+    return guard_ev_ws(caller, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::contract_1body_deriv2_device(
+            e, d_D, d_hess_out, w,
+            validate_c_charge_atoms(e, ncharge_atoms, charge_atoms, caller));
+    });
+}
+
+int libaoint_gpu_compute_1body_deriv1_matrices_device(
+    const libaoint_evaluator_t* ev, double* d_deriv_matrices_out,
+    libaoint_gpu_workspace_t* ws, size_t ncharge_atoms, const int* charge_atoms)
+{
+    const char* const caller = __func__;
+    return guard_ev_ws(caller, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::compute_1body_deriv1_matrices_device(
+            e, d_deriv_matrices_out, w,
+            validate_c_charge_atoms(e, ncharge_atoms, charge_atoms, caller));
+    });
+}
+
+int libaoint_gpu_compute_1body_deriv1_matrices_coord_range_device(
+    const libaoint_evaluator_t* ev, size_t coord_begin, size_t coord_end,
+    double* d_deriv_matrices_out, libaoint_gpu_workspace_t* ws,
+    size_t ncharge_atoms, const int* charge_atoms)
+{
+    const char* const caller = __func__;
+    return guard_ev_ws(caller, ev, ws, [&](const auto& e, auto& w) {
+        libaoint::gpu::compute_1body_deriv1_matrices_coord_range_device(
+            e, coord_begin, coord_end, d_deriv_matrices_out, w,
+            validate_c_charge_atoms(e, ncharge_atoms, charge_atoms, caller));
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_to_grids_device(
+    const libaoint_grid_engine_t* eng, const libaoint_basis_t* basis,
+    const double* d_D, size_t ngrids, const double* d_grids_xyz,
+    double* d_out, libaoint_gpu_workspace_t* ws)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, eng, basis, ws);
+        libaoint::gpu::contract_grid_potential_to_grids_device(
+            eng->impl, basis->impl, d_D, d_grids_xyz, ngrids, d_out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_from_grids_device(
+    const libaoint_grid_engine_t* eng, const libaoint_basis_t* basis,
+    size_t ngrids, const double* d_grids_xyz, const double* d_weights,
+    double* d_V_out, libaoint_gpu_workspace_t* ws)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, eng, basis, ws);
+        libaoint::gpu::contract_grid_potential_from_grids_device(
+            eng->impl, basis->impl, d_grids_xyz, d_weights, ngrids, d_V_out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_deriv1_device(
+    const libaoint_grid_engine_t* eng, const libaoint_basis_t* basis,
+    const double* d_D, size_t ngrids, const double* d_grids_xyz, const double* d_weights,
+    double* d_grad_atoms_out, double* d_grad_grids_out,
+    libaoint_gpu_workspace_t* ws)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, eng, basis, ws);
+        libaoint::gpu::contract_grid_potential_deriv1_device(
+            eng->impl, basis->impl, d_D, d_grids_xyz, d_weights, ngrids,
+            d_grad_atoms_out, d_grad_grids_out, ws->impl);
+    });
+}
+
+int libaoint_gpu_contract_grid_potential_deriv2_device(
+    const libaoint_grid_engine_t* eng, const libaoint_basis_t* basis,
+    const double* d_D, size_t ngrids, const double* d_grids_xyz, const double* d_weights,
+    double* d_hess_atoms_out, double* d_hess_grids_diag_out, double* d_hess_atom_grid_out,
+    libaoint_gpu_workspace_t* ws)
+{
+    const char* const caller = __func__;
+    return gpu_guard([&] {
+        require_nonnull(caller, eng, basis, ws);
+        libaoint::gpu::contract_grid_potential_deriv2_device(
+            eng->impl, basis->impl, d_D, d_grids_xyz, d_weights, ngrids,
+            d_hess_atoms_out, d_hess_grids_diag_out, ws->impl, d_hess_atom_grid_out);
     });
 }
 

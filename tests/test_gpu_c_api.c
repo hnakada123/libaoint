@@ -4472,6 +4472,146 @@ static void test_descriptor_v2_contractions_c99(
     free(D);
 }
 
+static void test_vjp_and_new_device_contracts_c99(
+    libaoint_gpu_workspace_t* gws,
+    const libaoint_basis_t* obs_basis)
+{
+    const size_t nbf = libaoint_basis_nbf(obs_basis);
+    const size_t mat = nbf * nbf;
+    const size_t nc = 3u * (size_t)libaoint_basis_natoms(obs_basis);
+    double* D_batch = (double*)calloc(2u * mat, sizeof(double));
+    double* v_batch = (double*)calloc(2u * nc, sizeof(double));
+    double* J_full = (double*)calloc(2u * nc * mat, sizeof(double));
+    double* K_full = (double*)calloc(2u * nc * mat, sizeof(double));
+    double* J_vjp = (double*)calloc(2u * mat, sizeof(double));
+    double* K_vjp = (double*)calloc(2u * mat, sizeof(double));
+    double* J_ref = (double*)calloc(2u * mat, sizeof(double));
+    double* K_ref = (double*)calloc(2u * mat, sizeof(double));
+    double* J_single = (double*)calloc(mat, sizeof(double));
+    double* K_single = (double*)calloc(mat, sizeof(double));
+    size_t r, c, dm, x, m;
+    int oi;
+
+    for (r = 0; r < nbf; ++r) {
+        for (c = 0; c < nbf; ++c) {
+            D_batch[r * nbf + c] = 0.06 * (double)(r + c + 1u);
+            D_batch[mat + r * nbf + c] = 0.05 * (double)(2u * r + 1u) - 0.02 * (double)c;
+        }
+    }
+    for (x = 0; x < nc; ++x) {
+        v_batch[x] = 0.25 * sin(0.8 * (double)(x + 1u));
+        v_batch[nc + x] = -0.30 * cos(1.1 * (double)(x + 1u));
+    }
+
+    for (oi = 0; oi < 2; ++oi) {
+        const int op = (oi == 0) ? LIBAOINT_OP_COULOMB : LIBAOINT_OP_STG_X_COULOMB;
+        libaoint_evaluator_t* ev = libaoint_evaluator_create(
+            obs_basis, NULL, op, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+        expect(ev != NULL, "create d1 Evaluator for C99 VJP");
+        if (oi == 1) {
+            expect(libaoint_evaluator_set_omega(ev, 0.65) == LIBAOINT_OK,
+                   "set_omega on Yukawa C99 VJP Evaluator");
+        }
+
+        expect(libaoint_gpu_contract_fock_deriv1_batch(
+                   ev, 2u, D_batch, J_full, K_full, gws, 0.0, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_fock_deriv1_vjp(
+                   ev, D_batch, v_batch, J_single, K_single, gws, 0.0, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_fock_deriv1_vjp_batch(
+                   ev, 2u, D_batch, v_batch, J_vjp, K_vjp, gws, 0.0, NULL) == LIBAOINT_OK,
+               "C99 contract_fock_deriv1_vjp and vjp_batch");
+
+        memset(J_ref, 0, 2u * mat * sizeof(double));
+        memset(K_ref, 0, 2u * mat * sizeof(double));
+        for (dm = 0; dm < 2u; ++dm) {
+            for (x = 0; x < nc; ++x) {
+                const double vx = v_batch[dm * nc + x];
+                const double* Jx = J_full + (dm * nc + x) * mat;
+                const double* Kx = K_full + (dm * nc + x) * mat;
+                for (m = 0; m < mat; ++m) {
+                    J_ref[dm * mat + m] += vx * Jx[m];
+                    K_ref[dm * mat + m] += vx * Kx[m];
+                }
+            }
+        }
+        arrays_close(J_single, J_ref, mat, 1e-12, 1e-11, "C99 VJP single J");
+        arrays_close(K_single, K_ref, mat, 1e-12, 1e-11, "C99 VJP single K");
+        arrays_close(J_vjp, J_ref, 2u * mat, 1e-12, 1e-11, "C99 VJP batch J");
+        arrays_close(K_vjp, K_ref, 2u * mat, 1e-12, 1e-11, "C99 VJP batch K");
+
+        libaoint_evaluator_destroy(ev);
+    }
+
+    /* Validation and empty-slice contracts for all 10 new C99 *_device functions */
+    {
+        libaoint_basis_t* empty_basis =
+            libaoint_basis_create_from_shells(0u, NULL, NULL);
+        libaoint_evaluator_t* ev4_d0 = libaoint_evaluator_create(
+            obs_basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 0, 0.0);
+        libaoint_evaluator_t* ev4_d1 = libaoint_evaluator_create(
+            obs_basis, NULL, LIBAOINT_OP_COULOMB, LIBAOINT_BRAKET_XX_XX, 1, 0.0);
+        libaoint_evaluator_t* ev1_d1 = libaoint_evaluator_create(
+            obs_basis, NULL, LIBAOINT_OP_OVERLAP, LIBAOINT_BRAKET_X_X, 1, 0.0);
+        libaoint_grid_engine_t* geng0 = libaoint_grid_engine_create(2, 0);
+        libaoint_grid_engine_t* geng1 = libaoint_grid_engine_create(2, 1);
+        libaoint_grid_engine_t* geng2 = libaoint_grid_engine_create(2, 2);
+
+        expect(empty_basis != NULL &&
+               libaoint_gpu_contract_fock_deriv1_vjp_device(
+                   ev4_d0, NULL, NULL, NULL, NULL, gws, 0.0, NULL) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_contract_fock_deriv1_vjp_batch_device(
+                   ev4_d1, 0u, NULL, NULL, NULL, NULL, gws, 0.0, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_1body_deriv1_device(
+                   ev4_d1, NULL, NULL, gws, 0u, NULL) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_contract_1body_deriv2_device(
+                   ev1_d1, NULL, NULL, gws, 0u, NULL) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_compute_1body_deriv1_matrices_device(
+                   ev4_d1, NULL, gws, 0u, NULL) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_compute_1body_deriv1_matrices_coord_range_device(
+                   ev1_d1, 2u, 2u, NULL, gws, 0u, NULL) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_to_grids_device(
+                   geng0, obs_basis, NULL, 0u, NULL, NULL, gws) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_grid_potential_to_grids_device(
+                   geng0, empty_basis, NULL, 0u, NULL, NULL, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_from_grids_device(
+                   geng1, obs_basis, 0u, NULL, NULL, NULL, gws) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_contract_grid_potential_from_grids_device(
+                   geng0, empty_basis, 0u, NULL, NULL, NULL, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_deriv1_device(
+                   geng0, obs_basis, NULL, 0u, NULL, NULL, NULL, NULL, gws) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_contract_grid_potential_deriv2_device(
+                   geng0, obs_basis, NULL, 0u, NULL, NULL, NULL, NULL, NULL, gws) == LIBAOINT_ERR_LOGIC &&
+               libaoint_gpu_contract_grid_potential_deriv1_device(
+                   geng1, obs_basis, NULL, 0u, NULL, NULL, NULL, NULL, gws) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_grid_potential_deriv1_device(
+                   geng1, empty_basis, NULL, 0u, NULL, NULL, NULL, NULL, gws) == LIBAOINT_OK &&
+               libaoint_gpu_contract_grid_potential_deriv2_device(
+                   geng2, obs_basis, NULL, 0u, NULL, NULL, NULL, NULL, NULL, gws) == LIBAOINT_ERR_INVALID_ARG &&
+               libaoint_gpu_contract_grid_potential_deriv2_device(
+                   geng2, empty_basis, NULL, 0u, NULL, NULL, NULL, NULL, NULL, gws) == LIBAOINT_OK,
+               "C99 new *_device entry points validate arguments and empty slices");
+
+        libaoint_grid_engine_destroy(geng2);
+        libaoint_grid_engine_destroy(geng1);
+        libaoint_grid_engine_destroy(geng0);
+        libaoint_evaluator_destroy(ev1_d1);
+        libaoint_evaluator_destroy(ev4_d1);
+        libaoint_evaluator_destroy(ev4_d0);
+        libaoint_basis_destroy(empty_basis);
+    }
+
+    free(K_single);
+    free(J_single);
+    free(K_ref);
+    free(J_ref);
+    free(K_vjp);
+    free(J_vjp);
+    free(K_full);
+    free(J_full);
+    free(v_batch);
+    free(D_batch);
+}
+
 int main(void)
 {
     const double alpha_s[2] = {1.6, 0.45};
@@ -4548,6 +4688,7 @@ int main(void)
         test_phase18_4c_block_and_mo_transform(gws, cws, obs_basis, aux_basis);
         test_complete_coverage_c99(gws, cws, obs_basis, aux_basis);
         test_descriptor_v2_contractions_c99(gws, obs_basis, aux_basis);
+        test_vjp_and_new_device_contracts_c99(gws, obs_basis);
     }
 
     libaoint_gpu_workspace_destroy(gws);

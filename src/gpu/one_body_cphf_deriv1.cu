@@ -5,6 +5,7 @@
 // operators, `BraKet::x_x`, `deriv_order == 1`, `l <= 5`, `opVop` `l <= 4`).
 
 #include "libaoint/gpu/contraction.h"
+#include "libaoint/gpu/device_api.h"
 
 #include "libaoint/config.h"
 
@@ -756,28 +757,18 @@ __global__ __launch_bounds__(kOneBodyBlockThreads) void one_body_nuclear_opvop_d
 
 }  // namespace detail
 
-void compute_1body_deriv1_matrices(
-    const Evaluator& ev,
-    double* deriv_matrices_out,
-    Workspace& ws,
-    const int* charge_atoms)
-{
-    const int natoms = ev.bra_basis().natoms();
-    const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
-    compute_1body_deriv1_matrices_coord_range(
-        ev, 0u, ncoords, deriv_matrices_out, ws, charge_atoms);
-}
+namespace {
 
-void compute_1body_deriv1_matrices_coord_range(
+void compute_1body_deriv1_matrices_coord_range_common(
     const Evaluator& ev,
     std::size_t coord_begin,
     std::size_t coord_end,
     double* deriv_matrices_out,
+    bool out_is_device,
     Workspace& ws,
-    const int* charge_atoms)
+    const int* charge_atoms,
+    const char* kCaller)
 {
-    constexpr const char* kCaller =
-        "libaoint::gpu::compute_1body_deriv1_matrices_coord_range";
     auto& ws_impl = detail::GpuInternalAccess::impl(ws);
 
     if (ev.braket() != BraKet::x_x) {
@@ -850,7 +841,13 @@ void compute_1body_deriv1_matrices_coord_range(
             throw std::invalid_argument(
                 std::string(kCaller) + ": null deriv_matrices_out buffer");
         }
-        std::fill_n(deriv_matrices_out, total_out_elems, 0.0);
+        if (out_is_device) {
+            detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
+            LIBAOINT_CUDA_CHECK(cudaMemsetAsync(
+                deriv_matrices_out, 0, total_out_elems * sizeof(double), ws_impl.stream));
+        } else {
+            std::fill_n(deriv_matrices_out, total_out_elems, 0.0);
+        }
     }
     if (total_out_elems == 0) return;
 
@@ -965,17 +962,26 @@ void compute_1body_deriv1_matrices_coord_range(
         std::min(static_cast<unsigned int>(tasks.size()), max_blocks);
     const int num_tasks = static_cast<int>(tasks.size());
 
-    // Bounded 256 MB VRAM coordinate sub-windowing (`32M` doubles = 256 MB)
+    // Bounded 256 MB VRAM coordinate sub-windowing on host output (`32M` doubles = 256 MB);
+    // direct single-window stream-ordered write when `out_is_device == true`.
     constexpr std::size_t kMaxDeviceOutDoubles = 32u * 1024u * 1024u;
-    const std::size_t coords_per_win =
-        std::max<std::size_t>(1u, kMaxDeviceOutDoubles / per_coord_elems);
-    double* d_win_out = scope.alloc<double>(
-        std::min(coords_per_win, coord_end - coord_begin) * per_coord_elems);
+    const std::size_t coords_per_win = out_is_device
+        ? std::max<std::size_t>(1u, coord_end - coord_begin)
+        : std::max<std::size_t>(1u, kMaxDeviceOutDoubles / per_coord_elems);
+    double* d_win_buf = out_is_device
+        ? nullptr
+        : scope.alloc<double>(
+              std::min(coords_per_win, coord_end - coord_begin) * per_coord_elems);
 
     for (std::size_t sub_c0 = coord_begin; sub_c0 < coord_end; sub_c0 += coords_per_win) {
         const std::size_t sub_c1 = std::min(coord_end, sub_c0 + coords_per_win);
         const std::size_t win_elems = (sub_c1 - sub_c0) * per_coord_elems;
-        scope.memset_zero(d_win_out, win_elems);
+        double* d_win_out = out_is_device
+            ? (deriv_matrices_out + (sub_c0 - coord_begin) * per_coord_elems)
+            : d_win_buf;
+        if (!out_is_device) {
+            scope.memset_zero(d_win_out, win_elems);
+        }
 
         if (oper == Operator::overlap || oper == Operator::kinetic) {
             detail::one_body_ovlp_kin_deriv1_mat_kernel<<<
@@ -1023,12 +1029,72 @@ void compute_1body_deriv1_matrices_coord_range(
             }
         }
 
-        scope.copy_d2h(
-            deriv_matrices_out + (sub_c0 - coord_begin) * per_coord_elems,
-            d_win_out, win_elems);
+        if (!out_is_device) {
+            scope.copy_d2h(
+                deriv_matrices_out + (sub_c0 - coord_begin) * per_coord_elems,
+                d_win_out, win_elems);
+        }
     }
 
-    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    if (!out_is_device) {
+        LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+}
+
+}  // namespace
+
+void compute_1body_deriv1_matrices(
+    const Evaluator& ev,
+    double* deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    const int natoms = ev.bra_basis().natoms();
+    const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
+    compute_1body_deriv1_matrices_coord_range_common(
+        ev, 0u, ncoords, deriv_matrices_out, /*out_is_device=*/false, ws, charge_atoms,
+        "libaoint::gpu::compute_1body_deriv1_matrices");
+}
+
+void compute_1body_deriv1_matrices_coord_range(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    double* deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    compute_1body_deriv1_matrices_coord_range_common(
+        ev, coord_begin, coord_end, deriv_matrices_out, /*out_is_device=*/false,
+        ws, charge_atoms,
+        "libaoint::gpu::compute_1body_deriv1_matrices_coord_range");
+}
+
+void compute_1body_deriv1_matrices_device(
+    const Evaluator& ev,
+    double* d_deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    const int natoms = ev.bra_basis().natoms();
+    const std::size_t ncoords = static_cast<std::size_t>(3 * std::max(0, natoms));
+    compute_1body_deriv1_matrices_coord_range_common(
+        ev, 0u, ncoords, d_deriv_matrices_out, /*out_is_device=*/true, ws, charge_atoms,
+        "libaoint::gpu::compute_1body_deriv1_matrices_device");
+}
+
+void compute_1body_deriv1_matrices_coord_range_device(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    double* d_deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms)
+{
+    compute_1body_deriv1_matrices_coord_range_common(
+        ev, coord_begin, coord_end, d_deriv_matrices_out, /*out_is_device=*/true,
+        ws, charge_atoms,
+        "libaoint::gpu::compute_1body_deriv1_matrices_coord_range_device");
 }
 
 }  // namespace libaoint::gpu

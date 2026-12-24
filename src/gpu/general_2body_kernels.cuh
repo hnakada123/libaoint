@@ -578,6 +578,19 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
     double cutoff,
     const ShellBlockNorms* dnorms_envelope);
 
+void general_contract_fock_deriv1_vjp_batch_gpu(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_or_d_D,
+    const double* v_coords_or_d_v,
+    double* J_vjp_or_d_J,
+    double* K_vjp_or_d_K,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope,
+    const char* caller);
+
 void general_contract_4c_half_transform_bra_shell_range_gpu(
     const Evaluator& ev,
     int bra_sh_begin,

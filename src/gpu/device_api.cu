@@ -1069,6 +1069,47 @@ void contract_2body_deriv2_device(
         "libaoint::gpu::contract_2body_deriv2_device");
 }
 
+void contract_fock_deriv1_vjp_device(
+    const Evaluator& ev,
+    const double* d_D,
+    const double* d_v_coords,
+    double* d_J_vjp_out,
+    double* d_K_vjp_out,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms)
+{
+    detail::rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
+        ev,
+        /*ndens=*/1u,
+        d_D, d_v_coords,
+        d_J_vjp_out, d_K_vjp_out,
+        /*io_is_device=*/true,
+        ws, cutoff, dnorms,
+        "libaoint::gpu::contract_fock_deriv1_vjp_device");
+}
+
+void contract_fock_deriv1_vjp_batch_device(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* d_D_batch,
+    const double* d_v_coords_batch,
+    double* d_J_vjp_batch_out,
+    double* d_K_vjp_batch_out,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope)
+{
+    detail::rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
+        ev,
+        ndens,
+        d_D_batch, d_v_coords_batch,
+        d_J_vjp_batch_out, d_K_vjp_batch_out,
+        /*io_is_device=*/true,
+        ws, cutoff, dnorms_envelope,
+        "libaoint::gpu::contract_fock_deriv1_vjp_batch_device");
+}
+
 // ---------------------------------------------------------------------------
 // 3. Device-resident 3-centre DF contractions, MO transforms & RI-K
 // ---------------------------------------------------------------------------

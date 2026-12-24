@@ -130,6 +130,19 @@ void rys_or_general_contract_fock_batch_range_gpu(
     const ShellBlockNorms* dnorms_envelope,
     const char* caller = "libaoint::gpu::contract_fock");
 
+void rys_or_general_contract_fock_deriv1_vjp_batch_gpu(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* D_or_d_D,
+    const double* v_coords_or_d_v,
+    double* J_vjp_or_d_J,
+    double* K_vjp_or_d_K,
+    bool io_is_device,
+    Workspace& ws,
+    double cutoff,
+    const ShellBlockNorms* dnorms_envelope,
+    const char* caller = "libaoint::gpu::contract_fock_deriv1_vjp");
+
 void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
     const Evaluator& ev,
     std::size_t bra_pair_begin,

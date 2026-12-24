@@ -13,6 +13,7 @@
 
 #include "libaoint/evaluator.h"
 #include "libaoint/gpu/workspace.h"
+#include "libaoint/grid_potential.h"
 #include "libaoint/schwarz.h"
 
 #include <cstddef>
@@ -155,6 +156,40 @@ void contract_2body_deriv2_device(
     double k_scale = 0.0,
     double cutoff = -1.0,
     const ShellBlockNorms* dnorms = nullptr);
+
+/// Directional 1st nuclear derivative 4-centre Fock contraction (VJP,
+/// `BraKet::xx_xx`, `deriv_order == 1`, all 11 two-body operators) on
+/// `ws.cuda_stream()`, contracting device-resident `nbf x nbf` density matrix
+/// `d_D` (symmetric or general) and device-resident length-`3 * natoms`
+/// nuclear-coordinate vector `d_v_coords` directly into optional
+/// zero-initialized device-resident `d_J_vjp_out` and/or `d_K_vjp_out`
+/// (`nbf x nbf`) in bounded `O(nbf^2)` memory.
+void contract_fock_deriv1_vjp_device(
+    const Evaluator& ev,
+    const double* d_D,
+    const double* d_v_coords,
+    double* d_J_vjp_out,
+    double* d_K_vjp_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms = nullptr);
+
+/// Multi-density batched device-resident `contract_fock_deriv1_vjp_batch`
+/// (`BraKet::xx_xx`, `deriv_order == 1`, all 11 two-body operators) contracting
+/// `ndens` packed device-resident `d_D_batch` (`[ndens, nbf, nbf]`) and
+/// `d_v_coords_batch` (`[ndens, 3 * natoms]`) into optional zero-initialized
+/// device-resident `d_J_vjp_batch_out` and/or `d_K_vjp_batch_out`
+/// (`[ndens, nbf, nbf]`) on `ws.cuda_stream()`.
+void contract_fock_deriv1_vjp_batch_device(
+    const Evaluator& ev,
+    std::size_t ndens,
+    const double* d_D_batch,
+    const double* d_v_coords_batch,
+    double* d_J_vjp_batch_out,
+    double* d_K_vjp_batch_out,
+    Workspace& ws,
+    double cutoff = -1.0,
+    const ShellBlockNorms* dnorms_envelope = nullptr);
 
 // ---------------------------------------------------------------------------
 // 3. Device-resident 3-centre DF contractions, MO transforms & RI-K
@@ -314,5 +349,124 @@ void compute_aux_schwarz_norms_device(
     const Evaluator& ev,
     double* d_aux_norms_out,
     Workspace& ws);
+
+// ---------------------------------------------------------------------------
+// 6. Device-resident 1-electron nuclear derivative contractions & AO matrices
+// ---------------------------------------------------------------------------
+
+/// Contracts 1st nuclear derivatives of a 1-electron operator (`BraKet::x_x`,
+/// `deriv_order == 1`, all 11 one-body operators) directly with device-resident
+/// `[ncomp, nbf, nbf]` matrix `d_D` into zero-initialized device-resident
+/// `d_grad_out` (`3 * natoms` doubles) on `ws.cuda_stream()`. Optional
+/// `charge_atoms` is a host array of length `ncharges` mapping each charge to
+/// `[0, natoms)` or `< 0` (`nullptr` uses identity mapping when `ncharges == 0`
+/// or `ncharges == natoms`).
+void contract_1body_deriv1_device(
+    const Evaluator& ev,
+    const double* d_D,
+    double* d_grad_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Contracts 2nd nuclear derivatives of a 1-electron operator (`BraKet::x_x`,
+/// `deriv_order == 2`, all 11 one-body operators) directly with device-resident
+/// `[ncomp, nbf, nbf]` matrix `d_D` into zero-initialized symmetric row-major
+/// device-resident `d_hess_out` (`(3 * natoms) x (3 * natoms)` doubles) on
+/// `ws.cuda_stream()`.
+void contract_1body_deriv2_device(
+    const Evaluator& ev,
+    const double* d_D,
+    double* d_hess_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Evaluates all 1st nuclear derivative AO matrices of a 1-electron operator
+/// (`BraKet::x_x`, `deriv_order == 1`, all 11 one-body operators) directly into
+/// zero-initialized device-resident `d_deriv_matrices_out` of shape
+/// `[3 * natoms, ncomp, nbf, nbf]` on `ws.cuda_stream()`.
+void compute_1body_deriv1_matrices_device(
+    const Evaluator& ev,
+    double* d_deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+/// Nuclear-coordinate-slice partitioned `compute_1body_deriv1_matrices_device`
+/// over `[coord_begin, coord_end)` (`0 <= coord_begin <= coord_end <= 3 * natoms`),
+/// writing zero-initialized device-resident `d_deriv_matrices_out` of shape
+/// `[coord_end - coord_begin, ncomp, nbf, nbf]` on `ws.cuda_stream()`.
+void compute_1body_deriv1_matrices_coord_range_device(
+    const Evaluator& ev,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    double* d_deriv_matrices_out,
+    Workspace& ws,
+    const int* charge_atoms = nullptr);
+
+// ---------------------------------------------------------------------------
+// 7. Device-resident arbitrary-grid electrostatic potential contractions
+// ---------------------------------------------------------------------------
+
+/// Contracts all shell pairs of `ctx` with device-resident `nbf x nbf`
+/// row-major density matrix `d_D` (symmetric or general) onto `ngrids`
+/// device-resident 3D points `d_grids_xyz` (`3 * ngrids` packed `(x, y, z)`
+/// doubles) on `ws.cuda_stream()`, writing zero-initialized device-resident
+/// `d_out` (`ngrids` doubles for `d0`, `3 * ngrids` for `d1`, `6 * ngrids` for `d2`).
+void contract_grid_potential_to_grids_device(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* d_D,
+    const double* d_grids_xyz,
+    std::size_t ngrids,
+    double* d_out,
+    Workspace& ws);
+
+/// Assembles symmetric `nbf x nbf` device-resident orbital potential matrix
+/// `d_V_out` (zero-initialized on `ws.cuda_stream()`) from `ngrids`
+/// device-resident points `d_grids_xyz` (`3 * ngrids` doubles) and weights
+/// `d_weights` (`ngrids` doubles) (`eng.deriv_order() == 0`).
+void contract_grid_potential_from_grids_device(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    std::size_t ngrids,
+    double* d_V_out,
+    Workspace& ws);
+
+/// Contracts 1st geometrical derivatives (`eng.deriv_order() == 1`) of
+/// `E_grid` from device-resident `d_D` (`[nbf, nbf]`), `d_grids_xyz`
+/// (`3 * ngrids` doubles), and `d_weights` (`ngrids` doubles) into optional
+/// zero-initialized device-resident `d_grad_atoms_out` (`3 * ctx.natoms()`
+/// doubles, may be `nullptr`) and/or `d_grad_grids_out` (`3 * ngrids` doubles,
+/// may be `nullptr`) on `ws.cuda_stream()`.
+void contract_grid_potential_deriv1_device(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* d_D,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    std::size_t ngrids,
+    double* d_grad_atoms_out,
+    double* d_grad_grids_out,
+    Workspace& ws);
+
+/// Contracts 2nd geometrical derivatives (`eng.deriv_order() == 2`) of
+/// `E_grid` from device-resident `d_D` (`[nbf, nbf]`), `d_grids_xyz`
+/// (`3 * ngrids` doubles), and `d_weights` (`ngrids` doubles) into optional
+/// zero-initialized device-resident `d_hess_atoms_out`
+/// (`(3 * natoms) x (3 * natoms)`), `d_hess_grids_diag_out` (`6 * ngrids`),
+/// and `d_hess_atom_grid_out` (`(3 * natoms) x (3 * ngrids)`) on
+/// `ws.cuda_stream()`.
+void contract_grid_potential_deriv2_device(
+    const GridPotentialEngine& eng,
+    const BasisContext& ctx,
+    const double* d_D,
+    const double* d_grids_xyz,
+    const double* d_weights,
+    std::size_t ngrids,
+    double* d_hess_atoms_out,
+    double* d_hess_grids_diag_out,
+    Workspace& ws,
+    double* d_hess_atom_grid_out = nullptr);
 
 }  // namespace libaoint::gpu
