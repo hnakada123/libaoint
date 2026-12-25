@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// 3-center density-fitting (`BraKet::xs_xx` / `BraKet::xx_xs`, `deriv_order == 0`)
-// Rys fallback & post-symmetrization kernels, multi-regime bucket dispatcher,
-// `eval_df3c_block_d0_strip_to_device`, and public `compute3c_block`.
+// 3-center density-fitting blocks (`BraKet::xs_xx` / `BraKet::xx_xs`): Rys
+// fallback & post-symmetrization kernels, multi-regime bucket dispatcher and
+// candidate lists for `deriv_order == 0`, the driver of `compute3c_block` for
+// `deriv_order` in `{0, 1, 2}`, and `eval_df3c_block_d0_strip_to_device`.
 
 #include "libaoint/gpu/evaluator.h"
 
@@ -25,9 +26,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace libaoint::gpu {
@@ -448,6 +449,530 @@ void launch_df3c_d0_bucket_pairs(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Candidate lists of the two `d0` drivers below: aux shells `P` and orbital pairs `(i j)`,
+// `i >= j`, in buckets of equal angular momenta and output conventions
+// ---------------------------------------------------------------------------
+
+// Bucket keys: `4 * l + axis_mode` for a shell, the keys of `i` and `j` combined for a pair.
+inline constexpr int kNumDf3cAuxKeys = 4 * (LIBAOINT_MAX_AM_FITTING + 1);
+inline constexpr int kNumDf3cObsShellKeys = 4 * (kGpuMaxL + 1);
+inline constexpr int kNumDf3cObsPairKeys = kNumDf3cObsShellKeys * kNumDf3cObsShellKeys;
+
+// How `pass_d0_pair_screen_device` judges `(P | i j)` by the `scr_val` of `P` and of `(i j)`.
+struct Df3cScreeningD0 {
+    GpuD0ScreenMode mode = GpuD0ScreenMode::none;
+    double abs_ps = 1.0;  // |prescale|
+    double thresh = 0.0;
+};
+
+// Shells `[begin, end)`; `bf_base` is the first basis function of `begin`.
+struct Df3cShellRange {
+    int begin = 0;
+    int end = 0;
+    std::size_t bf_base = 0;
+};
+
+Df3cShellRange make_df3c_shell_range(const BasisContext& basis, int begin, int end)
+{
+    return {begin, end, basis.shell2bf()[static_cast<std::size_t>(begin)]};
+}
+
+// Aux shells by bucket key.
+using Df3cAuxGroupsD0 = std::array<std::vector<Df3cAuxCandD0>, kNumDf3cAuxKeys>;
+
+// Orbital pairs with the same bucket key.
+struct Df3cObsGroupD0 {
+    int key = 0;
+    std::vector<Df3cObsPairCandD0> cands;
+};
+
+// Divides orbital pairs into groups. Few of the possible keys occur in a call, so that only the
+// groups in use are created.
+class Df3cObsGrouperD0 {
+public:
+    Df3cObsGrouperD0() { group_of_key_.fill(-1); }
+
+    void add(const GpuShellData& sh_i, const GpuShellData& sh_j, const Df3cObsPairCandD0& oc)
+    {
+        const int key_i = sh_i.l * 4 + static_cast<int>(sh_i.axis_mode);
+        const int key_j = sh_j.l * 4 + static_cast<int>(sh_j.axis_mode);
+        const int key = key_i * kNumDf3cObsShellKeys + key_j;
+        int& group = group_of_key_[static_cast<std::size_t>(key)];
+        if (group < 0) {
+            group = static_cast<int>(groups_.size());
+            groups_.push_back({key, {}});
+        }
+        groups_[static_cast<std::size_t>(group)].cands.push_back(oc);
+    }
+
+    // Hands over the groups in the order of their keys.
+    std::vector<Df3cObsGroupD0> take_groups()
+    {
+        std::sort(
+            groups_.begin(), groups_.end(),
+            [](const Df3cObsGroupD0& a, const Df3cObsGroupD0& b) noexcept {
+                return a.key < b.key;
+            });
+        return std::move(groups_);
+    }
+
+private:
+    std::vector<Df3cObsGroupD0> groups_;
+    std::array<int, kNumDf3cObsPairKeys> group_of_key_;  // index into `groups_` or -1
+};
+
+// Candidates of all buckets in one array, in the order of `buckets`.
+struct Df3cAuxListD0 {
+    std::vector<Df3cAuxBucketD0> buckets;
+    std::vector<Df3cAuxCandD0> cands;
+};
+
+struct Df3cObsListD0 {
+    std::vector<Df3cObsBucketD0> buckets;
+    std::vector<Df3cObsPairCandD0> cands;
+};
+
+// Collects the shells of `range`, without those that the screening excludes for any orbital pair.
+// `ln_est` holds their logarithmic estimates and is read only for `GpuD0ScreenMode::ln_est`.
+Df3cAuxGroupsD0 collect_df3c_aux_cands(
+    const BasisContext& aux_basis,
+    const DeviceAuxBasisCache& aux_cache,
+    const Df3cShellRange& range,
+    const Df3cScreeningD0& scr,
+    const SchwarzBounds* sb,
+    const double* ln_est)
+{
+    const auto& sh2bf = aux_basis.shell2bf();
+    Df3cAuxGroupsD0 groups;
+    for (int sa = range.begin; sa < range.end; ++sa) {
+        const auto ia = static_cast<std::size_t>(sa);
+        const auto& sp = aux_cache.host_shells[ia];
+        if (sp.nprim_pairs <= 0) continue;
+
+        Df3cAuxCandD0 ac{};
+        ac.aux_sh = sa;
+        ac.r_aux = static_cast<int>(sh2bf[ia] - range.bf_base);
+        if (scr.mode == GpuD0ScreenMode::schwarz) {
+            ac.scr_val = sb->aux_schwarz_norm(sa);
+            if (!(ac.scr_val * scr.abs_ps > 0.0)) continue;
+        } else if (scr.mode == GpuD0ScreenMode::ln_est) {
+            ac.scr_val = ln_est[sa - range.begin];
+            if (ac.scr_val < scr.thresh) continue;
+        }
+        const int key = sp.l * 4 + static_cast<int>(sp.axis_mode);
+        groups[static_cast<std::size_t>(key)].push_back(ac);
+    }
+    return groups;
+}
+
+// Turns every group into one bucket, sorted by `before`.
+template <typename Before>
+Df3cAuxListD0 make_df3c_aux_list(Df3cAuxGroupsD0& groups, Before before)
+{
+    Df3cAuxListD0 list;
+    for (int key = 0; key < kNumDf3cAuxKeys; ++key) {
+        auto& group = groups[static_cast<std::size_t>(key)];
+        if (group.empty()) continue;
+        if (group.size() > 1) std::stable_sort(group.begin(), group.end(), before);
+
+        Df3cAuxBucketD0 info{};
+        info.lp = key / 4;
+        info.mode_p = static_cast<GpuAxisMode>(key % 4);
+        info.dim_p = gpu_axis_output_dim(info.lp, info.mode_p);
+        info.offset = static_cast<int>(list.cands.size());
+        info.count = static_cast<int>(group.size());
+        for (const auto& ac : group) info.max_scr = std::max(info.max_scr, ac.scr_val);
+        list.cands.insert(list.cands.end(), group.begin(), group.end());
+        list.buckets.push_back(info);
+    }
+    return list;
+}
+
+// Appends the pairs `[first, last)`, which have the same `key`, as one bucket.
+void append_df3c_obs_bucket(
+    int key,
+    const Df3cObsPairCandD0* first,
+    const Df3cObsPairCandD0* last,
+    const std::vector<GpuShellPairEntry>& pairs,
+    Df3cObsListD0& list)
+{
+    const int key_i = key / kNumDf3cObsShellKeys;
+    const int key_j = key % kNumDf3cObsShellKeys;
+    Df3cObsBucketD0 info{};
+    info.l_hi = key_i / 4;
+    info.mode_hi = static_cast<GpuAxisMode>(key_i % 4);
+    info.l_lo = key_j / 4;
+    info.mode_lo = static_cast<GpuAxisMode>(key_j % 4);
+    info.dim_cd =
+        gpu_axis_output_dim(info.l_hi, info.mode_hi) * gpu_axis_output_dim(info.l_lo, info.mode_lo);
+    info.ncart_cd = gpu_ncart(info.l_hi) * gpu_ncart(info.l_lo);
+    info.offset = static_cast<int>(list.cands.size());
+    info.count = static_cast<int>(last - first);
+    for (const auto* oc = first; oc != last; ++oc) {
+        const auto& pair = pairs[static_cast<std::size_t>(oc->obs_pair_idx)];
+        info.max_nprim = std::max(info.max_nprim, pair.nprim_pairs);
+        info.max_scr = std::max(info.max_scr, oc->scr_val);
+    }
+    list.cands.insert(list.cands.end(), first, last);
+    list.buckets.push_back(info);
+}
+
+// ---------------------------------------------------------------------------
+// Stages of `rys_or_general_compute3c_block_gpu`
+// ---------------------------------------------------------------------------
+
+// From this size on, a separate kernel fills in the upper triangles of a symmetric block.
+inline constexpr std::size_t kMinDf3cPostSymNbf = 64u;
+inline constexpr std::size_t kMinDf3cPostSymElems = 1u << 20;
+
+// Output `[nsets, n1, n2, n3]` of one call.
+struct Df3cBlockShape {
+    std::size_t nsets = 0;
+    std::size_t n1 = 0;
+    std::size_t n2 = 0;
+    std::size_t n3 = 0;
+    std::size_t total_elems = 0;
+};
+
+Df3cBlockShape validate_df3c_block_args(
+    const Evaluator& ev,
+    int s1_begin,
+    int s1_end,
+    int s2_begin,
+    int s2_end,
+    int s3_begin,
+    int s3_end,
+    const double* out_or_d_out,
+    double cutoff,
+    const char* caller)
+{
+    Df3cBlockShape shape;
+    shape.nsets = ev.nshellsets();
+    if (ev.braket() != BraKet::xs_xx && ev.braket() != BraKet::xx_xs) {
+        throw std::logic_error(
+            std::string(caller) + ": requires BraKet::xs_xx or BraKet::xx_xs");
+    }
+    if (!std::isfinite(cutoff)) {
+        throw std::invalid_argument(std::string(caller) + ": cutoff must be finite");
+    }
+    (void)ev.is_zero_operator();  // throws if the operator parameters are not valid
+
+    const bool aux_on_bra = (ev.braket() == BraKet::xs_xx);
+    const BasisContext& basis2 = aux_on_bra ? ev.ket_basis() : ev.bra_basis();
+    shape.n1 = ev.bra_basis().shell_range_nbf(s1_begin, s1_end);
+    shape.n2 = basis2.shell_range_nbf(s2_begin, s2_end);
+    shape.n3 = ev.ket_basis().shell_range_nbf(s3_begin, s3_end);
+    const std::size_t n23 = checked_mul_size(shape.n2, shape.n3, caller);
+    const std::size_t set_elems = checked_mul_size(shape.n1, n23, caller);
+    shape.total_elems = checked_mul_size(shape.nsets, set_elems, caller);
+    if (shape.total_elems == 0) return shape;
+
+    if (out_or_d_out == nullptr) {
+        throw std::invalid_argument(std::string(caller) + ": null output buffer");
+    }
+    if (ev.deriv_order() < 0 || ev.deriv_order() > 2) {
+        throw std::logic_error(
+            std::string(caller) + ": requires deriv_order in {0, 1, 2}");
+    }
+    return shape;
+}
+
+// Settings of one call that all its chunks share.
+struct Df3cBlockContext {
+    Workspace& ws;
+    const Evaluator& ev;
+    const BasisContext& aux_basis;
+    const BasisContext& obs_basis;
+    bool aux_on_bra;  // aux shells on axis 1 (`BraKet::xs_xx`), otherwise on axis 3
+    GpuRshParams rsh;
+    double prescale;
+    Df3cBlockShape shape;
+    bool single_pass;  // the output is not divided into chunks
+
+    // Screening by the bounds `sb` or, without them, by logarithmic estimates.
+    const SchwarzBounds* sb = nullptr;
+    double eff_cutoff = 0.0;
+    bool use_ln_scr = false;
+    double ln_cut = 0.0;
+    int aux_begin = 0;                 // first aux shell of the call
+    std::vector<double> aux_ln_est{};  // for the aux shells from `aux_begin` on, if `use_ln_scr`
+};
+
+// Part of the output with the rows `[row0, row0 + n1)` of axis 1.
+struct Df3cBlockChunk {
+    Df3cShellRange aux;
+    Df3cShellRange obs1;  // first orbital axis
+    Df3cShellRange obs2;  // second orbital axis
+    std::size_t row0 = 0;
+    std::size_t n1 = 0;
+    std::size_t set_elems = 0;  // n1 * n2 * n3
+    double* d_out = nullptr;    // [nsets, n1, n2, n3]
+};
+
+// Loads `aux_cache_a` and `basis_cache`, the latter with the pair norms of the external bounds.
+void prepare_df3c_block_caches(
+    const Df3cBlockContext& ctx,
+    double rsh_full,
+    double rsh_erf,
+    double rsh_omega)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    const Evaluator& ev = ctx.ev;
+    ws_impl.aux_cache_a.prepare(
+        ctx.aux_basis, ev.precision(),
+        ev.cartesian_shell_normalization(),
+        ev.solid_harmonics_ordering(),
+        ws_impl.stream);
+    ws_impl.basis_cache.prepare(
+        ctx.obs_basis, ev.precision(),
+        ev.cartesian_shell_normalization(),
+        ev.solid_harmonics_ordering(),
+        ev.schwarz_bounds(), /*auto_schwarz=*/nullptr,
+        rsh_full, rsh_erf, rsh_omega,
+        ws_impl.stream,
+        /*required_schwarz_deriv_order=*/ev.deriv_order());
+}
+
+// Selects the screening of a call with the aux shells `[aux_begin, aux_end)`.
+void prepare_df3c_block_screening(
+    double cutoff,
+    int aux_begin,
+    int aux_end,
+    Df3cBlockContext& ctx)
+{
+    const Evaluator& ev = ctx.ev;
+    ctx.sb = ev.schwarz_bounds();
+    ctx.eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    ctx.use_ln_scr =
+        (ctx.eff_cutoff > 0.0) && (ctx.sb == nullptr) &&
+        (ev.screening_method() != ScreeningMethod::Invalid);
+    ctx.aux_begin = aux_begin;
+    if (!ctx.use_ln_scr) return;
+
+    ctx.ln_cut = std::log(ctx.eff_cutoff);
+    const auto& shells = ctx.aux_basis.shells();
+    ctx.aux_ln_est.resize(static_cast<std::size_t>(aux_end - aux_begin));
+    for (int sa = aux_begin; sa < aux_end; ++sa) {
+        ctx.aux_ln_est[static_cast<std::size_t>(sa - aux_begin)] =
+            estimate_unit_ln_scr(shells[static_cast<std::size_t>(sa)], ev.screening_method());
+    }
+}
+
+// Returns the end of the longest run of shells from `begin` on that has at most
+// `kMaxDfDeviceDoubles` output elements, `elems_per_bf` per basis function; at least one shell.
+int find_df3c_chunk_end(
+    const BasisContext& basis1,
+    int begin,
+    int end,
+    std::size_t elems_per_bf)
+{
+    int chunk_end = begin + 1;
+    while (chunk_end < end &&
+           basis1.shell_range_nbf(begin, chunk_end + 1) * elems_per_bf <= kMaxDfDeviceDoubles) {
+        ++chunk_end;
+    }
+    return chunk_end;
+}
+
+// Collects the orbital pairs of a chunk, without those that the screening excludes for any aux
+// shell. If a single-pass block contains both `(o1, o2)` and `(o2, o1)`, only the one with
+// `o1 > o2` is listed and the kernels write both, unless `post_sym` leaves the other one to
+// `launch_df3c_symmetrize_planes`.
+std::vector<Df3cObsGroupD0> collect_df3c_obs_cands(
+    const Df3cBlockContext& ctx,
+    const Df3cBlockChunk& chunk,
+    const Df3cScreeningD0& scr,
+    bool post_sym)
+{
+    const auto& cache = GpuInternalAccess::impl(ctx.ws).basis_cache;
+    const auto* const pairs = cache.host_shell_pairs.data();
+    const auto& shells = ctx.obs_basis.shells();
+    const auto& sh2bf = ctx.obs_basis.shell2bf();
+    const ScreeningMethod scr_method = ctx.ev.screening_method();
+    const Df3cShellRange& range1 = chunk.obs1;
+    const Df3cShellRange& range2 = chunk.obs2;
+    const int common_begin = std::max(range1.begin, range2.begin);
+    const int common_end = std::min(range1.end, range2.end);
+    auto is_common = [&](int o) noexcept { return o >= common_begin && o < common_end; };
+
+    Df3cObsGrouperD0 grouper;
+    for (int o1 = range1.begin; o1 < range1.end; ++o1) {
+        const auto io1 = static_cast<std::size_t>(o1);
+        const bool o1_common = ctx.single_pass && is_common(o1);
+        for (int o2 = range2.begin; o2 < range2.end; ++o2) {
+            const auto io2 = static_cast<std::size_t>(o2);
+            const bool has_mirror = o1_common && is_common(o2) && o1 != o2;
+            if (has_mirror && o1 < o2) continue;
+
+            const std::size_t i = std::max(io1, io2);
+            const std::size_t j = std::min(io1, io2);
+            const int pair_idx = cache.host_tri_to_pair_idx[i * (i + 1u) / 2u + j];
+            if (pair_idx < 0) continue;
+
+            Df3cObsPairCandD0 oc{};
+            if (scr.mode == GpuD0ScreenMode::schwarz) {
+                oc.scr_val = pairs[pair_idx].schwarz_norm;
+                if (!(oc.scr_val > 0.0)) continue;
+            } else if (scr.mode == GpuD0ScreenMode::ln_est) {
+                oc.scr_val = estimate_pair_ln_scr(shells[io1], shells[io2], scr_method);
+                if (oc.scr_val < scr.thresh) continue;
+            }
+            oc.obs_pair_idx = pair_idx;
+            oc.r_o1 = static_cast<int>(sh2bf[io1] - range1.bf_base);
+            oc.r_o2 = static_cast<int>(sh2bf[io2] - range2.bf_base);
+            if (has_mirror && !post_sym) {
+                oc.mirror_r_o1 = static_cast<int>(sh2bf[io2] - range1.bf_base);
+                oc.mirror_r_o2 = static_cast<int>(sh2bf[io1] - range2.bf_base);
+            }
+            oc.swapped_obs = (o1 < o2) ? 1u : 0u;
+            grouper.add(cache.host_shells[i], cache.host_shells[j], oc);
+        }
+    }
+    return grouper.take_groups();
+}
+
+// Classes of similar contraction length, by which the candidates of a bucket are sorted.
+int df3c_nprim_tier(int nprim) noexcept
+{
+    if (nprim <= 1) return 0;
+    if (nprim <= 2) return 1;
+    if (nprim <= 4) return 2;
+    if (nprim <= 8) return 3;
+    return 4;
+}
+
+// Turns the groups into buckets, sorted by contraction length. Pairs with one, up to four, and
+// more primitive pairs get separate buckets if there are enough of them, because the choice of
+// the kernel depends on the longest contraction of a bucket.
+Df3cObsListD0 make_df3c_obs_list(
+    std::vector<Df3cObsGroupD0>& groups,
+    const std::vector<GpuShellPairEntry>& pairs)
+{
+    auto nprim = [&](const Df3cObsPairCandD0& oc) noexcept {
+        return pairs[static_cast<std::size_t>(oc.obs_pair_idx)].nprim_pairs;
+    };
+
+    Df3cObsListD0 list;
+    list.buckets.reserve(groups.size());
+    for (auto& group : groups) {
+        auto& cands = group.cands;
+        const std::size_t count = cands.size();
+        if (count > 1) {
+            std::stable_sort(
+                cands.begin(), cands.end(),
+                [&](const Df3cObsPairCandD0& a, const Df3cObsPairCandD0& b) noexcept {
+                    return df3c_nprim_tier(nprim(a)) < df3c_nprim_tier(nprim(b));
+                });
+        }
+
+        std::size_t begin = 0;
+        auto append_until = [&](std::size_t end) {
+            append_df3c_obs_bucket(
+                group.key, cands.data() + begin, cands.data() + end, pairs, list);
+            begin = end;
+        };
+        if (count >= 32u) {
+            std::size_t end1 = 0;
+            while (end1 < count && nprim(cands[end1]) <= 1) ++end1;
+            std::size_t end4 = end1;
+            while (end4 < count && nprim(cands[end4]) <= 4) ++end4;
+            if (end1 >= 8u && end1 < count) append_until(end1);
+            if (end4 - begin >= 8u && count - end4 >= 4u) append_until(end4);
+        }
+        append_until(count);
+    }
+    return list;
+}
+
+// Copies the lower triangles of the `n_aux` planes `[n_obs, n_obs]` to the upper ones.
+void launch_df3c_symmetrize_planes(
+    double* d_out,
+    std::size_t n_obs,
+    std::size_t n_aux,
+    cudaStream_t stream)
+{
+    const int n_tiles = (static_cast<int>(n_obs) + 31) / 32;
+    const dim3 grid(
+        static_cast<unsigned int>(n_tiles * (n_tiles + 1) / 2),
+        std::min<unsigned int>(65535u, static_cast<unsigned int>(n_aux)));
+    df_3c_symmetrize_lower_to_upper_kernel<<<grid, dim3(32u, 8u), 0, stream>>>(
+        d_out, static_cast<int>(n_obs), static_cast<int>(n_aux), n_tiles);
+    LIBAOINT_CUDA_CHECK(cudaGetLastError());
+}
+
+// Evaluates a chunk at `deriv_order == 0`. The host lists only the O(N_aux + N_obs^2) candidates;
+// the kernels go through all combinations of an aux shell and an orbital pair and screen them.
+void launch_df3c_block_d0_chunk(const Df3cBlockContext& ctx, const Df3cBlockChunk& chunk)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    const auto& aux_cache = ws_impl.aux_cache_a;
+    const std::size_t n2 = ctx.shape.n2;
+    const std::size_t n3 = ctx.shape.n3;
+
+    Df3cScreeningD0 scr;
+    scr.abs_ps = std::abs(ctx.prescale);
+    if (ctx.eff_cutoff > 0.0 && ctx.sb != nullptr && ctx.sb->has_aux()) {
+        scr.mode = GpuD0ScreenMode::schwarz;
+        scr.thresh = ctx.eff_cutoff;
+    } else if (ctx.use_ln_scr) {
+        scr.mode = GpuD0ScreenMode::ln_est;
+        scr.thresh = ctx.ln_cut;
+    }
+
+    const double* ln_est =
+        ctx.use_ln_scr ? ctx.aux_ln_est.data() + (chunk.aux.begin - ctx.aux_begin) : nullptr;
+    Df3cAuxGroupsD0 aux_groups =
+        collect_df3c_aux_cands(ctx.aux_basis, aux_cache, chunk.aux, scr, ctx.sb, ln_est);
+    const auto* const aux_shells = aux_cache.host_shells.data();
+    const Df3cAuxListD0 aux = make_df3c_aux_list(
+        aux_groups, [&](const Df3cAuxCandD0& a, const Df3cAuxCandD0& b) noexcept {
+            return df3c_nprim_tier(aux_shells[a.aux_sh].nprim_pairs) <
+                   df3c_nprim_tier(aux_shells[b.aux_sh].nprim_pairs);
+        });
+    if (aux.cands.empty()) return;
+
+    const bool post_sym =
+        ctx.aux_on_bra && ctx.single_pass &&
+        chunk.obs1.begin == chunk.obs2.begin && chunk.obs1.end == chunk.obs2.end &&
+        n2 >= kMinDf3cPostSymNbf && chunk.set_elems >= kMinDf3cPostSymElems;
+    std::vector<Df3cObsGroupD0> obs_groups = collect_df3c_obs_cands(ctx, chunk, scr, post_sym);
+    const Df3cObsListD0 obs = make_df3c_obs_list(obs_groups, ws_impl.basis_cache.host_shell_pairs);
+    if (obs.cands.empty()) return;
+
+    GpuScratchScope scratch(ws_impl.scratch_arena, ws_impl.stream);
+    const Df3cAuxCandD0* d_aux_cands = scratch.upload(aux.cands.data(), aux.cands.size());
+    const Df3cObsPairCandD0* d_obs_cands = scratch.upload(obs.cands.data(), obs.cands.size());
+    launch_df3c_d0_bucket_pairs(
+        ws_impl, scratch, aux.buckets, obs.buckets,
+        d_aux_cands, d_obs_cands, ctx.aux_on_bra,
+        /*skip_host_bucket_screen=*/false,
+        scr.mode, scr.abs_ps, scr.thresh,
+        ctx.rsh, ctx.prescale, n2, n3, chunk.d_out);
+    if (post_sym) launch_df3c_symmetrize_planes(chunk.d_out, n2, chunk.n1, ws_impl.stream);
+}
+
+// Copies a chunk to the host output `[nsets, n1, n2, n3]` of the call.
+void copy_df3c_chunk_to_host(
+    const Df3cBlockContext& ctx,
+    const Df3cBlockChunk& chunk,
+    const GpuScratchScope& scope,
+    double* out)
+{
+    const Df3cBlockShape& shape = ctx.shape;
+    if (ctx.single_pass) {
+        scope.copy_d2h(out, chunk.d_out, shape.total_elems);
+    } else {
+        for (std::size_t set = 0; set < shape.nsets; ++set) {
+            scope.copy_d2h(
+                out + (set * shape.n1 + chunk.row0) * shape.n2 * shape.n3,
+                chunk.d_out + set * chunk.set_elems,
+                chunk.set_elems);
+        }
+    }
+    LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(scope.stream()));
+}
+
 }  // namespace
 
 void rys_or_general_compute3c_block_gpu(
@@ -467,41 +992,12 @@ void rys_or_general_compute3c_block_gpu(
         ? "libaoint::gpu::compute3c_block_device"
         : "libaoint::gpu::compute3c_block";
     auto& ws_impl = GpuInternalAccess::impl(ws);
-    const std::size_t nsets = ev.nshellsets();
-    if (ev.braket() != BraKet::xs_xx && ev.braket() != BraKet::xx_xs) {
-        throw std::logic_error(
-            std::string(caller) + ": requires BraKet::xs_xx or BraKet::xx_xs");
-    }
-    if (!std::isfinite(cutoff)) {
-        throw std::invalid_argument(std::string(caller) + ": cutoff must be finite");
-    }
-    const bool zero_op = ev.is_zero_operator();
+    const Df3cBlockShape shape = validate_df3c_block_args(
+        ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
+        out_or_d_out, cutoff, caller);
+    if (shape.total_elems == 0) return;
 
-    const bool is_xs_xx = (ev.braket() == BraKet::xs_xx);
-    const BasisContext& ctx1 = ev.bra_basis();
-    const BasisContext& ctx2 = is_xs_xx ? ev.ket_basis() : ev.bra_basis();
-    const BasisContext& ctx3 = ev.ket_basis();
-
-    const std::size_t n1 = ctx1.shell_range_nbf(s1_begin, s1_end);
-    const std::size_t n2 = ctx2.shell_range_nbf(s2_begin, s2_end);
-    const std::size_t n3 = ctx3.shell_range_nbf(s3_begin, s3_end);
-
-    const std::size_t n23 = checked_mul_size(n2, n3, caller);
-    const std::size_t vol = checked_mul_size(n1, n23, caller);
-    const std::size_t total_elems = checked_mul_size(nsets, vol, caller);
-    if (total_elems == 0) return;
-    if (out_or_d_out == nullptr) {
-        throw std::invalid_argument(std::string(caller) + ": null output buffer");
-    }
-
-    const int deriv = ev.deriv_order();
-    if (deriv < 0 || deriv > 2) {
-        throw std::logic_error(
-            std::string(caller) + ": requires deriv_order in {0, 1, 2}");
-    }
-    double rsh_full = 0.0;
-    double rsh_erf = 0.0;
-    double rsh_omega = 0.0;
+    double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
     if (!ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega)) {
         general_compute3c_block_gpu(
             ev, s1_begin, s1_end, s2_begin, s2_end, s3_begin, s3_end,
@@ -511,422 +1007,73 @@ void rys_or_general_compute3c_block_gpu(
 
     ScopedCudaDevice dev_guard(ws_impl.device_id);
     cudaStream_t stream = ws_impl.stream;
-
     const GpuRshParams rsh = GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
     const double prescale = ev.prescaled_by();
-    const double abs_ps = std::abs(prescale);
-    if (zero_op || rsh.is_zero() || !(abs_ps > 0.0)) {
+    if (ev.is_zero_operator() || rsh.is_zero() || !(std::abs(prescale) > 0.0)) {
         if (out_is_device) {
-            LIBAOINT_CUDA_CHECK(
-                cudaMemsetAsync(out_or_d_out, 0, total_elems * sizeof(double), stream));
+            LIBAOINT_CUDA_CHECK(cudaMemsetAsync(
+                out_or_d_out, 0, shape.total_elems * sizeof(double), stream));
         } else {
-            std::fill_n(out_or_d_out, total_elems, 0.0);
+            std::fill_n(out_or_d_out, shape.total_elems, 0.0);
         }
         return;
     }
 
-    const BasisContext& aux_basis = is_xs_xx ? ev.bra_basis() : ev.ket_basis();
-    const BasisContext& obs_basis = is_xs_xx ? ev.ket_basis() : ev.bra_basis();
-    const SchwarzBounds* sb = ev.schwarz_bounds();
+    const bool aux_on_bra = (ev.braket() == BraKet::xs_xx);
+    const BasisContext& basis1 = ev.bra_basis();
+    const BasisContext& basis3 = ev.ket_basis();
+    const BasisContext& aux_basis = aux_on_bra ? basis1 : basis3;
+    const BasisContext& obs_basis = aux_on_bra ? basis3 : basis1;
+    Df3cBlockContext ctx{
+        ws, ev, aux_basis, obs_basis, aux_on_bra, rsh, prescale, shape,
+        /*single_pass=*/out_is_device || shape.total_elems <= kMaxDfDeviceDoubles};
+    prepare_df3c_block_caches(ctx, rsh_full, rsh_erf, rsh_omega);
+    prepare_df3c_block_screening(
+        cutoff, aux_on_bra ? s1_begin : s3_begin, aux_on_bra ? s1_end : s3_end, ctx);
 
-    auto& aux_cache = ws_impl.aux_cache_a;
-    aux_cache.prepare(
-        aux_basis, ev.precision(),
-        ev.cartesian_shell_normalization(),
-        ev.solid_harmonics_ordering(),
-        stream);
-
-    auto& obs_cache = ws_impl.basis_cache;
-    obs_cache.prepare(
-        obs_basis, ev.precision(),
-        ev.cartesian_shell_normalization(),
-        ev.solid_harmonics_ordering(),
-        sb, /*auto_schwarz=*/nullptr,
-        rsh_full, rsh_erf, rsh_omega,
-        stream,
-        /*required_schwarz_deriv_order=*/(
-            (deriv == 2 && sb != nullptr && sb->has_deriv2()) ? 2
-          : ((deriv == 1 && sb != nullptr && sb->has_deriv1()) ? 1 : 0)));
-
-    const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
-    const ScreeningMethod scr_method = ev.screening_method();
-    const bool use_ln_scr =
-        (eff_cutoff > 0.0) && (sb == nullptr) && (scr_method != ScreeningMethod::Invalid);
-    const double ln_cut = use_ln_scr ? std::log(eff_cutoff) : 0.0;
-
-    const int aux_full_beg = is_xs_xx ? s1_begin : s3_begin;
-    const int aux_full_end = is_xs_xx ? s1_end : s3_end;
-    std::vector<double> aux_ln_est;
-    if (use_ln_scr) {
-        const auto& a_shells = aux_basis.shells();
-        aux_ln_est.resize(static_cast<std::size_t>(aux_full_end - aux_full_beg));
-        for (int sa = aux_full_beg; sa < aux_full_end; ++sa) {
-            aux_ln_est[static_cast<std::size_t>(sa - aux_full_beg)] =
-                estimate_unit_ln_scr(a_shells[static_cast<std::size_t>(sa)], scr_method);
-        }
-    }
-
-    const auto& sh2bf1 = ctx1.shell2bf();
-    const auto& sh2bf2 = ctx2.shell2bf();
-    const auto& sh2bf3 = ctx3.shell2bf();
-    const std::size_t bf1_base = sh2bf1[static_cast<std::size_t>(s1_begin)];
-    const std::size_t bf2_base = sh2bf2[static_cast<std::size_t>(s2_begin)];
-    const std::size_t bf3_base = sh2bf3[static_cast<std::size_t>(s3_begin)];
-
-    const bool single_pass = out_is_device || (total_elems <= kMaxDfDeviceDoubles);
-
-    int cur_s1 = s1_begin;
-    while (cur_s1 < s1_end) {
-        int next_s1 = s1_end;
-        if (!single_pass) {
-            next_s1 = cur_s1 + 1;
-            while (next_s1 < s1_end) {
-                const std::size_t rows1 = ctx1.shell_range_nbf(cur_s1, next_s1 + 1);
-                if (nsets * rows1 * n23 > kMaxDfDeviceDoubles) break;
-                ++next_s1;
-            }
-        }
-
-        const std::size_t chunk_n1 = ctx1.shell_range_nbf(cur_s1, next_s1);
-        const std::size_t chunk_vol = chunk_n1 * n23;
-        const std::size_t chunk_total = nsets * chunk_vol;
-        const std::size_t bf1_chunk_base = sh2bf1[static_cast<std::size_t>(cur_s1)];
-
-        const int obs1_beg = is_xs_xx ? s2_begin : cur_s1;
-        const int obs1_end = is_xs_xx ? s2_end : next_s1;
-        const int obs2_beg = is_xs_xx ? s3_begin : s2_begin;
-        const int obs2_end = is_xs_xx ? s3_end : s2_end;
-        const int aux_beg = is_xs_xx ? cur_s1 : s3_begin;
-        const int aux_end = is_xs_xx ? next_s1 : s3_end;
-
-        const std::size_t bf_obs1_base = is_xs_xx ? bf2_base : bf1_chunk_base;
-        const std::size_t bf_obs2_base = is_xs_xx ? bf3_base : bf2_base;
-        const std::size_t bf_aux_base = is_xs_xx ? bf1_chunk_base : bf3_base;
-        const auto& obs_sh2bf = obs_basis.shell2bf();
-        const auto& aux_sh2bf = aux_basis.shell2bf();
-        const auto& obs_host_shells = obs_basis.shells();
-
-        const bool use_pair_sym = (deriv == 0) && single_pass;
-        const int ov_begin = std::max(obs1_beg, obs2_beg);
-        const int ov_end = std::min(obs1_end, obs2_end);
+    const std::size_t n23 = shape.n2 * shape.n3;
+    const Df3cShellRange range2 = make_df3c_shell_range(obs_basis, s2_begin, s2_end);
+    const Df3cShellRange range3 = make_df3c_shell_range(basis3, s3_begin, s3_end);
+    std::size_t row0 = 0;
+    for (int s1 = s1_begin; s1 < s1_end;) {
+        const int next_s1 = ctx.single_pass
+            ? s1_end
+            : find_df3c_chunk_end(basis1, s1, s1_end, shape.nsets * n23);
+        const Df3cShellRange range1 = make_df3c_shell_range(basis1, s1, next_s1);
+        Df3cBlockChunk chunk;
+        chunk.aux = aux_on_bra ? range1 : range3;
+        chunk.obs1 = aux_on_bra ? range2 : range1;
+        chunk.obs2 = aux_on_bra ? range3 : range2;
+        chunk.row0 = row0;
+        chunk.n1 = basis1.shell_range_nbf(s1, next_s1);
+        chunk.set_elems = chunk.n1 * n23;
 
         GpuScratchScope chunk_scope(ws_impl.scratch_arena, stream);
-        double* d_dst = nullptr;
+        const std::size_t chunk_elems = shape.nsets * chunk.set_elems;
         if (out_is_device) {
-            d_dst = out_or_d_out;
+            chunk.d_out = out_or_d_out;
             LIBAOINT_CUDA_CHECK(
-                cudaMemsetAsync(d_dst, 0, chunk_total * sizeof(double), stream));
+                cudaMemsetAsync(chunk.d_out, 0, chunk_elems * sizeof(double), stream));
         } else {
-            d_dst = chunk_scope.zero<double>(chunk_total);
+            chunk.d_out = chunk_scope.zero<double>(chunk_elems);
         }
 
-        if (deriv == 0) {
-            // Fast O(N_aux + N_obs^2) host bucketed candidate setup + 2D device-screened
-            // tiled Hermite / low-L kernels (eliminates O(N_aux * N_obs^2) host task loop!).
-            const bool has_sb_d0 = (eff_cutoff > 0.0 && sb != nullptr && sb->has_aux());
-            const GpuD0ScreenMode scr_mode =
-                has_sb_d0 ? GpuD0ScreenMode::schwarz
-                          : (use_ln_scr ? GpuD0ScreenMode::ln_est : GpuD0ScreenMode::none);
-            const double scr_thresh =
-                has_sb_d0 ? eff_cutoff : (use_ln_scr ? ln_cut : 0.0);
-
-            std::array<std::vector<Df3cAuxCandD0>, 32> aux_bkt_vecs;
-            for (int sa = aux_beg; sa < aux_end; ++sa) {
-                const auto ia = static_cast<std::size_t>(sa);
-                const auto& sp = aux_cache.host_shells[ia];
-                if (sp.nprim_pairs <= 0) continue;
-
-                double sv = 0.0;
-                if (has_sb_d0) {
-                    sv = sb->aux_schwarz_norm(sa);
-                    if (!(sv * abs_ps > 0.0)) continue;
-                } else if (use_ln_scr) {
-                    sv = aux_ln_est[static_cast<std::size_t>(sa - aux_full_beg)];
-                    if (sv < ln_cut) continue;
-                }
-
-                Df3cAuxCandD0 ac{};
-                ac.aux_sh = sa;
-                ac.r_aux = static_cast<int>(aux_sh2bf[ia] - bf_aux_base);
-                ac.scr_val = sv;
-                const int b_id = sp.l * 4 + static_cast<int>(sp.axis_mode);
-                aux_bkt_vecs[static_cast<std::size_t>(b_id)].push_back(ac);
-            }
-
-            auto df_nprim_tier = [](int np) noexcept -> int {
-                if (np <= 1) return 0;
-                if (np <= 2) return 1;
-                if (np <= 4) return 2;
-                if (np <= 8) return 3;
-                return 4;
-            };
-
-            std::vector<Df3cAuxBucketD0> active_aux_bkts;
-            std::vector<Df3cAuxCandD0> flat_aux_cands;
-            flat_aux_cands.reserve(static_cast<std::size_t>(aux_end - aux_beg));
-            const auto* d_aux_host_shells = aux_cache.host_shells.data();
-            for (int b_id = 0; b_id < 32; ++b_id) {
-                auto& vec = aux_bkt_vecs[static_cast<std::size_t>(b_id)];
-                if (vec.empty()) continue;
-                if (vec.size() > 1) {
-                    std::stable_sort(
-                        vec.begin(), vec.end(),
-                        [&](const Df3cAuxCandD0& a, const Df3cAuxCandD0& b) noexcept {
-                            return df_nprim_tier(d_aux_host_shells[a.aux_sh].nprim_pairs) <
-                                   df_nprim_tier(d_aux_host_shells[b.aux_sh].nprim_pairs);
-                        });
-                }
-                double max_sv_aux = 0.0;
-                for (const auto& ac : vec) {
-                    if (ac.scr_val > max_sv_aux) max_sv_aux = ac.scr_val;
-                }
-                const int lp = b_id / 4;
-                const auto mode_p = static_cast<GpuAxisMode>(b_id % 4);
-                Df3cAuxBucketD0 info{};
-                info.lp = lp;
-                info.mode_p = mode_p;
-                info.dim_p = gpu_axis_output_dim(lp, mode_p);
-                info.offset = static_cast<int>(flat_aux_cands.size());
-                info.count = static_cast<int>(vec.size());
-                info.max_scr = max_sv_aux;
-                flat_aux_cands.insert(flat_aux_cands.end(), vec.begin(), vec.end());
-                active_aux_bkts.push_back(info);
-            }
-
-            if (!flat_aux_cands.empty()) {
-                std::vector<std::vector<Df3cObsPairCandD0>> obs_bkt_vecs(784);
-                std::vector<int> non_empty_obs_ids;
-                non_empty_obs_ids.reserve(32);
-
-                const bool use_post_sym_planes =
-                    is_xs_xx && use_pair_sym &&
-                    (obs1_beg == obs2_beg) && (obs1_end == obs2_end) &&
-                    (n2 == n3) && (n2 >= 64u) && (chunk_total >= (1u << 20));
-
-                const auto* d_obs_host_pairs = obs_cache.host_shell_pairs.data();
-                for (int o1 = obs1_beg; o1 < obs1_end; ++o1) {
-                    const auto io1 = static_cast<std::size_t>(o1);
-                    const int r_o1 = static_cast<int>(obs_sh2bf[io1] - bf_obs1_base);
-                    const bool o1_in_ov = use_pair_sym && (o1 >= ov_begin && o1 < ov_end);
-
-                    for (int o2 = obs2_beg; o2 < obs2_end; ++o2) {
-                        const bool both_in_ov = o1_in_ov && (o2 >= ov_begin && o2 < ov_end);
-                        if (both_in_ov && o2 > o1) continue;
-
-                        const int p_hi = std::max(o1, o2);
-                        const int p_lo = std::min(o1, o2);
-                        const std::size_t tri =
-                            static_cast<std::size_t>(p_hi) *
-                                (static_cast<std::size_t>(p_hi) + 1u) / 2u +
-                            static_cast<std::size_t>(p_lo);
-                        const int pair_idx = obs_cache.host_tri_to_pair_idx[tri];
-                        if (pair_idx < 0) continue;
-
-                        double sv = 0.0;
-                        if (has_sb_d0) {
-                            sv = d_obs_host_pairs[pair_idx].schwarz_norm;
-                            if (!(sv > 0.0)) continue;
-                        } else if (use_ln_scr) {
-                            sv = estimate_pair_ln_scr(
-                                obs_host_shells[io1],
-                                obs_host_shells[static_cast<std::size_t>(o2)],
-                                scr_method);
-                            if (sv < ln_cut) continue;
-                        }
-
-                        const auto io2 = static_cast<std::size_t>(o2);
-                        const bool emit_inline_mirror =
-                            both_in_ov && (o1 != o2) && !use_post_sym_planes;
-                        Df3cObsPairCandD0 oc{};
-                        oc.obs_pair_idx = pair_idx;
-                        oc.r_o1 = r_o1;
-                        oc.r_o2 = static_cast<int>(obs_sh2bf[io2] - bf_obs2_base);
-                        oc.mirror_r_o1 = emit_inline_mirror
-                            ? static_cast<int>(obs_sh2bf[io2] - bf_obs1_base)
-                            : -1;
-                        oc.mirror_r_o2 = emit_inline_mirror
-                            ? static_cast<int>(obs_sh2bf[io1] - bf_obs2_base)
-                            : -1;
-                        oc.swapped_obs = (o1 < o2) ? 1u : 0u;
-                        oc.scr_val = sv;
-
-                        const Shell& sh_hi = obs_host_shells[static_cast<std::size_t>(p_hi)];
-                        const Shell& sh_lo = obs_host_shells[static_cast<std::size_t>(p_lo)];
-                        const int l_hi = sh_hi.contr[0].l;
-                        const int l_lo = sh_lo.contr[0].l;
-                        const auto mode_hi = (l_hi <= 0)
-                            ? GpuAxisMode::xl_cartesian
-                            : (sh_hi.contr[0].pure
-                                   ? (obs_cache.cached_gaussian_shg ? GpuAxisMode::pure_gaussian
-                                                                    : GpuAxisMode::pure_standard)
-                                   : (obs_cache.cached_cart_norm ==
-                                              CartesianShellNormalization::uniform
-                                          ? GpuAxisMode::uniform_cartesian
-                                          : GpuAxisMode::xl_cartesian));
-                        const auto mode_lo = (l_lo <= 0)
-                            ? GpuAxisMode::xl_cartesian
-                            : (sh_lo.contr[0].pure
-                                   ? (obs_cache.cached_gaussian_shg ? GpuAxisMode::pure_gaussian
-                                                                    : GpuAxisMode::pure_standard)
-                                   : (obs_cache.cached_cart_norm ==
-                                              CartesianShellNormalization::uniform
-                                          ? GpuAxisMode::uniform_cartesian
-                                          : GpuAxisMode::xl_cartesian));
-
-                        const int key_hi = l_hi * 4 + static_cast<int>(mode_hi);
-                        const int key_lo = l_lo * 4 + static_cast<int>(mode_lo);
-                        const int b_id = key_hi * 28 + key_lo;
-                        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
-                        if (vec.empty()) non_empty_obs_ids.push_back(b_id);
-                        vec.push_back(oc);
-                    }
-                }
-
-                if (!non_empty_obs_ids.empty()) {
-                    std::sort(non_empty_obs_ids.begin(), non_empty_obs_ids.end());
-                    std::vector<Df3cObsBucketD0> active_obs_bkts;
-                    active_obs_bkts.reserve(non_empty_obs_ids.size());
-                    std::vector<Df3cObsPairCandD0> flat_obs_cands;
-
-                    for (const int b_id : non_empty_obs_ids) {
-                        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
-                        if (vec.size() > 1) {
-                            std::stable_sort(
-                                vec.begin(), vec.end(),
-                                [&](const Df3cObsPairCandD0& a,
-                                    const Df3cObsPairCandD0& b) noexcept {
-                                    return df_nprim_tier(
-                                               d_obs_host_pairs[a.obs_pair_idx].nprim_pairs) <
-                                           df_nprim_tier(
-                                               d_obs_host_pairs[b.obs_pair_idx].nprim_pairs);
-                                });
-                        }
-                        const int key_hi = b_id / 28;
-                        const int key_lo = b_id % 28;
-                        const int l_hi = key_hi / 4;
-                        const auto mode_hi = static_cast<GpuAxisMode>(key_hi % 4);
-                        const int l_lo = key_lo / 4;
-                        const auto mode_lo = static_cast<GpuAxisMode>(key_lo % 4);
-                        const int dim_cd_val =
-                            gpu_axis_output_dim(l_hi, mode_hi) *
-                            gpu_axis_output_dim(l_lo, mode_lo);
-                        const int ncart_cd_val = gpu_ncart(l_hi) * gpu_ncart(l_lo);
-
-                        auto emit_obs_sub = [&](std::size_t sbeg, std::size_t send) {
-                            if (sbeg >= send) return;
-                            Df3cObsBucketD0 info{};
-                            info.l_hi = l_hi;
-                            info.mode_hi = mode_hi;
-                            info.l_lo = l_lo;
-                            info.mode_lo = mode_lo;
-                            info.dim_cd = dim_cd_val;
-                            info.ncart_cd = ncart_cd_val;
-                            info.offset = static_cast<int>(flat_obs_cands.size());
-                            info.count = static_cast<int>(send - sbeg);
-                            int max_np = 0;
-                            double max_sv = 0.0;
-                            for (std::size_t idx = sbeg; idx < send; ++idx) {
-                                const auto& item = vec[idx];
-                                const int np = d_obs_host_pairs[item.obs_pair_idx].nprim_pairs;
-                                if (np > max_np) max_np = np;
-                                if (item.scr_val > max_sv) max_sv = item.scr_val;
-                            }
-                            info.max_nprim = max_np;
-                            info.max_scr = max_sv;
-                            flat_obs_cands.insert(
-                                flat_obs_cands.end(),
-                                vec.begin() + static_cast<std::ptrdiff_t>(sbeg),
-                                vec.begin() + static_cast<std::ptrdiff_t>(send));
-                            active_obs_bkts.push_back(info);
-                        };
-
-                        if (vec.size() >= 32u) {
-                            std::size_t cut1 = 0;
-                            while (cut1 < vec.size() &&
-                                   d_obs_host_pairs[vec[cut1].obs_pair_idx].nprim_pairs <= 1) {
-                                ++cut1;
-                            }
-                            std::size_t cut4 = cut1;
-                            while (cut4 < vec.size() &&
-                                   d_obs_host_pairs[vec[cut4].obs_pair_idx].nprim_pairs <= 4) {
-                                ++cut4;
-                            }
-                            if (cut1 >= 8u && cut1 < vec.size()) {
-                                emit_obs_sub(0u, cut1);
-                                if ((cut4 - cut1) >= 8u && (vec.size() - cut4) >= 4u) {
-                                    emit_obs_sub(cut1, cut4);
-                                    emit_obs_sub(cut4, vec.size());
-                                } else {
-                                    emit_obs_sub(cut1, vec.size());
-                                }
-                            } else if (cut4 >= 8u && (vec.size() - cut4) >= 4u) {
-                                emit_obs_sub(0u, cut4);
-                                emit_obs_sub(cut4, vec.size());
-                            } else {
-                                emit_obs_sub(0u, vec.size());
-                            }
-                        } else {
-                            emit_obs_sub(0u, vec.size());
-                        }
-                    }
-
-                    GpuScratchScope scratch(ws_impl.scratch_arena, stream);
-                    Df3cAuxCandD0* d_aux_cands =
-                        scratch.upload(flat_aux_cands.data(), flat_aux_cands.size());
-                    Df3cObsPairCandD0* d_obs_cands =
-                        scratch.upload(flat_obs_cands.data(), flat_obs_cands.size());
-
-                    launch_df3c_d0_bucket_pairs(
-                        ws_impl, scratch, active_aux_bkts, active_obs_bkts,
-                        d_aux_cands, d_obs_cands, is_xs_xx,
-                        /*skip_host_bucket_screen=*/false,
-                        scr_mode, abs_ps, scr_thresh,
-                        rsh, prescale, n2, n3, d_dst);
-
-                    if (use_post_sym_planes) {
-                        const int n_obs_i = static_cast<int>(n2);
-                        const int n_aux_i = static_cast<int>(chunk_n1);
-                        const int n_tiles = (n_obs_i + 31) / 32;
-                        const unsigned int n_tri_tiles =
-                            static_cast<unsigned int>(n_tiles * (n_tiles + 1) / 2);
-                        const unsigned int gy_sym = std::min<unsigned int>(
-                            65535u, static_cast<unsigned int>(n_aux_i));
-                        if (n_tri_tiles > 0u && gy_sym > 0u) {
-                            df_3c_symmetrize_lower_to_upper_kernel<<<
-                                dim3(n_tri_tiles, gy_sym), dim3(32u, 8u), 0, stream>>>(
-                                d_dst, n_obs_i, n_aux_i, n_tiles);
-                            LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                        }
-                    }
-                }
-            }
+        if (ev.deriv_order() == 0) {
+            launch_df3c_block_d0_chunk(ctx, chunk);
         } else {
             launch_df3c_block_deriv_chunk_gpu(
-                deriv, is_xs_xx, aux_basis, obs_basis,
-                aux_beg, aux_end, aux_full_beg,
-                obs1_beg, obs1_end, obs2_beg, obs2_end,
-                bf_aux_base, bf_obs1_base, bf_obs2_base,
-                sb, scr_method, use_ln_scr, eff_cutoff, ln_cut,
-                aux_ln_est.empty() ? nullptr : aux_ln_est.data(),
-                rsh, prescale, n2, n3, chunk_vol, d_dst, ws);
+                ev.deriv_order(), aux_on_bra, aux_basis, obs_basis,
+                chunk.aux.begin, chunk.aux.end, ctx.aux_begin,
+                chunk.obs1.begin, chunk.obs1.end, chunk.obs2.begin, chunk.obs2.end,
+                chunk.aux.bf_base, chunk.obs1.bf_base, chunk.obs2.bf_base,
+                ctx.sb, ev.screening_method(), ctx.use_ln_scr, ctx.eff_cutoff, ctx.ln_cut,
+                ctx.aux_ln_est.data(),
+                rsh, prescale, shape.n2, shape.n3, chunk.set_elems, chunk.d_out, ws);
         }
 
-        if (!out_is_device) {
-            const std::size_t r1_dst_off = (bf1_chunk_base - bf1_base) * n23;
-            if (single_pass) {
-                chunk_scope.copy_d2h(out_or_d_out, d_dst, chunk_total);
-            } else {
-                for (std::size_t set = 0; set < nsets; ++set) {
-                    chunk_scope.copy_d2h(
-                        out_or_d_out + set * vol + r1_dst_off,
-                        d_dst + set * chunk_vol,
-                        chunk_vol);
-                }
-            }
-            LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
-        }
-
-        cur_s1 = next_s1;
+        if (!out_is_device) copy_df3c_chunk_to_host(ctx, chunk, chunk_scope, out_or_d_out);
+        row0 += chunk.n1;
+        s1 = next_s1;
     }
 }
 
@@ -966,65 +1113,26 @@ void eval_df3c_block_d0_strip_to_device(
 
     const bool has_sb_d0 =
         use_sb && (eff_cutoff > 0.0) && (sb != nullptr) && sb->has_aux();
-    const bool have_dev_l1 = has_sb_d0 && (host_c_shell_l1 == nullptr) && (dev_c_shell_l1 != nullptr);
-    const GpuD0ScreenMode scr_mode =
-        has_sb_d0 ? GpuD0ScreenMode::schwarz : GpuD0ScreenMode::none;
-    const double scr_thresh = has_sb_d0 ? eff_cutoff : 0.0;
+    // The factors of the MO coefficients are known only on the device, so that the host can
+    // neither sort nor screen by the bounds of the orbital pairs.
+    const bool have_dev_l1 =
+        has_sb_d0 && (host_c_shell_l1 == nullptr) && (dev_c_shell_l1 != nullptr);
+    const Df3cScreeningD0 scr{
+        has_sb_d0 ? GpuD0ScreenMode::schwarz : GpuD0ScreenMode::none,
+        abs_ps,
+        has_sb_d0 ? eff_cutoff : 0.0};
+    auto larger_scr_val = [](const auto& a, const auto& b) noexcept {
+        return a.scr_val > b.scr_val;
+    };
 
-    const auto& aux_sh2bf = aux_basis.shell2bf();
+    Df3cAuxGroupsD0 aux_groups = collect_df3c_aux_cands(
+        aux_basis, aux_cache, make_df3c_shell_range(aux_basis, aux_sh_begin, aux_sh_end),
+        scr, sb, /*ln_est=*/nullptr);
+    const Df3cAuxListD0 aux = make_df3c_aux_list(aux_groups, larger_scr_val);
+    if (aux.cands.empty()) return;
+
     const auto& obs_sh2bf = obs_basis.shell2bf();
-    const std::size_t bf_aux_base = aux_sh2bf[static_cast<std::size_t>(aux_sh_begin)];
-
-    std::array<std::vector<Df3cAuxCandD0>, 32> aux_bkt_vecs;
-    for (int sa = aux_sh_begin; sa < aux_sh_end; ++sa) {
-        const auto ia = static_cast<std::size_t>(sa);
-        const auto& sp = aux_cache.host_shells[ia];
-        if (sp.nprim_pairs <= 0) continue;
-
-        double sv = 0.0;
-        if (has_sb_d0) {
-            sv = sb->aux_schwarz_norm(sa);
-            if (!(sv * abs_ps > 0.0)) continue;
-        }
-        Df3cAuxCandD0 ac{};
-        ac.aux_sh = sa;
-        ac.r_aux = static_cast<int>(aux_sh2bf[ia] - bf_aux_base);
-        ac.scr_val = sv;
-        const int b_id = sp.l * 4 + static_cast<int>(sp.axis_mode);
-        aux_bkt_vecs[static_cast<std::size_t>(b_id)].push_back(ac);
-    }
-
-    std::vector<Df3cAuxBucketD0> active_aux_bkts;
-    std::vector<Df3cAuxCandD0> flat_aux_cands;
-    flat_aux_cands.reserve(static_cast<std::size_t>(aux_sh_end - aux_sh_begin));
-    for (int b_id = 0; b_id < 32; ++b_id) {
-        auto& vec = aux_bkt_vecs[static_cast<std::size_t>(b_id)];
-        if (vec.empty()) continue;
-        if (has_sb_d0 && vec.size() > 1) {
-            std::stable_sort(
-                vec.begin(), vec.end(),
-                [](const Df3cAuxCandD0& a, const Df3cAuxCandD0& b) noexcept {
-                    return a.scr_val > b.scr_val;
-                });
-        }
-        const int lp = b_id / 4;
-        const auto mode_p = static_cast<GpuAxisMode>(b_id % 4);
-        Df3cAuxBucketD0 info{};
-        info.lp = lp;
-        info.mode_p = mode_p;
-        info.dim_p = gpu_axis_output_dim(lp, mode_p);
-        info.offset = static_cast<int>(flat_aux_cands.size());
-        info.count = static_cast<int>(vec.size());
-        info.max_scr = vec.front().scr_val;
-        flat_aux_cands.insert(flat_aux_cands.end(), vec.begin(), vec.end());
-        active_aux_bkts.push_back(info);
-    }
-    if (flat_aux_cands.empty()) return;
-
-    std::vector<std::vector<Df3cObsPairCandD0>> obs_bkt_vecs(784);
-    std::vector<int> non_empty_obs_ids;
-    non_empty_obs_ids.reserve(32);
-
+    Df3cObsGrouperD0 obs_grouper;
     const int num_obs_pairs = static_cast<int>(obs_cache.host_shell_pairs.size());
     for (int pair_idx = 0; pair_idx < num_obs_pairs; ++pair_idx) {
         const auto& kp = obs_cache.host_shell_pairs[static_cast<std::size_t>(pair_idx)];
@@ -1055,65 +1163,26 @@ void eval_df3c_block_d0_strip_to_device(
         oc.mirror_r_o2 = (o1 != o2) ? oc.r_o1 : -1;
         oc.swapped_obs = 0u;
         oc.scr_val = sv;
-
-        const int key_hi = s_hi.l * 4 + static_cast<int>(s_hi.axis_mode);
-        const int key_lo = s_lo.l * 4 + static_cast<int>(s_lo.axis_mode);
-        const int b_id = key_hi * 28 + key_lo;
-        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
-        if (vec.empty()) non_empty_obs_ids.push_back(b_id);
-        vec.push_back(oc);
+        obs_grouper.add(s_hi, s_lo, oc);
     }
-    if (non_empty_obs_ids.empty()) return;
 
-    std::sort(non_empty_obs_ids.begin(), non_empty_obs_ids.end());
-    std::vector<Df3cObsBucketD0> active_obs_bkts;
-    active_obs_bkts.reserve(non_empty_obs_ids.size());
-    std::vector<Df3cObsPairCandD0> flat_obs_cands;
-
-    for (const int b_id : non_empty_obs_ids) {
-        auto& vec = obs_bkt_vecs[static_cast<std::size_t>(b_id)];
-        if (has_sb_d0 && !have_dev_l1 && vec.size() > 1) {
-            std::stable_sort(
-                vec.begin(), vec.end(),
-                [](const Df3cObsPairCandD0& a, const Df3cObsPairCandD0& b) noexcept {
-                    return a.scr_val > b.scr_val;
-                });
+    Df3cObsListD0 obs;
+    for (auto& group : obs_grouper.take_groups()) {
+        auto& cands = group.cands;
+        if (has_sb_d0 && !have_dev_l1 && cands.size() > 1) {
+            std::stable_sort(cands.begin(), cands.end(), larger_scr_val);
         }
-        const int key_hi = b_id / 28;
-        const int key_lo = b_id % 28;
-        const int l_hi = key_hi / 4;
-        const auto mode_hi = static_cast<GpuAxisMode>(key_hi % 4);
-        const int l_lo = key_lo / 4;
-        const auto mode_lo = static_cast<GpuAxisMode>(key_lo % 4);
-
-        Df3cObsBucketD0 info{};
-        info.l_hi = l_hi;
-        info.mode_hi = mode_hi;
-        info.l_lo = l_lo;
-        info.mode_lo = mode_lo;
-        info.dim_cd =
-            gpu_axis_output_dim(l_hi, mode_hi) * gpu_axis_output_dim(l_lo, mode_lo);
-        info.ncart_cd = gpu_ncart(l_hi) * gpu_ncart(l_lo);
-        info.offset = static_cast<int>(flat_obs_cands.size());
-        info.count = static_cast<int>(vec.size());
-        int max_np = 0;
-        for (const auto& item : vec) {
-            const int np =
-                obs_cache.host_shell_pairs[static_cast<std::size_t>(item.obs_pair_idx)].nprim_pairs;
-            if (np > max_np) max_np = np;
-        }
-        info.max_nprim = max_np;
-        info.max_scr = have_dev_l1 ? std::numeric_limits<double>::infinity() : vec.front().scr_val;
-        flat_obs_cands.insert(flat_obs_cands.end(), vec.begin(), vec.end());
-        active_obs_bkts.push_back(info);
+        append_df3c_obs_bucket(
+            group.key, cands.data(), cands.data() + cands.size(), obs_cache.host_shell_pairs, obs);
     }
+    if (obs.cands.empty()) return;
 
     GpuScratchScope scratch(ws_impl.scratch_arena, stream);
-    Df3cAuxCandD0* d_aux_cands = scratch.upload(flat_aux_cands.data(), flat_aux_cands.size());
-    Df3cObsPairCandD0* d_obs_cands = scratch.upload(flat_obs_cands.data(), flat_obs_cands.size());
+    Df3cAuxCandD0* d_aux_cands = scratch.upload(aux.cands.data(), aux.cands.size());
+    Df3cObsPairCandD0* d_obs_cands = scratch.upload(obs.cands.data(), obs.cands.size());
 
     if (have_dev_l1) {
-        const unsigned int n_obs_u = static_cast<unsigned int>(flat_obs_cands.size());
+        const unsigned int n_obs_u = static_cast<unsigned int>(obs.cands.size());
         const unsigned int grid = (n_obs_u + 127u) / 128u;
         df_3c_scale_obs_cands_by_mo_l1_kernel<<<grid, 128u, 0, stream>>>(
             d_obs_cands, static_cast<int>(n_obs_u),
@@ -1122,10 +1191,10 @@ void eval_df3c_block_d0_strip_to_device(
     }
 
     launch_df3c_d0_bucket_pairs(
-        ws_impl, scratch, active_aux_bkts, active_obs_bkts,
+        ws_impl, scratch, aux.buckets, obs.buckets,
         d_aux_cands, d_obs_cands, /*aux_on_bra=*/true,
         /*skip_host_bucket_screen=*/have_dev_l1,
-        scr_mode, abs_ps, scr_thresh,
+        scr.mode, scr.abs_ps, scr.thresh,
         rsh, prescale, nbf, nbf, d_3c_strip);
 }
 
