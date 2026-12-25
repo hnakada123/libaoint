@@ -15,6 +15,7 @@
 #include "core/deriv4c_driver_common.hpp"
 #include "eri4c/deriv2_kernels.cuh"
 #include "eri4c/deriv2_hermite.hpp"
+#include "eri4c/eri4c_rys_core.cuh"
 #include "core/driver_common.hpp"
 #include "general_2body/general_2body_drivers.hpp"
 #include "eri4c/eri4c_drivers.hpp"
@@ -336,6 +337,7 @@ __global__ void deriv2_tier2_block_rys_kernel(
         const int nroots = (si.l + sj.l + sk.l + sl.l + 2) / 2 + 1;
         double my_hess[kMaxDeriv2KeptTri]{};
 
+        const Eri4cRysBlockCtx ctx{vrr_x, vrr_y, vrr_z, s_t2, s_pw, &s_total_roots};
         const GpuRysPreparedPair* bra_pp = prim_pairs + bp_entry.prim_pair_offset;
         const GpuRysPreparedPair* ket_pp = prim_pairs + kp_entry.prim_pair_offset;
 
@@ -348,54 +350,13 @@ __global__ void deriv2_tier2_block_rys_kernel(
                     kp.two_alpha_a, kp.two_alpha_b,
                 };
 
-                const double pqx = bp.center[0] - kp.center[0];
-                const double pqy = bp.center[1] - kp.center[1];
-                const double pqz = bp.center[2] - kp.center[2];
-                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-                const double rho = bp.zeta * kp.zeta * ex41;
-
-                if (threadIdx.x == 0) {
-                    const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-                    const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-                    s_total_roots = fill_rys_rsh_roots_device(
-                        nroots, T, rho, base_pref, rsh, tables, s_t2, s_pw);
-                }
-                __syncthreads();
-
-                const int tot_roots = s_total_roots;
-                const double ex41h = 0.5 * ex41;
-                const double b10t = bp.zeta * kp.half_inv * ex41;
-                const double bp01t = kp.zeta * bp.half_inv * ex41;
-                const double cx[3] = {
-                    bp.zeta * pqx * ex41,
-                    bp.zeta * pqy * ex41,
-                    bp.zeta * pqz * ex41,
-                };
-                const double cpx[3] = {
-                    kp.zeta * pqx * ex41,
-                    kp.zeta * pqy * ex41,
-                    kp.zeta * pqz * ex41,
-                };
-
-                for (int r = 0; r < tot_roots; ++r) {
-                    const double tr = s_t2[r];
-                    const double b00 = ex41h * tr;
-                    const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                    const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                    if (threadIdx.x < 3) {
-                        const int ax = static_cast<int>(threadIdx.x);
-                        double* dst_vrr = (ax == 0) ? vrr_x : ((ax == 1) ? vrr_y : vrr_z);
-                        const double seed = (ax == 1) ? s_pw[r] : 1.0;
-                        build_rys_vrr_1d_device(
-                            la_ext, lb_ext, lc_ext, ld_ext, seed,
-                            std::fma(cx[ax], tr, kp.minus_first[ax]),
-                            std::fma(cx[ax], tr, kp.minus_second[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_first[ax]),
-                            std::fma(-cpx[ax], tr, bp.minus_second[ax]),
-                            b10, b00, bp01, dst_vrr);
-                    }
-                    __syncthreads();
+                Eri4cRysRecursion rec;
+                Eri4cRysSlopes slopes;
+                const int total_roots = fill_eri4c_rys_prim_quartet_device<Eri4cRysArith::kDivSqrt>(
+                    bp, kp, nroots, rsh, tables, ctx, rec, slopes);
+                for (int r = 0; r < total_roots; ++r) {
+                    build_eri4c_rys_axes_device(
+                        ctx, r, {la_ext, lb_ext, lc_ext, ld_ext}, bp, kp, rec, slopes);
 
                     for (int idx = static_cast<int>(threadIdx.x);
                          idx < ncart4;

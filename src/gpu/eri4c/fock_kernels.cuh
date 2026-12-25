@@ -17,6 +17,7 @@
 #include "core/ph_wigner_transform.cuh"
 #include "core/rys_vrr_1d.cuh"
 #include "core/scatter_4c_fock.cuh"
+#include "eri4c/eri4c_rys_core.cuh"
 
 #include <cmath>
 #include <cstddef>
@@ -323,19 +324,20 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
     double Ix[kProdL1];
     double Iy[kProdL1];
     double Iz[kProdL1];
+    const Eri4cRysSerialCtx ctx{Ix, Iy, Iz, t2_arr, prefW_arr};
 
     for (int ib = 0; ib < bp_entry.nprim_pairs; ++ib) {
         const GpuRysPreparedPair bp = bra_pp[ib];
         for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
             const GpuRysPreparedPair kp = ket_pp[ik];
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
 
             if constexpr (La == 0 && Lb == 0 && Lc == 0 && Ld == 0) {
+                const double pqx = bp.center[0] - kp.center[0];
+                const double pqy = bp.center[1] - kp.center[1];
+                const double pqz = bp.center[2] - kp.center[2];
+                const double ex41 = 1.0 / (bp.zeta + kp.zeta);
+                const double rho = bp.zeta * kp.zeta * ex41;
+                const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
                 const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
                 if (rsh.has_full) {
                     eri0[0] = std::fma(
@@ -351,51 +353,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_scatter_tier1_quartet_device(
                     }
                 }
             } else {
-                const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-                const int total_roots = fill_rys_rsh_roots_device(
-                    kNRoots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-                const double ex41h = 0.5 * ex41;
-                const double b10t = bp.zeta * kp.half_inv * ex41;
-                const double bp01t = kp.zeta * bp.half_inv * ex41;
-                const double cx[3] = {
-                    bp.zeta * pqx * ex41,
-                    bp.zeta * pqy * ex41,
-                    bp.zeta * pqz * ex41,
-                };
-                const double cpx[3] = {
-                    kp.zeta * pqx * ex41,
-                    kp.zeta * pqy * ex41,
-                    kp.zeta * pqz * ex41,
-                };
-
+                Eri4cRysRecursion rec;
+                Eri4cRysSlopes slopes;
+                const int total_roots = fill_eri4c_rys_prim_quartet_device<Eri4cRysArith::kDivSqrt>(
+                    bp, kp, kNRoots, rsh, tables, ctx, rec, slopes);
                 for (int r = 0; r < total_roots; ++r) {
-                    const double tr = t2_arr[r];
-                    const double b00 = ex41h * tr;
-                    const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                    const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                    build_rys_vrr_1d_device(
-                        La, Lb, Lc, Ld, 1.0,
-                        std::fma(cx[0], tr, kp.minus_first[0]),
-                        std::fma(cx[0], tr, kp.minus_second[0]),
-                        std::fma(-cpx[0], tr, bp.minus_first[0]),
-                        std::fma(-cpx[0], tr, bp.minus_second[0]),
-                        b10, b00, bp01, Ix);
-                    build_rys_vrr_1d_device(
-                        La, Lb, Lc, Ld, prefW_arr[r],
-                        std::fma(cx[1], tr, kp.minus_first[1]),
-                        std::fma(cx[1], tr, kp.minus_second[1]),
-                        std::fma(-cpx[1], tr, bp.minus_first[1]),
-                        std::fma(-cpx[1], tr, bp.minus_second[1]),
-                        b10, b00, bp01, Iy);
-                    build_rys_vrr_1d_device(
-                        La, Lb, Lc, Ld, 1.0,
-                        std::fma(cx[2], tr, kp.minus_first[2]),
-                        std::fma(cx[2], tr, kp.minus_second[2]),
-                        std::fma(-cpx[2], tr, bp.minus_first[2]),
-                        std::fma(-cpx[2], tr, bp.minus_second[2]),
-                        b10, b00, bp01, Iz);
+                    build_eri4c_rys_axes_device(ctx, r, {La, Lb, Lc, Ld}, bp, kp, rec, slopes);
 
                     constexpr int s_j = La + 1;
                     constexpr int s_k = (Lb + 1) * s_j;
@@ -691,19 +654,9 @@ __device__ inline const double* eval_ph_cyl_quartet_block_device(
             __syncthreads();
 
             const int total_roots = sh.total_roots;
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
+            Eri4cRysRecursion rec;
+            Eri4cRysSlopes slopes;
+            eval_eri4c_rys_recursion_device(bp, kp, ex41, pqx, pqy, pqz, rec, slopes);
             const double kp_m1_x =
                 sh.rot[0][0] * kp.minus_first[0] +
                 sh.rot[0][1] * kp.minus_first[1] +
@@ -724,30 +677,29 @@ __device__ inline const double* eval_ph_cyl_quartet_block_device(
             for (int r = 0; r < total_roots; ++r) {
                 if (tid < 3) {
                     const double tr = sh.t2[r];
-                    const double b00 = ex41h * tr;
-                    const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                    const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
+                    const Eri4cRysRootCoeffs c =
+                        eval_eri4c_rys_root_coeffs_device(bp, kp, rec, tr);
                     if (tid == 0) {
                         build_rys_vrr_1d_ph_device(
                             mmax, 0, lc, ld, 1.0,
-                            std::fma(cx[0], tr, kp_m1_x),
-                            std::fma(cx[0], tr, kp_m2_x),
-                            -cpx[0] * tr, 0.0,
-                            b10, b00, bp01, Ix);
+                            std::fma(slopes.cx[0], tr, kp_m1_x),
+                            std::fma(slopes.cx[0], tr, kp_m2_x),
+                            -slopes.cpx[0] * tr, 0.0,
+                            c.b10, c.b00, c.bp01, Ix);
                     } else if (tid == 1) {
                         build_rys_vrr_1d_ph_device(
                             mmax, 0, nmax, 0, sh.prefW[r],
-                            cx[1] * tr, 0.0,
-                            -cpx[1] * tr, 0.0,
-                            b10, b00, bp01, Iy);
+                            slopes.cx[1] * tr, 0.0,
+                            -slopes.cpx[1] * tr, 0.0,
+                            c.b10, c.b00, c.bp01, Iy);
                     } else {
                         build_rys_vrr_1d_ph_device(
                             la, lb, lc, ld, 1.0,
-                            std::fma(cx[2], tr, kp_m1_z),
-                            std::fma(cx[2], tr, kp_m2_z),
-                            std::fma(-cpx[2], tr, bp_m1_z),
-                            std::fma(-cpx[2], tr, bp_m2_z),
-                            b10, b00, bp01, Iz);
+                            std::fma(slopes.cx[2], tr, kp_m1_z),
+                            std::fma(slopes.cx[2], tr, kp_m2_z),
+                            std::fma(-slopes.cpx[2], tr, bp_m1_z),
+                            std::fma(-slopes.cpx[2], tr, bp_m2_z),
+                            c.b10, c.b00, c.bp01, Iz);
                     }
                 }
                 __syncthreads();

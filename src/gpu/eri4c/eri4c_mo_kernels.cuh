@@ -15,7 +15,7 @@
 #include "core/ao_transform.cuh"
 #include "core/device_tables.cuh"
 #include "core/fock_types.cuh"
-#include "core/rys_vrr_1d.cuh"
+#include "eri4c/eri4c_rys_core.cuh"
 
 #include <cmath>
 #include <cstddef>
@@ -376,6 +376,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d1_serial_device(
     double t2_arr[2 * kGpuRysNMax];
     double prefW_arr[2 * kGpuRysNMax];
 
+    const Eri4cRysSerialCtx ctx{Ix, Iy, Iz, t2_arr, prefW_arr};
     const GpuRysPreparedPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
     const GpuRysPreparedPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
 
@@ -384,58 +385,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d1_serial_device(
         for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
             const GpuRysPreparedPair kp = ket_pp[ik];
             const double two_a[3] = {bp.two_alpha_a, bp.two_alpha_b, kp.two_alpha_a};
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
+            Eri4cRysRecursion rec;
+            Eri4cRysSlopes slopes;
+            const int total_roots = fill_eri4c_rys_prim_quartet_device<Eri4cRysArith::kDivSqrt>(
+                bp, kp, nroots, rsh, tables, ctx, rec, slopes);
             for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    std::fma(-cpx[0], tr, bp.minus_first[0]),
-                    std::fma(-cpx[0], tr, bp.minus_second[0]),
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    std::fma(-cpx[1], tr, bp.minus_first[1]),
-                    std::fma(-cpx[1], tr, bp.minus_second[1]),
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    std::fma(-cpx[2], tr, bp.minus_first[2]),
-                    std::fma(-cpx[2], tr, bp.minus_second[2]),
-                    b10, b00, bp01, Iz);
+                build_eri4c_rys_axes_device(ctx, r, {ea, eb, ec, ed}, bp, kp, rec, slopes);
 
                 int out_idx = 0;
                 for (int ia = 0; ia < na; ++ia) {
@@ -566,6 +521,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d2_serial_device(
     double t2_arr[2 * kGpuRysNMax];
     double prefW_arr[2 * kGpuRysNMax];
 
+    const Eri4cRysSerialCtx ctx{Ix, Iy, Iz, t2_arr, prefW_arr};
     const GpuRysPreparedPair* bra_pp = bra_prim_pairs + bp_entry.prim_pair_offset;
     const GpuRysPreparedPair* ket_pp = ket_prim_pairs + kp_entry.prim_pair_offset;
 
@@ -574,58 +530,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_4c_block_d2_serial_device(
         for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
             const GpuRysPreparedPair kp = ket_pp[ik];
             const double two_a[3] = {bp.two_alpha_a, bp.two_alpha_b, kp.two_alpha_a};
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
+            Eri4cRysRecursion rec;
+            Eri4cRysSlopes slopes;
+            const int total_roots = fill_eri4c_rys_prim_quartet_device<Eri4cRysArith::kDivSqrt>(
+                bp, kp, nroots, rsh, tables, ctx, rec, slopes);
             for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    std::fma(-cpx[0], tr, bp.minus_first[0]),
-                    std::fma(-cpx[0], tr, bp.minus_second[0]),
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    std::fma(-cpx[1], tr, bp.minus_first[1]),
-                    std::fma(-cpx[1], tr, bp.minus_second[1]),
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    ea, eb, ec, ed, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    std::fma(-cpx[2], tr, bp.minus_first[2]),
-                    std::fma(-cpx[2], tr, bp.minus_second[2]),
-                    b10, b00, bp01, Iz);
+                build_eri4c_rys_axes_device(ctx, r, {ea, eb, ec, ed}, bp, kp, rec, slopes);
 
                 int out_idx = 0;
                 for (int ia = 0; ia < na; ++ia) {
@@ -831,6 +741,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_4c_quarter1_serial_device(
     double t2_arr[2 * kGpuRysNMax];
     double prefW_arr[2 * kGpuRysNMax];
 
+    const Eri4cRysSerialCtx ctx{Ix, Iy, Iz, t2_arr, prefW_arr};
     const GpuRysPreparedPair* bra_pp = prim_pairs + bp_entry.prim_pair_offset;
     const GpuRysPreparedPair* ket_pp = prim_pairs + kp_entry.prim_pair_offset;
 
@@ -838,58 +749,12 @@ LIBAOINT_GPU_HOST_DEVICE inline void contract_4c_quarter1_serial_device(
         const GpuRysPreparedPair bp = bra_pp[ib];
         for (int ik = 0; ik < kp_entry.nprim_pairs; ++ik) {
             const GpuRysPreparedPair kp = ket_pp[ik];
-            const double pqx = bp.center[0] - kp.center[0];
-            const double pqy = bp.center[1] - kp.center[1];
-            const double pqz = bp.center[2] - kp.center[2];
-            const double ex41 = 1.0 / (bp.zeta + kp.zeta);
-            const double rho = bp.zeta * kp.zeta * ex41;
-            const double base_pref = kGpuTwoPi52 * bp.pref * kp.pref * std::sqrt(ex41);
-            const double T = rho * (pqx * pqx + pqy * pqy + pqz * pqz);
-
-            const int total_roots = fill_rys_rsh_roots_device(
-                nroots, T, rho, base_pref, rsh, tables, t2_arr, prefW_arr);
-
-            const double ex41h = 0.5 * ex41;
-            const double b10t = bp.zeta * kp.half_inv * ex41;
-            const double bp01t = kp.zeta * bp.half_inv * ex41;
-            const double cx[3] = {
-                bp.zeta * pqx * ex41,
-                bp.zeta * pqy * ex41,
-                bp.zeta * pqz * ex41,
-            };
-            const double cpx[3] = {
-                kp.zeta * pqx * ex41,
-                kp.zeta * pqy * ex41,
-                kp.zeta * pqz * ex41,
-            };
-
+            Eri4cRysRecursion rec;
+            Eri4cRysSlopes slopes;
+            const int total_roots = fill_eri4c_rys_prim_quartet_device<Eri4cRysArith::kDivSqrt>(
+                bp, kp, nroots, rsh, tables, ctx, rec, slopes);
             for (int r = 0; r < total_roots; ++r) {
-                const double tr = t2_arr[r];
-                const double b00 = ex41h * tr;
-                const double b10 = std::fma(-b10t, tr, kp.half_inv);
-                const double bp01 = std::fma(-bp01t, tr, bp.half_inv);
-
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, 1.0,
-                    std::fma(cx[0], tr, kp.minus_first[0]),
-                    std::fma(cx[0], tr, kp.minus_second[0]),
-                    std::fma(-cpx[0], tr, bp.minus_first[0]),
-                    std::fma(-cpx[0], tr, bp.minus_second[0]),
-                    b10, b00, bp01, Ix);
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, prefW_arr[r],
-                    std::fma(cx[1], tr, kp.minus_first[1]),
-                    std::fma(cx[1], tr, kp.minus_second[1]),
-                    std::fma(-cpx[1], tr, bp.minus_first[1]),
-                    std::fma(-cpx[1], tr, bp.minus_second[1]),
-                    b10, b00, bp01, Iy);
-                build_rys_vrr_1d_device(
-                    la, lb, lc, ld, 1.0,
-                    std::fma(cx[2], tr, kp.minus_first[2]),
-                    std::fma(cx[2], tr, kp.minus_second[2]),
-                    std::fma(-cpx[2], tr, bp.minus_first[2]),
-                    std::fma(-cpx[2], tr, bp.minus_second[2]),
-                    b10, b00, bp01, Iz);
+                build_eri4c_rys_axes_device(ctx, r, {la, lb, lc, ld}, bp, kp, rec, slopes);
 
                 int out_idx = 0;
                 for (int ia = 0; ia < na; ++ia) {
