@@ -119,7 +119,8 @@ struct Df2cRshContext {
     double sb_scale = 1.0;
     bool use_sb = false;
 
-    void prepare(
+    // Operator scales, cutoff, and Schwarz bounds; leaves the GPU caches untouched.
+    void prepare_screening(
         const Evaluator& ev,
         const BasisContext& aux_basis,
         int deriv_order,
@@ -127,16 +128,14 @@ struct Df2cRshContext {
         double rsh_full,
         double rsh_erf,
         double rsh_omega,
-        bool allow_auto_sb,
-        GpuWorkspaceImpl& ws_impl)
+        bool allow_auto_sb)
     {
         rsh = GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
         prescale = ev.prescaled_by();
         abs_ps = std::abs(prescale);
         eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
 
-        const SchwarzBounds* ext_sb = ev.schwarz_bounds();
-        sb = ext_sb;
+        sb = ev.schwarz_bounds();
         sb_scale = 1.0;
         if (allow_auto_sb && sb == nullptr && eff_cutoff > 0.0 &&
             ev.screening_method() != ScreeningMethod::Invalid &&
@@ -152,7 +151,22 @@ struct Df2cRshContext {
                   ((deriv_order == 0) ? true
                    : ((deriv_order == 1) ? sb->has_aux_deriv1()
                                          : sb->has_aux_deriv2())));
+    }
 
+    void prepare(
+        const Evaluator& ev,
+        const BasisContext& aux_basis,
+        int deriv_order,
+        double cutoff,
+        double rsh_full,
+        double rsh_erf,
+        double rsh_omega,
+        bool allow_auto_sb,
+        GpuWorkspaceImpl& ws_impl)
+    {
+        prepare_screening(
+            ev, aux_basis, deriv_order, cutoff,
+            rsh_full, rsh_erf, rsh_omega, allow_auto_sb);
         ws_impl.aux_cache_a.prepare(
             aux_basis, ev.precision(),
             ev.cartesian_shell_normalization(),
@@ -172,7 +186,8 @@ struct Df3cRshContext {
     double sb_scale = 1.0;
     bool use_sb = false;
 
-    void prepare(
+    // Operator scales, cutoff, and Schwarz bounds; leaves the GPU caches untouched.
+    void prepare_screening(
         const Evaluator& ev,
         const BasisContext& aux_basis,
         const BasisContext& obs_basis,
@@ -181,16 +196,14 @@ struct Df3cRshContext {
         double rsh_full,
         double rsh_erf,
         double rsh_omega,
-        bool allow_auto_sb,
-        GpuWorkspaceImpl& ws_impl)
+        bool allow_auto_sb)
     {
         rsh = GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega);
         prescale = ev.prescaled_by();
         abs_ps = std::abs(prescale);
         eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
 
-        const SchwarzBounds* ext_sb = ev.schwarz_bounds();
-        sb = ext_sb;
+        sb = ev.schwarz_bounds();
         sb_scale = 1.0;
         if (allow_auto_sb && sb == nullptr && eff_cutoff > 0.0 &&
             ev.screening_method() != ScreeningMethod::Invalid &&
@@ -207,7 +220,23 @@ struct Df3cRshContext {
                    : ((deriv_order == 1)
                           ? (sb->has_deriv1() && sb->has_aux_deriv1())
                           : (sb->has_deriv2() && sb->has_aux_deriv2()))));
+    }
 
+    void prepare(
+        const Evaluator& ev,
+        const BasisContext& aux_basis,
+        const BasisContext& obs_basis,
+        int deriv_order,
+        double cutoff,
+        double rsh_full,
+        double rsh_erf,
+        double rsh_omega,
+        bool allow_auto_sb,
+        GpuWorkspaceImpl& ws_impl)
+    {
+        prepare_screening(
+            ev, aux_basis, obs_basis, deriv_order, cutoff,
+            rsh_full, rsh_erf, rsh_omega, allow_auto_sb);
         ws_impl.aux_cache_a.prepare(
             aux_basis, ev.precision(),
             ev.cartesian_shell_normalization(),
@@ -217,7 +246,7 @@ struct Df3cRshContext {
             obs_basis, ev.precision(),
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
-            ext_sb, /*auto_schwarz=*/nullptr,
+            ev.schwarz_bounds(), /*auto_schwarz=*/nullptr,
             rsh_full, rsh_erf, rsh_omega,
             ws_impl.stream, /*required_schwarz_deriv_order=*/0);
     }

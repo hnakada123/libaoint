@@ -780,37 +780,28 @@ void contract_3c_half_transform_deriv1_coord_range(
 
 // ===========================================================================
 // 3. Direct Bounded-VRAM RI-K 1st Nuclear Derivative Skeleton AO Matrices (`d1`)
+//
+//    Notation as for `contract_3c_ri_exchange_deriv1` in `libaoint/gpu/df.h`. The driver at
+//    the end loops over coordinate windows and MO blocks and calls for each of them
+//      - `load_rik_mo_block`: uploads the MO columns, partitions the aux basis,
+//      - `add_rik_deriv1_3c_term`: `B^{(x)} B_tilde_R^T + B_tilde_L B^{(x)T}`,
+//      - `add_rik_deriv1_2c_term`: `-B_tilde_L V^{(x)} B_tilde_R^T`.
 // ===========================================================================
 
-void contract_3c_ri_exchange_deriv1(
-    const Evaluator& ev_3c_d0,
-    const Evaluator& ev_3c_d1,
-    const Evaluator* ev_2c_d1,
-    const double* metric_inv_aux,
-    const double* C_mo,
-    std::size_t nmo,
-    double* K_deriv_out,
-    Workspace& ws,
-    double cutoff)
-{
-    (void)ev_3c_d0.nshellsets();
-    (void)ev_3c_d1.nshellsets();
-    if (ev_3c_d0.braket() != BraKet::xs_xx && ev_3c_d0.braket() != BraKet::xx_xs) {
-        throw std::logic_error(
-            "libaoint::gpu::contract_3c_ri_exchange_deriv1: "
-            "ev_3c_d0 requires BraKet::xs_xx or BraKet::xx_xs");
-    }
-    const bool is_xs = (ev_3c_d0.braket() == BraKet::xs_xx);
-    const BasisContext& aux = is_xs ? ev_3c_d0.bra_basis() : ev_3c_d0.ket_basis();
-    const BasisContext& obs = is_xs ? ev_3c_d0.ket_basis() : ev_3c_d0.bra_basis();
-    const int natoms = std::max(0, std::max(obs.natoms(), aux.natoms()));
-    contract_3c_ri_exchange_deriv1_coord_range(
-        ev_3c_d0, ev_3c_d1, ev_2c_d1,
-        0u, static_cast<std::size_t>(3 * natoms),
-        metric_inv_aux, C_mo, nmo, K_deriv_out, ws, cutoff);
-}
+namespace detail {
 
-void contract_3c_ri_exchange_deriv1_coord_range(
+namespace {
+
+struct RikDeriv1Meta {
+    const BasisContext* aux_basis = nullptr;
+    const BasisContext* obs_basis = nullptr;
+    std::size_t naux = 0;
+    std::size_t nbf = 0;
+    std::size_t nbf2 = 0;
+    std::size_t out_elems = 0;
+};
+
+RikDeriv1Meta validate_rik_deriv1_args(
     const Evaluator& ev_3c_d0,
     const Evaluator& ev_3c_d1,
     const Evaluator* ev_2c_d1,
@@ -819,12 +810,10 @@ void contract_3c_ri_exchange_deriv1_coord_range(
     const double* metric_inv_aux,
     const double* C_mo,
     std::size_t nmo,
-    double* K_deriv_out,
-    Workspace& ws,
+    const double* K_deriv_out,
     double cutoff)
 {
     constexpr const char* kCaller = "libaoint::gpu::contract_3c_ri_exchange_deriv1_coord_range";
-    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
 
     (void)ev_3c_d0.nshellsets();
     (void)ev_3c_d1.nshellsets();
@@ -888,231 +877,227 @@ void contract_3c_ri_exchange_deriv1_coord_range(
             std::string(kCaller) + ": coordinate range out of bounds");
     }
 
-    const std::size_t ncoords_sub = coord_end - coord_begin;
-    const std::size_t naux = aux_basis.nbf();
-    const std::size_t nbf = obs_basis.nbf();
-    const std::size_t nbf2 = detail::checked_mul_size(nbf, nbf, kCaller);
-    const std::size_t out_elems = detail::checked_mul_size(ncoords_sub, nbf2, kCaller);
-    const std::size_t naux2 = detail::checked_mul_size(naux, naux, kCaller);
-    const std::size_t c_elems = detail::checked_mul_size(nbf, nmo, kCaller);
+    RikDeriv1Meta meta;
+    meta.aux_basis = &aux_basis;
+    meta.obs_basis = &obs_basis;
+    meta.naux = aux_basis.nbf();
+    meta.nbf = obs_basis.nbf();
+    meta.nbf2 = checked_mul_size(meta.nbf, meta.nbf, kCaller);
+    meta.out_elems = checked_mul_size(coord_end - coord_begin, meta.nbf2, kCaller);
+    const std::size_t naux2 = checked_mul_size(meta.naux, meta.naux, kCaller);
+    const std::size_t c_elems = checked_mul_size(meta.nbf, nmo, kCaller);
 
-    detail::validate_host_finite(C_mo, c_elems, "C_mo", kCaller);
-    if (nmo > 0 && nbf > 0 && naux > 0) {
-        detail::validate_host_finite(metric_inv_aux, naux2, "metric_inv_aux", kCaller);
-    } else if (metric_inv_aux != nullptr && naux2 > 0) {
-        detail::validate_host_finite(metric_inv_aux, naux2, "metric_inv_aux", kCaller);
+    validate_host_finite(C_mo, c_elems, "C_mo", kCaller);
+    if (metric_inv_aux != nullptr || (nmo > 0 && meta.nbf > 0)) {
+        validate_host_finite(metric_inv_aux, naux2, "metric_inv_aux", kCaller);
     }
 
-    if (out_elems > 0) {
+    if (meta.out_elems > 0) {
         if (K_deriv_out == nullptr) {
             throw std::invalid_argument(std::string(kCaller) + ": null K_deriv_out buffer");
         }
-        if (detail::buffers_overlap(C_mo, c_elems, K_deriv_out, out_elems) ||
-            (metric_inv_aux != nullptr &&
-             detail::buffers_overlap(metric_inv_aux, naux2, K_deriv_out, out_elems))) {
+        if (buffers_overlap(C_mo, c_elems, K_deriv_out, meta.out_elems) ||
+            buffers_overlap(metric_inv_aux, naux2, K_deriv_out, meta.out_elems)) {
             throw std::invalid_argument(
                 std::string(kCaller) + ": input and K_deriv_out buffers must not overlap");
         }
-        std::fill_n(K_deriv_out, out_elems, 0.0);
     }
+    return meta;
+}
 
-    const bool zero_3c_0 = ev_3c_d0.is_zero_operator();
-    const bool zero_3c_1 = ev_3c_d1.is_zero_operator();
-    const bool zero_2c_1 = (ev_2c_d1 == nullptr) || ev_2c_d1->is_zero_operator();
+// Whether the Coulomb-family evaluator `ev` with the given scales has nonzero integrals.
+bool is_nonzero_rsh_evaluator(
+    const Evaluator& ev,
+    double rsh_full,
+    double rsh_erf,
+    double rsh_omega)
+{
+    return !ev.is_zero_operator() &&
+           !GpuRshParams::from_scales(rsh_full, rsh_erf, rsh_omega).is_zero() &&
+           std::abs(ev.prescaled_by()) > 0.0;
+}
 
-    double rf0 = 0.0, re0 = 0.0, rw0 = 0.0;
-    double rf1 = 0.0, re1 = 0.0, rw1 = 0.0;
-    double rf2 = 0.0, re2 = 0.0, rw2 = 0.0;
-    const bool nat_0 = ev_3c_d0.try_get_rsh_params(rf0, re0, rw0);
-    const bool nat_1 = ev_3c_d1.try_get_rsh_params(rf1, re1, rw1);
-    const bool nat_2 = (ev_2c_d1 == nullptr) || ev_2c_d1->try_get_rsh_params(rf2, re2, rw2);
+// Evaluators and screening data of one call, plus host buffers reused between launches.
+struct RikDeriv1Context {
+    Workspace& ws;
+    const Evaluator& ev_3c_d0;
+    const Evaluator& ev_3c_d1;
+    const BasisContext& aux_basis;
+    const BasisContext& obs_basis;
+    const double* metric_inv_aux;  // host `M[naux, naux]`
 
-    if (!nat_0 || !nat_1 || !nat_2) {
-        detail::general_contract_3c_ri_exchange_deriv1_coord_range_gpu(
-            ev_3c_d0, ev_3c_d1, ev_2c_d1,
-            coord_begin, coord_end, metric_inv_aux, C_mo, nmo, K_deriv_out, ws, cutoff);
-        return;
+    bool sym_metric = true;
+    bool same_3c_caches = true;  // `ev_3c_d0` and `ev_3c_d1` need the same aux/obs caches
+    Df3cRshContext scr_3c_d0{};
+    Df3cRshContext scr_3c_d1{};
+    Df2cRshContext scr_2c_d1{};
+
+    std::vector<double> host_m_tile{};
+    DfTaskWaveLauncher<Df2cTask> waves_2c{};
+};
+
+// Coordinates `[begin, end)` and their `K^{(x)}` accumulators `[end - begin, nbf, nbf]`.
+struct RikCoordWindow {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    double* d_K = nullptr;
+
+    std::size_t size() const noexcept { return end - begin; }
+
+    bool overlaps_atom(int atom) const noexcept
+    {
+        if (atom < 0) return false;
+        const auto x0 = static_cast<std::size_t>(3 * atom);
+        return x0 + 3u > begin && x0 < end;
     }
+};
 
-    if (out_elems == 0 || naux == 0 || nmo == 0 || zero_3c_0) return;
+// Device buffers of a quantity formed with `M` (`d_R`) and with `M^T` (`d_L`); both are the
+// same buffer if `M` is symmetric.
+struct RikSidePair {
+    double* d_R = nullptr;
+    double* d_L = nullptr;
+};
 
-    const detail::GpuRshParams rsh_0 = detail::GpuRshParams::from_scales(rf0, re0, rw0);
-    const detail::GpuRshParams rsh_1 = detail::GpuRshParams::from_scales(rf1, re1, rw1);
-    const detail::GpuRshParams rsh_2 =
-        (ev_2c_d1 != nullptr) ? detail::GpuRshParams::from_scales(rf2, re2, rw2)
-                              : detail::GpuRshParams{};
+// Block of `nmo` MO columns; `B_tilde` of an aux chunk has the shape `[nbf_chunk, nbf, nmo]`.
+struct RikMoBlock {
+    std::size_t nmo = 0;
+    std::size_t ld_row = 0;  // nbf * nmo
+    const double* d_C = nullptr;
+    std::vector<double> c_shell_l1;
+    std::vector<AuxChunkSpan> aux_chunks;
 
-    const double prescale_0 = ev_3c_d0.prescaled_by();
-    const double prescale_1 = ev_3c_d1.prescaled_by();
-    const double prescale_2 = (ev_2c_d1 != nullptr) ? ev_2c_d1->prescaled_by() : 0.0;
+    // If one chunk covers the whole aux basis, its `B_tilde` is built once for both terms.
+    RikSidePair kept_bt;
+    bool kept_bt_ready = false;
+};
 
-    if (rsh_0.is_zero() || !(std::abs(prescale_0) > 0.0)) return;
-    const bool need_3c_1 = !zero_3c_1 && !rsh_1.is_zero() && (std::abs(prescale_1) > 0.0);
-    const bool need_2c_1 =
-        (ev_2c_d1 != nullptr) && !zero_2c_1 && !rsh_2.is_zero() && (std::abs(prescale_2) > 0.0);
-    if (!need_3c_1 && !need_2c_1) return;
+// Loads `aux_cache_a` and `basis_cache` for `ev_3c_d0` or `ev_3c_d1`.
+void prepare_rik_deriv1_3c_caches(const RikDeriv1Context& ctx, const Evaluator& ev)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    double rsh_full = 0.0, rsh_erf = 0.0, rsh_omega = 0.0;
+    (void)ev.try_get_rsh_params(rsh_full, rsh_erf, rsh_omega);
+    const SchwarzBounds* ext_sb = ev.schwarz_bounds();
+    const int req_sb_deriv =
+        (ev.deriv_order() >= 1 && ext_sb != nullptr && ext_sb->has_deriv1()) ? 1 : 0;
+    ws_impl.aux_cache_a.prepare(
+        ctx.aux_basis, ev.precision(),
+        ev.cartesian_shell_normalization(),
+        ev.solid_harmonics_ordering(),
+        ws_impl.stream);
+    ws_impl.basis_cache.prepare(
+        ctx.obs_basis, ev.precision(),
+        ev.cartesian_shell_normalization(),
+        ev.solid_harmonics_ordering(),
+        ext_sb, /*auto_schwarz=*/nullptr,
+        rsh_full, rsh_erf, rsh_omega, ws_impl.stream, req_sb_deriv);
+}
 
-    const bool sym_metric = detail::is_exact_symmetric_host_matrix(metric_inv_aux, naux);
+RikSidePair alloc_rik_side_pair(bool sym_metric, std::size_t elems, GpuScratchScope& scope)
+{
+    RikSidePair buf;
+    buf.d_R = scope.alloc<double>(elems);
+    buf.d_L = sym_metric ? buf.d_R : scope.alloc<double>(elems);
+    return buf;
+}
 
-    const double cut_0 = (cutoff >= 0.0) ? cutoff : ev_3c_d0.precision();
-    const double cut_1 = (cutoff >= 0.0) ? cutoff : ev_3c_d1.precision();
-    const double cut_2 =
-        (ev_2c_d1 != nullptr) ? ((cutoff >= 0.0) ? cutoff : ev_2c_d1->precision()) : 0.0;
+// Uploads the MO columns `[m0, m0 + sub_nmo)` and partitions the aux basis into chunks.
+// Returns false if these columns are all zero.
+bool load_rik_mo_block(
+    const RikDeriv1Context& ctx,
+    const double* C_mo,
+    std::size_t nmo,
+    std::size_t m0,
+    std::size_t sub_nmo,
+    GpuScratchScope& mo_scope,
+    RikMoBlock& mo)
+{
+    const std::size_t nbf = ctx.obs_basis.nbf();
+    mo.nmo = sub_nmo;
+    mo.ld_row = nbf * sub_nmo;
+    mo.c_shell_l1 = compute_shell_mo_col_l1_max(ctx.obs_basis, C_mo, nmo, m0, m0 + sub_nmo);
+    double max_c = 0.0;
+    for (const double v : mo.c_shell_l1) max_c = std::max(max_c, v);
+    if (!(max_c > 0.0)) return false;
 
-    const SchwarzBounds* sb0 = ev_3c_d0.schwarz_bounds();
-    std::unique_ptr<SchwarzBounds> auto_sb0;
-    double sb0_scale = 1.0;
-    if (sb0 == nullptr && cut_0 > 0.0 &&
-        ev_3c_d0.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign(rsh_0)) {
-        auto_sb0 = detail::build_auto_3c_rsh_schwarz_bounds(
-            obs_basis, aux_basis, rsh_0, /*max_deriv_order=*/0,
-            ev_3c_d0.cartesian_shell_normalization(),
-            ev_3c_d0.solid_harmonics_ordering(),
-            sb0_scale);
-        sb0 = auto_sb0.get();
+    double* d_C_sub = mo_scope.alloc<double>(mo.ld_row);
+    slice_matrix_cols_to_device_ptr(
+        C_mo, /*src_is_device=*/false, nbf, nmo, m0, sub_nmo, d_C_sub, mo_scope.stream());
+    mo.d_C = d_C_sub;
+
+    mo.aux_chunks = partition_aux_chunks(ctx.aux_basis, mo.ld_row, kMaxRikAsymBtildeDoubles);
+    if (mo.aux_chunks.size() == 1u) {
+        mo.kept_bt = alloc_rik_side_pair(
+            ctx.sym_metric, mo.aux_chunks[0].nbf_chunk * mo.ld_row, mo_scope);
     }
-    const bool use_sb0 = (cut_0 > 0.0 && sb0 != nullptr && sb0->has_aux());
+    return true;
+}
 
-    const SchwarzBounds* sb1 = ev_3c_d1.schwarz_bounds();
-    std::unique_ptr<SchwarzBounds> auto_sb1;
-    double sb1_scale = 1.0;
-    if (need_3c_1 && sb1 == nullptr && cut_1 > 0.0 &&
-        ev_3c_d1.screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign(rsh_1)) {
-        auto_sb1 = detail::build_auto_3c_rsh_schwarz_bounds(
-            obs_basis, aux_basis, rsh_1, /*max_deriv_order=*/1,
-            ev_3c_d1.cartesian_shell_normalization(),
-            ev_3c_d1.solid_harmonics_ordering(),
-            sb1_scale);
-        sb1 = auto_sb1.get();
-    }
-    const bool use_sb1 =
-        (need_3c_1 && cut_1 > 0.0 && sb1 != nullptr && sb1->has_aux() &&
-         sb1->has_deriv1() && sb1->has_aux_deriv1());
-
-    const SchwarzBounds* sb2 = (ev_2c_d1 != nullptr) ? ev_2c_d1->schwarz_bounds() : nullptr;
-    std::unique_ptr<SchwarzBounds> auto_sb2;
-    double sb2_scale = 1.0;
-    if (need_2c_1 && sb2 == nullptr && cut_2 > 0.0 &&
-        ev_2c_d1->screening_method() != ScreeningMethod::Invalid &&
-        detail::rsh_is_definite_sign(rsh_2)) {
-        auto_sb2 = detail::build_auto_2c_rsh_schwarz_bounds(
-            aux_basis, rsh_2, /*max_deriv_order=*/1,
-            ev_2c_d1->cartesian_shell_normalization(),
-            ev_2c_d1->solid_harmonics_ordering(),
-            sb2_scale);
-        sb2 = auto_sb2.get();
-    }
-    const bool use_sb2 =
-        (need_2c_1 && cut_2 > 0.0 && sb2 != nullptr &&
-         sb2->has_aux() && sb2->has_aux_deriv1());
-
-    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
-    cudaStream_t stream = ws_impl.stream;
-
-    auto prepare_3c_caches = [&](const Evaluator& ev_ref, double rf, double re, double rw) {
-        ws_impl.aux_cache_a.prepare(
-            aux_basis, ev_ref.precision(),
-            ev_ref.cartesian_shell_normalization(),
-            ev_ref.solid_harmonics_ordering(),
-            stream);
-        const int req_sb_deriv =
-            (ev_ref.deriv_order() >= 1 &&
-             ev_ref.schwarz_bounds() != nullptr &&
-             ev_ref.schwarz_bounds()->has_deriv1())
-                ? 1
-                : 0;
-        ws_impl.basis_cache.prepare(
-            obs_basis, ev_ref.precision(),
-            ev_ref.cartesian_shell_normalization(),
-            ev_ref.solid_harmonics_ordering(),
-            ev_ref.schwarz_bounds(), /*auto_schwarz=*/nullptr,
-            rf, re, rw, stream, req_sb_deriv);
-    };
-
-    prepare_3c_caches(ev_3c_d0, rf0, re0, rw0);
-    if (ws_impl.basis_cache.host_shell_pairs.empty()) return;
-
-    if (need_2c_1) {
-        ws_impl.aux_cache_b.prepare(
-            aux_basis, ev_2c_d1->precision(),
-            ev_2c_d1->cartesian_shell_normalization(),
-            ev_2c_d1->solid_harmonics_ordering(),
-            stream);
-    }
-
-    const bool same_3c_cache_cfg =
-        (ev_3c_d0.precision() == ev_3c_d1.precision() &&
-         ev_3c_d0.cartesian_shell_normalization() == ev_3c_d1.cartesian_shell_normalization() &&
-         ev_3c_d0.solid_harmonics_ordering() == ev_3c_d1.solid_harmonics_ordering() &&
-         ev_3c_d0.schwarz_bounds() == ev_3c_d1.schwarz_bounds() &&
-         rf0 == rf1 && re0 == re1 && rw0 == rw1);
-
-    const auto& aux_sh2bf = aux_basis.shell2bf();
-    const std::size_t max_aux_sh_dim =
-        detail::max_aux_shell_size(aux_basis, 0, aux_basis.nshells());
-
-    const std::size_t coord_win_cap = std::max<std::size_t>(
-        1u, std::min(ncoords_sub, detail::kMaxRikD1WindowDoubles / std::max<std::size_t>(1u, nbf2)));
-
-    const std::size_t full_aux_plane = naux * nbf;
-    std::size_t mo_chunk_cap = nmo;
-    if (full_aux_plane > 0 && full_aux_plane <= detail::kMaxRikAsymBtildeDoubles) {
-        mo_chunk_cap = std::max<std::size_t>(
-            1u, std::min(nmo, detail::kMaxRikAsymBtildeDoubles / full_aux_plane));
-    } else {
-        const std::size_t min_plane = std::max<std::size_t>(1u, max_aux_sh_dim * nbf);
-        mo_chunk_cap = std::max<std::size_t>(
-            1u, std::min(nmo, detail::kMaxRikAsymBtildeDoubles / min_plane));
-    }
-
-    const detail::GpuMathTablesView tables_view = *ws_impl.tables;
-    const unsigned int max_sm_blocks =
-        static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
-
-    std::vector<double> host_m_tile;
-    detail::DfTaskWaveLauncher<detail::Df2cTask> waves_2c;
-
-    auto build_b_tilde_chunk = [&](const detail::AuxChunkSpan& ch_target,
-                                   const std::vector<detail::AuxChunkSpan>& all_chunks,
-                                   const std::vector<double>& c_sh_l1,
-                                   const double* d_C_sub,
-                                   std::size_t sub_nmo,
-                                   double* d_out_R,
-                                   double* d_out_L) {
-        if (!same_3c_cache_cfg) {
-            prepare_3c_caches(ev_3c_d0, rf0, re0, rw0);
+// Copies `M[P, Q]`, or `M[Q, P]` if `transposed`, for `P` in `[p_begin, p_begin + p_cnt)` and
+// `Q` in `ch_q` to the row-major `tile[P, Q]`.
+void copy_metric_tile(
+    const double* M,
+    std::size_t naux,
+    bool transposed,
+    std::size_t p_begin,
+    std::size_t p_cnt,
+    const AuxChunkSpan& ch_q,
+    std::vector<double>& tile)
+{
+    tile.resize(p_cnt * ch_q.nbf_chunk);
+    for (std::size_t pr = 0; pr < p_cnt; ++pr) {
+        const std::size_t p = p_begin + pr;
+        double* dst_row = tile.data() + pr * ch_q.nbf_chunk;
+        if (!transposed) {
+            std::copy_n(M + p * naux + ch_q.bf_begin, ch_q.nbf_chunk, dst_row);
+            continue;
         }
-        const std::size_t ld_row = nbf * sub_nmo;
-        const std::size_t p_tile_cap = std::max<std::size_t>(
-            1u,
-            std::min(detail::kRikMetricTileRows,
-                     detail::kMaxRikAsymBtildeDoubles / std::max<std::size_t>(1u, ld_row)));
+        for (std::size_t qr = 0; qr < ch_q.nbf_chunk; ++qr) {
+            dst_row[qr] = M[(ch_q.bf_begin + qr) * naux + p];
+        }
+    }
+}
 
-        for (std::size_t cq = 0; cq < all_chunks.size(); ++cq) {
-            detail::GpuScratchScope cq_scope(ws_impl.scratch_arena, stream);
-            const auto& ch_q = all_chunks[cq];
-            double* d_B_q = cq_scope.alloc<double>(ch_q.nbf_chunk * ld_row);
-            detail::eval_df3c_half_transform_chunk_to_device(
-                aux_basis, obs_basis, ch_q.sh_begin, ch_q.sh_end,
-                sb0, sb0_scale, use_sb0, cut_0,
-                c_sh_l1.data(), rsh_0, prescale_0, sub_nmo,
-                d_B_q, ws, d_C_sub);
+// Forms `B_tilde_R[P] = sum_Q M[P, Q] B[Q]` and, unless `M` is symmetric,
+// `B_tilde_L[P] = sum_Q M[Q, P] B[Q]` for the rows `P` of `ch_p`.
+void build_rik_b_tilde(
+    RikDeriv1Context& ctx,
+    const RikMoBlock& mo,
+    const AuxChunkSpan& ch_p,
+    const RikSidePair& bt)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    cudaStream_t stream = ws_impl.stream;
+    const std::size_t ld_row = mo.ld_row;
+    const Df3cRshContext& scr = ctx.scr_3c_d0;
 
-            const double beta = (cq > 0u) ? 1.0 : 0.0;
-            double* d_m_tile = cq_scope.alloc<double>(p_tile_cap * ch_q.nbf_chunk);
-            for (std::size_t p0 = 0; p0 < ch_target.nbf_chunk; p0 += p_tile_cap) {
-                const std::size_t p_cnt = std::min(p_tile_cap, ch_target.nbf_chunk - p0);
-                host_m_tile.resize(p_cnt * ch_q.nbf_chunk);
-                for (std::size_t pr = 0; pr < p_cnt; ++pr) {
-                    std::copy_n(
-                        metric_inv_aux + (ch_target.bf_begin + p0 + pr) * naux + ch_q.bf_begin,
-                        ch_q.nbf_chunk,
-                        host_m_tile.data() + pr * ch_q.nbf_chunk);
-                }
-                cq_scope.copy_h2d(d_m_tile, host_m_tile.data(), host_m_tile.size());
-                detail::launch_gpu_dgemm(
+    if (!ctx.same_3c_caches) prepare_rik_deriv1_3c_caches(ctx, ctx.ev_3c_d0);
+
+    const std::size_t p_tile_cap = std::max<std::size_t>(
+        1u, std::min(kRikMetricTileRows,
+                     kMaxRikAsymBtildeDoubles / std::max<std::size_t>(1u, ld_row)));
+
+    for (std::size_t cq = 0; cq < mo.aux_chunks.size(); ++cq) {
+        GpuScratchScope cq_scope(ws_impl.scratch_arena, stream);
+        const AuxChunkSpan& ch_q = mo.aux_chunks[cq];
+        double* d_B_q = cq_scope.alloc<double>(ch_q.nbf_chunk * ld_row);
+        eval_df3c_half_transform_chunk_to_device(
+            ctx.aux_basis, ctx.obs_basis, ch_q.sh_begin, ch_q.sh_end,
+            scr.sb, scr.sb_scale, scr.use_sb, scr.eff_cutoff,
+            mo.c_shell_l1.data(), scr.rsh, scr.prescale, mo.nmo,
+            d_B_q, ctx.ws, mo.d_C);
+
+        const double beta = (cq > 0u) ? 1.0 : 0.0;
+        double* d_m_tile = cq_scope.alloc<double>(p_tile_cap * ch_q.nbf_chunk);
+        for (std::size_t p0 = 0; p0 < ch_p.nbf_chunk; p0 += p_tile_cap) {
+            const std::size_t p_cnt = std::min(p_tile_cap, ch_p.nbf_chunk - p0);
+            auto accumulate_tile = [&](bool transposed, double* d_bt) {
+                copy_metric_tile(
+                    ctx.metric_inv_aux, ctx.aux_basis.nbf(), transposed,
+                    ch_p.bf_begin + p0, p_cnt, ch_q, ctx.host_m_tile);
+                cq_scope.copy_h2d(d_m_tile, ctx.host_m_tile.data(), ctx.host_m_tile.size());
+                launch_gpu_dgemm(
                     /*trans_a=*/false,
                     /*trans_b=*/false,
                     p_cnt, ld_row, ch_q.nbf_chunk,
@@ -1120,363 +1105,440 @@ void contract_3c_ri_exchange_deriv1_coord_range(
                     d_m_tile, ch_q.nbf_chunk,
                     d_B_q, ld_row,
                     beta,
-                    d_out_R + p0 * ld_row, ld_row,
+                    d_bt + p0 * ld_row, ld_row,
                     stream);
+            };
+            accumulate_tile(/*transposed=*/false, bt.d_R);
+            if (!ctx.sym_metric) accumulate_tile(/*transposed=*/true, bt.d_L);
+        }
+    }
+}
 
-                if (!sym_metric && d_out_L != nullptr) {
-                    for (std::size_t pr = 0; pr < p_cnt; ++pr) {
-                        const std::size_t gr = ch_target.bf_begin + p0 + pr;
-                        double* dst_row = host_m_tile.data() + pr * ch_q.nbf_chunk;
-                        for (std::size_t qr = 0; qr < ch_q.nbf_chunk; ++qr) {
-                            dst_row[qr] = metric_inv_aux[(ch_q.bf_begin + qr) * naux + gr];
-                        }
-                    }
-                    cq_scope.copy_h2d(d_m_tile, host_m_tile.data(), host_m_tile.size());
-                    detail::launch_gpu_dgemm(
+// Returns `B_tilde` of the aux chunk `ch`: the kept one, or a new one that lives in `scope`.
+RikSidePair get_rik_b_tilde(
+    RikDeriv1Context& ctx,
+    RikMoBlock& mo,
+    const AuxChunkSpan& ch,
+    GpuScratchScope& scope)
+{
+    const bool keep = (mo.aux_chunks.size() == 1u);
+    if (keep && mo.kept_bt_ready) return mo.kept_bt;
+    const RikSidePair bt = keep
+        ? mo.kept_bt
+        : alloc_rik_side_pair(ctx.sym_metric, ch.nbf_chunk * mo.ld_row, scope);
+    build_rik_b_tilde(ctx, mo, ch, bt);
+    mo.kept_bt_ready = keep;
+    return bt;
+}
+
+// `K^{(x)}[mu, nu] += sum_{P, m} (B^{(x)}[P, mu, m] * B_tilde_R[P, nu, m]
+//                              + B_tilde_L[P, mu, m] * B^{(x)}[P, nu, m])`
+void add_rik_deriv1_3c_term(
+    RikDeriv1Context& ctx,
+    const RikCoordWindow& win,
+    RikMoBlock& mo)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    cudaStream_t stream = ws_impl.stream;
+    const std::size_t nbf = ctx.obs_basis.nbf();
+    const std::size_t ld_row = mo.ld_row;
+    const Df3cRshContext& scr = ctx.scr_3c_d1;
+
+    for (const AuxChunkSpan& ch_p : mo.aux_chunks) {
+        GpuScratchScope cp_scope(ws_impl.scratch_arena, stream);
+        const RikSidePair bt = get_rik_b_tilde(ctx, mo, ch_p, cp_scope);
+        if (!ctx.same_3c_caches) prepare_rik_deriv1_3c_caches(ctx, ctx.ev_3c_d1);
+
+        const auto sub_chunks = partition_aux_chunks(
+            ctx.aux_basis, ch_p.sh_begin, ch_p.sh_end, ld_row, kMaxRikD1WindowDoubles);
+        for (const AuxChunkSpan& sub : sub_chunks) {
+            const std::size_t bt_off = (sub.bf_begin - ch_p.bf_begin) * ld_row;
+            const std::size_t step_nc = std::max<std::size_t>(
+                1u, std::min(win.size(),
+                             kMaxRikD1WindowDoubles /
+                                 std::max<std::size_t>(1u, sub.nbf_chunk * ld_row)));
+
+            for (std::size_t c0 = win.begin; c0 < win.end; c0 += step_nc) {
+                GpuScratchScope d1_scope(ws_impl.scratch_arena, stream);
+                const std::size_t c1 = std::min(win.end, c0 + step_nc);
+                const std::size_t nc = c1 - c0;
+                double* d_B_d1 = d1_scope.alloc<double>(nc * sub.nbf_chunk * ld_row);
+                eval_df3c_half_transform_deriv1_chunk_to_device(
+                    ctx.aux_basis, ctx.obs_basis,
+                    c0, c1, sub.sh_begin, sub.sh_end,
+                    scr.sb, scr.sb_scale, scr.use_sb, scr.eff_cutoff,
+                    mo.c_shell_l1.data(), scr.rsh, scr.prescale, mo.d_C, mo.nmo,
+                    d_B_d1, ctx.ws);
+
+                double* d_K = win.d_K + (c0 - win.begin) * nbf * nbf;
+                launch_gpu_rik_outer_accum(
+                    nc, sub.nbf_chunk, nbf,
+                    mo.nmo, 0u, mo.nmo, 0u, mo.nmo,
+                    +1.0,
+                    /*broadcast_a=*/false, /*broadcast_b=*/true,
+                    d_B_d1,
+                    bt.d_R + bt_off,
+                    d_K, stream);
+                launch_gpu_rik_outer_accum(
+                    nc, sub.nbf_chunk, nbf,
+                    mo.nmo, 0u, mo.nmo, 0u, mo.nmo,
+                    +1.0,
+                    /*broadcast_a=*/true, /*broadcast_b=*/false,
+                    bt.d_L + bt_off,
+                    d_B_d1,
+                    d_K, stream);
+            }
+        }
+    }
+}
+
+// Evaluates `d_G[ax, R, S] = d(R|S) / dR_ax` for `R` in `ch_r` and `S` in `ch_s`, skipping
+// shell pairs on one atom and pairs that do not contribute to `win`. If both ranges are the
+// same, each pair is evaluated once and mirrored with the opposite sign.
+// Returns false, leaving `d_G` untouched, if no pair remains.
+bool eval_rik_deriv1_2c_block(
+    RikDeriv1Context& ctx,
+    const RikCoordWindow& win,
+    const AuxChunkSpan& ch_r,
+    const AuxChunkSpan& ch_s,
+    double* d_G)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    cudaStream_t stream = ws_impl.stream;
+    const BasisContext& aux_basis = ctx.aux_basis;
+    const auto& aux_sh2bf = aux_basis.shell2bf();
+    const auto& aux_cache = ws_impl.aux_cache_b;
+    const Df2cRshContext& scr = ctx.scr_2c_d1;
+    const bool diag = (ch_r.sh_begin == ch_s.sh_begin && ch_r.sh_end == ch_s.sh_end);
+
+    DfTaskWaveLauncher<Df2cTask>& waves = ctx.waves_2c;
+    waves.clear();
+    for (int p = ch_r.sh_begin; p < ch_r.sh_end; ++p) {
+        const int atom_p = aux_basis.shell_atom(p);
+        const bool p_active = win.overlaps_atom(atom_p);
+        if (!diag && !p_active) continue;
+        const auto& sp = aux_cache.host_shells[static_cast<std::size_t>(p)];
+        if (sp.nprim_pairs <= 0) continue;
+        const int row_off =
+            static_cast<int>(aux_sh2bf[static_cast<std::size_t>(p)] - ch_r.bf_begin);
+
+        const int q_end = diag ? p : ch_s.sh_end;
+        for (int q = ch_s.sh_begin; q < q_end; ++q) {
+            const int atom_q = aux_basis.shell_atom(q);
+            if (atom_p == atom_q) continue;
+            if (!p_active && !win.overlaps_atom(atom_q)) continue;
+            const auto& sq = aux_cache.host_shells[static_cast<std::size_t>(q)];
+            if (sq.nprim_pairs <= 0) continue;
+            if (scr.use_sb) {
+                const double bnd = scr.sb->max_aux_pair_bound_d1(p, q);
+                if (bnd * scr.sb_scale * scr.abs_ps < scr.eff_cutoff) continue;
+            }
+            const int col_off =
+                static_cast<int>(aux_sh2bf[static_cast<std::size_t>(q)] - ch_s.bf_begin);
+            Df2cTask tk{};
+            tk.p = p;
+            tk.q = q;
+            tk.row_off = row_off;
+            tk.col_off = col_off;
+            tk.mirror_row_off = diag ? col_off : -1;
+            tk.mirror_col_off = diag ? row_off : -1;
+            if (sp.l + sq.l <= 3) {
+                waves.push_tier1(tk);
+            } else {
+                waves.push_tier2(tk);
+            }
+        }
+    }
+    if (waves.size() == 0) return false;
+
+    const GpuMathTablesView tables_view = *ws_impl.tables;
+    waves.flush(
+        ws_impl.scratch_arena, stream,
+        [&](const Df2cTask* d_t1, std::size_t n_t1, GpuScratchScope&) {
+            const unsigned int grid = static_cast<unsigned int>(
+                (n_t1 + static_cast<std::size_t>(kDfRikDeriv1Threads) - 1u) /
+                static_cast<std::size_t>(kDfRikDeriv1Threads));
+            df_2c_deriv1_slot0_tier1_kernel<<<grid, kDfRikDeriv1Threads, 0, stream>>>(
+                d_t1, static_cast<int>(n_t1),
+                aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
+                ch_r.nbf_chunk, ch_s.nbf_chunk,
+                scr.rsh, scr.prescale, tables_view, d_G);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        },
+        [&](const Df2cTask* d_t2, std::size_t n_t2, int, GpuScratchScope&) {
+            const unsigned int max_sm_blocks =
+                static_cast<unsigned int>(std::max(1, 4 * ws_impl.multi_processor_count));
+            const unsigned int grid = std::min(static_cast<unsigned int>(n_t2), max_sm_blocks);
+            df_2c_deriv1_slot0_tier2_kernel<<<grid, kDfRikDeriv1Threads, 0, stream>>>(
+                d_t2, static_cast<int>(n_t2),
+                aux_cache.d_shells.data(), aux_cache.d_prim_pairs.data(),
+                ch_r.nbf_chunk, ch_s.nbf_chunk,
+                scr.rsh, scr.prescale, tables_view, d_G);
+            LIBAOINT_CUDA_CHECK(cudaGetLastError());
+        });
+    return true;
+}
+
+// `K^{(x)}[mu, nu] -= sum_{R, m} (B_tilde_L[R, mu, m] * U_R[ax, R, nu, m]
+//                              + U_L[ax, R, mu, m] * B_tilde_R[R, nu, m])`
+// over the rows `R` of `ch_r` that belong to the atom of `x`.
+void scatter_rik_deriv1_2c_term(
+    const RikDeriv1Context& ctx,
+    const RikCoordWindow& win,
+    const RikMoBlock& mo,
+    const AuxChunkSpan& ch_r,
+    const RikSidePair& bt,
+    const RikSidePair& u)
+{
+    cudaStream_t stream = GpuInternalAccess::impl(ctx.ws).stream;
+    const BasisContext& aux_basis = ctx.aux_basis;
+    const std::size_t nbf = ctx.obs_basis.nbf();
+    const std::size_t u_plane = ch_r.nbf_chunk * mo.ld_row;
+
+    int sh0 = ch_r.sh_begin;
+    while (sh0 < ch_r.sh_end) {
+        const int atom = aux_basis.shell_atom(sh0);
+        int sh1 = sh0 + 1;
+        while (sh1 < ch_r.sh_end && aux_basis.shell_atom(sh1) == atom) ++sh1;
+        if (atom >= 0) {
+            const std::size_t bt_off =
+                (aux_basis.shell2bf()[static_cast<std::size_t>(sh0)] - ch_r.bf_begin) * mo.ld_row;
+            const std::size_t r_cnt = aux_basis.shell_range_nbf(sh0, sh1);
+            for (std::size_t ax = 0; ax < 3u; ++ax) {
+                const auto x = static_cast<std::size_t>(3 * atom) + ax;
+                if (x < win.begin || x >= win.end) continue;
+                const std::size_t u_off = ax * u_plane + bt_off;
+                double* d_Kx = win.d_K + (x - win.begin) * nbf * nbf;
+                launch_gpu_rik_outer_accum(
+                    1u, r_cnt, nbf,
+                    mo.nmo, 0u, mo.nmo, 0u, mo.nmo,
+                    -1.0,
+                    /*broadcast_a=*/false, /*broadcast_b=*/false,
+                    bt.d_L + bt_off,
+                    u.d_R + u_off,
+                    d_Kx, stream);
+                launch_gpu_rik_outer_accum(
+                    1u, r_cnt, nbf,
+                    mo.nmo, 0u, mo.nmo, 0u, mo.nmo,
+                    -1.0,
+                    /*broadcast_a=*/false, /*broadcast_b=*/false,
+                    u.d_L + u_off,
+                    bt.d_R + bt_off,
+                    d_Kx, stream);
+            }
+        }
+        sh0 = sh1;
+    }
+}
+
+// `K^{(x)} -= B_tilde_L V^{(x)} B_tilde_R^T` by way of
+// `U[ax, R] = sum_S d(R|S)/dR_ax * B_tilde[S]`.
+void add_rik_deriv1_2c_term(
+    RikDeriv1Context& ctx,
+    const RikCoordWindow& win,
+    RikMoBlock& mo)
+{
+    auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
+    cudaStream_t stream = ws_impl.stream;
+    const BasisContext& aux_basis = ctx.aux_basis;
+    const std::size_t max_aux_sh_dim = max_aux_shell_size(aux_basis, 0, aux_basis.nshells());
+    const std::size_t ld_row = mo.ld_row;
+
+    for (std::size_t cr = 0; cr < mo.aux_chunks.size(); ++cr) {
+        const AuxChunkSpan& ch_r = mo.aux_chunks[cr];
+        bool any_active_atom = false;
+        for (int p = ch_r.sh_begin; p < ch_r.sh_end && !any_active_atom; ++p) {
+            any_active_atom = win.overlaps_atom(aux_basis.shell_atom(p));
+        }
+        if (!any_active_atom) continue;
+
+        GpuScratchScope cr_scope(ws_impl.scratch_arena, stream);
+        const RikSidePair bt_r = get_rik_b_tilde(ctx, mo, ch_r, cr_scope);
+        const std::size_t u_plane = ch_r.nbf_chunk * ld_row;
+        RikSidePair u;
+        u.d_R = cr_scope.zero<double>(3u * u_plane);
+        u.d_L = ctx.sym_metric ? u.d_R : cr_scope.zero<double>(3u * u_plane);
+
+        const std::size_t s_naux_cap = std::max<std::size_t>(
+            max_aux_sh_dim,
+            kMaxRik2cBlockDoubles / std::max<std::size_t>(1u, 3u * ch_r.nbf_chunk));
+        for (std::size_t cs = 0; cs < mo.aux_chunks.size(); ++cs) {
+            GpuScratchScope cs_scope(ws_impl.scratch_arena, stream);
+            const AuxChunkSpan& ch_s = mo.aux_chunks[cs];
+            const RikSidePair bt_s =
+                (cs == cr) ? bt_r : get_rik_b_tilde(ctx, mo, ch_s, cs_scope);
+
+            const auto sub_chunks = partition_aux_chunks(
+                aux_basis, ch_s.sh_begin, ch_s.sh_end, 1u, s_naux_cap);
+            for (const AuxChunkSpan& sub : sub_chunks) {
+                GpuScratchScope s_scope(ws_impl.scratch_arena, stream);
+                const std::size_t g_plane = ch_r.nbf_chunk * sub.nbf_chunk;
+                double* d_G = s_scope.zero<double>(3u * g_plane);
+                if (!eval_rik_deriv1_2c_block(ctx, win, ch_r, sub, d_G)) continue;
+
+                const std::size_t bt_off = (sub.bf_begin - ch_s.bf_begin) * ld_row;
+                auto accumulate_u = [&](std::size_t ax, const double* d_bt, double* d_u) {
+                    launch_gpu_dgemm(
                         /*trans_a=*/false,
                         /*trans_b=*/false,
-                        p_cnt, ld_row, ch_q.nbf_chunk,
+                        ch_r.nbf_chunk, ld_row, sub.nbf_chunk,
                         1.0,
-                        d_m_tile, ch_q.nbf_chunk,
-                        d_B_q, ld_row,
-                        beta,
-                        d_out_L + p0 * ld_row, ld_row,
+                        d_G + ax * g_plane, sub.nbf_chunk,
+                        d_bt + bt_off, ld_row,
+                        1.0,
+                        d_u + ax * u_plane, ld_row,
                         stream);
+                };
+                for (std::size_t ax = 0; ax < 3u; ++ax) {
+                    accumulate_u(ax, bt_s.d_R, u.d_R);
+                    if (!ctx.sym_metric) accumulate_u(ax, bt_s.d_L, u.d_L);
                 }
             }
         }
-    };
 
-    for (std::size_t c_beg = coord_begin; c_beg < coord_end; c_beg += coord_win_cap) {
+        scatter_rik_deriv1_2c_term(ctx, win, mo, ch_r, bt_r, u);
+    }
+}
+
+}  // namespace
+
+}  // namespace detail
+
+void contract_3c_ri_exchange_deriv1(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff)
+{
+    (void)ev_3c_d0.nshellsets();
+    (void)ev_3c_d1.nshellsets();
+    if (ev_3c_d0.braket() != BraKet::xs_xx && ev_3c_d0.braket() != BraKet::xx_xs) {
+        throw std::logic_error(
+            "libaoint::gpu::contract_3c_ri_exchange_deriv1: "
+            "ev_3c_d0 requires BraKet::xs_xx or BraKet::xx_xs");
+    }
+    const bool is_xs = (ev_3c_d0.braket() == BraKet::xs_xx);
+    const BasisContext& aux = is_xs ? ev_3c_d0.bra_basis() : ev_3c_d0.ket_basis();
+    const BasisContext& obs = is_xs ? ev_3c_d0.ket_basis() : ev_3c_d0.bra_basis();
+    const int natoms = std::max(0, std::max(obs.natoms(), aux.natoms()));
+    contract_3c_ri_exchange_deriv1_coord_range(
+        ev_3c_d0, ev_3c_d1, ev_2c_d1,
+        0u, static_cast<std::size_t>(3 * natoms),
+        metric_inv_aux, C_mo, nmo, K_deriv_out, ws, cutoff);
+}
+
+void contract_3c_ri_exchange_deriv1_coord_range(
+    const Evaluator& ev_3c_d0,
+    const Evaluator& ev_3c_d1,
+    const Evaluator* ev_2c_d1,
+    std::size_t coord_begin,
+    std::size_t coord_end,
+    const double* metric_inv_aux,
+    const double* C_mo,
+    std::size_t nmo,
+    double* K_deriv_out,
+    Workspace& ws,
+    double cutoff)
+{
+    auto& ws_impl = detail::GpuInternalAccess::impl(ws);
+    const detail::RikDeriv1Meta meta = detail::validate_rik_deriv1_args(
+        ev_3c_d0, ev_3c_d1, ev_2c_d1, coord_begin, coord_end,
+        metric_inv_aux, C_mo, nmo, K_deriv_out, cutoff);
+    const BasisContext& aux_basis = *meta.aux_basis;
+    const BasisContext& obs_basis = *meta.obs_basis;
+    const std::size_t nbf2 = meta.nbf2;
+    if (meta.out_elems > 0) std::fill_n(K_deriv_out, meta.out_elems, 0.0);
+
+    double rf0 = 0.0, re0 = 0.0, rw0 = 0.0;
+    double rf1 = 0.0, re1 = 0.0, rw1 = 0.0;
+    double rf2 = 0.0, re2 = 0.0, rw2 = 0.0;
+    const bool nat_0 = ev_3c_d0.try_get_rsh_params(rf0, re0, rw0);
+    const bool nat_1 = ev_3c_d1.try_get_rsh_params(rf1, re1, rw1);
+    const bool nat_2 = (ev_2c_d1 == nullptr) || ev_2c_d1->try_get_rsh_params(rf2, re2, rw2);
+    if (!nat_0 || !nat_1 || !nat_2) {
+        detail::general_contract_3c_ri_exchange_deriv1_coord_range_gpu(
+            ev_3c_d0, ev_3c_d1, ev_2c_d1,
+            coord_begin, coord_end, metric_inv_aux, C_mo, nmo, K_deriv_out, ws, cutoff);
+        return;
+    }
+
+    if (meta.out_elems == 0 || meta.naux == 0 || nmo == 0) return;
+    const bool need_3c_d1 = detail::is_nonzero_rsh_evaluator(ev_3c_d1, rf1, re1, rw1);
+    const bool need_2c_d1 =
+        (ev_2c_d1 != nullptr) && detail::is_nonzero_rsh_evaluator(*ev_2c_d1, rf2, re2, rw2);
+    if (!detail::is_nonzero_rsh_evaluator(ev_3c_d0, rf0, re0, rw0)) return;
+    if (!need_3c_d1 && !need_2c_d1) return;
+
+    detail::RikDeriv1Context ctx{ws, ev_3c_d0, ev_3c_d1, aux_basis, obs_basis, metric_inv_aux};
+    ctx.sym_metric = detail::is_exact_symmetric_host_matrix(metric_inv_aux, meta.naux);
+    ctx.same_3c_caches =
+        (ev_3c_d0.precision() == ev_3c_d1.precision() &&
+         ev_3c_d0.cartesian_shell_normalization() == ev_3c_d1.cartesian_shell_normalization() &&
+         ev_3c_d0.solid_harmonics_ordering() == ev_3c_d1.solid_harmonics_ordering() &&
+         ev_3c_d0.schwarz_bounds() == ev_3c_d1.schwarz_bounds() &&
+         rf0 == rf1 && re0 == re1 && rw0 == rw1);
+    ctx.scr_3c_d0.prepare_screening(
+        ev_3c_d0, aux_basis, obs_basis, /*deriv_order=*/0, cutoff,
+        rf0, re0, rw0, /*allow_auto_sb=*/true);
+    if (need_3c_d1) {
+        ctx.scr_3c_d1.prepare_screening(
+            ev_3c_d1, aux_basis, obs_basis, /*deriv_order=*/1, cutoff,
+            rf1, re1, rw1, /*allow_auto_sb=*/true);
+    }
+    if (need_2c_d1) {
+        ctx.scr_2c_d1.prepare_screening(
+            *ev_2c_d1, aux_basis, /*deriv_order=*/1, cutoff,
+            rf2, re2, rw2, /*allow_auto_sb=*/true);
+    }
+
+    detail::ScopedCudaDevice dev_guard(ws_impl.device_id);
+    cudaStream_t stream = ws_impl.stream;
+    detail::prepare_rik_deriv1_3c_caches(ctx, ev_3c_d0);
+    if (ws_impl.basis_cache.host_shell_pairs.empty()) return;
+    if (need_2c_d1) {
+        ws_impl.aux_cache_b.prepare(
+            aux_basis, ev_2c_d1->precision(),
+            ev_2c_d1->cartesian_shell_normalization(),
+            ev_2c_d1->solid_harmonics_ordering(),
+            stream);
+    }
+
+    const std::size_t coord_step = std::max<std::size_t>(
+        1u, std::min(coord_end - coord_begin, detail::kMaxRikD1WindowDoubles / nbf2));
+    // MO columns per block: `B_tilde` of the whole aux basis, or else of its largest shell,
+    // has to fit into `kMaxRikAsymBtildeDoubles`.
+    const std::size_t full_plane = meta.naux * meta.nbf;
+    const std::size_t bt_plane = (full_plane <= detail::kMaxRikAsymBtildeDoubles)
+        ? full_plane
+        : detail::max_aux_shell_size(aux_basis, 0, aux_basis.nshells()) * meta.nbf;
+    const std::size_t mo_step = std::max<std::size_t>(
+        1u, std::min(nmo, detail::kMaxRikAsymBtildeDoubles / bt_plane));
+
+    for (std::size_t c0 = coord_begin; c0 < coord_end; c0 += coord_step) {
         detail::GpuScratchScope win_scope(ws_impl.scratch_arena, stream);
-        const std::size_t c_end = std::min(coord_end, c_beg + coord_win_cap);
-        const std::size_t win_nc = c_end - c_beg;
-        double* d_K_win_base = win_scope.zero<double>(win_nc * nbf2);
+        detail::RikCoordWindow win;
+        win.begin = c0;
+        win.end = std::min(coord_end, c0 + coord_step);
+        win.d_K = win_scope.zero<double>(win.size() * nbf2);
 
-        for (std::size_t m0 = 0; m0 < nmo; m0 += mo_chunk_cap) {
+        for (std::size_t m0 = 0; m0 < nmo; m0 += mo_step) {
             detail::GpuScratchScope mo_scope(ws_impl.scratch_arena, stream);
-            const std::size_t sub_nmo = std::min(mo_chunk_cap, nmo - m0);
-            const std::size_t ld_row = nbf * sub_nmo;
-
-            const auto c_sh_l1 = detail::compute_shell_mo_col_l1_max(
-                obs_basis, C_mo, nmo, m0, m0 + sub_nmo);
-            double max_c = 0.0;
-            for (const double v : c_sh_l1) max_c = std::max(max_c, v);
-            if (!(max_c > 0.0)) continue;
-
-            double* d_C_sub = mo_scope.alloc<double>(nbf * sub_nmo);
-            detail::slice_matrix_cols_to_device_ptr(
-                C_mo, /*src_is_device=*/false, nbf, nmo, m0, sub_nmo, d_C_sub, stream);
-
-            const auto aux_chunks = detail::partition_aux_chunks(
-                aux_basis, ld_row, detail::kMaxRikAsymBtildeDoubles);
-            if (aux_chunks.empty()) continue;
-
-            const bool single_full_chunk = (aux_chunks.size() == 1u);
-            double* d_full_bt_R = nullptr;
-            double* d_full_bt_L = nullptr;
-            if (single_full_chunk) {
-                d_full_bt_R = mo_scope.alloc<double>(aux_chunks[0].nbf_chunk * ld_row);
-                d_full_bt_L = sym_metric
-                    ? d_full_bt_R
-                    : mo_scope.alloc<double>(aux_chunks[0].nbf_chunk * ld_row);
+            detail::RikMoBlock mo;
+            if (!detail::load_rik_mo_block(
+                    ctx, C_mo, nmo, m0, std::min(mo_step, nmo - m0), mo_scope, mo)) {
+                continue;
             }
-            bool full_btilde_cached = false;
-
-            if (need_3c_1) {
-                for (std::size_t cp = 0; cp < aux_chunks.size(); ++cp) {
-                    detail::GpuScratchScope cp_scope(ws_impl.scratch_arena, stream);
-                    const auto& ch_p = aux_chunks[cp];
-                    double* d_bt_R = single_full_chunk
-                        ? d_full_bt_R
-                        : cp_scope.alloc<double>(ch_p.nbf_chunk * ld_row);
-                    double* d_bt_L = single_full_chunk
-                        ? d_full_bt_L
-                        : (sym_metric ? d_bt_R
-                                      : cp_scope.alloc<double>(ch_p.nbf_chunk * ld_row));
-
-                    build_b_tilde_chunk(
-                        ch_p, aux_chunks, c_sh_l1, d_C_sub, sub_nmo, d_bt_R, d_bt_L);
-                    if (single_full_chunk) full_btilde_cached = true;
-
-                    if (!same_3c_cache_cfg) {
-                        prepare_3c_caches(ev_3c_d1, rf1, re1, rw1);
-                    }
-
-                    const auto sub_p_chunks = detail::partition_aux_chunks(
-                        aux_basis, ch_p.sh_begin, ch_p.sh_end,
-                        ld_row, detail::kMaxRikD1WindowDoubles);
-                    for (const auto& spc : sub_p_chunks) {
-                        const std::size_t p_rel_off = spc.bf_begin - ch_p.bf_begin;
-                        const std::size_t step_nc = std::max<std::size_t>(
-                            1u,
-                            std::min(win_nc,
-                                     detail::kMaxRikD1WindowDoubles /
-                                         std::max<std::size_t>(1u, spc.nbf_chunk * ld_row)));
-
-                        for (std::size_t sub_c0 = c_beg; sub_c0 < c_end; sub_c0 += step_nc) {
-                            detail::GpuScratchScope d1_scope(ws_impl.scratch_arena, stream);
-                            const std::size_t sub_c1 = std::min(c_end, sub_c0 + step_nc);
-                            const std::size_t nc_w = sub_c1 - sub_c0;
-                            double* d_B_d1 = d1_scope.alloc<double>(nc_w * spc.nbf_chunk * ld_row);
-                            detail::eval_df3c_half_transform_deriv1_chunk_to_device(
-                                aux_basis, obs_basis,
-                                sub_c0, sub_c1, spc.sh_begin, spc.sh_end,
-                                sb1, sb1_scale, use_sb1, cut_1,
-                                c_sh_l1.data(), rsh_1, prescale_1, d_C_sub, sub_nmo,
-                                d_B_d1, ws);
-
-                            double* d_K_win = d_K_win_base + (sub_c0 - c_beg) * nbf2;
-                            detail::launch_gpu_rik_outer_accum(
-                                nc_w, spc.nbf_chunk, nbf,
-                                sub_nmo, 0u, sub_nmo, 0u, sub_nmo,
-                                +1.0,
-                                /*broadcast_a=*/false, /*broadcast_b=*/true,
-                                d_B_d1,
-                                d_bt_R + p_rel_off * ld_row,
-                                d_K_win, stream);
-                            detail::launch_gpu_rik_outer_accum(
-                                nc_w, spc.nbf_chunk, nbf,
-                                sub_nmo, 0u, sub_nmo, 0u, sub_nmo,
-                                +1.0,
-                                /*broadcast_a=*/true, /*broadcast_b=*/false,
-                                d_bt_L + p_rel_off * ld_row,
-                                d_B_d1,
-                                d_K_win, stream);
-                        }
-                    }
-                }
-            }
-
-            if (need_2c_1) {
-                const auto& aux2_cache = ws_impl.aux_cache_b;
-                const double abs_ps2 = std::abs(prescale_2);
-
-                for (std::size_t cr = 0; cr < aux_chunks.size(); ++cr) {
-                    detail::GpuScratchScope cr_scope(ws_impl.scratch_arena, stream);
-                    const auto& ch_r = aux_chunks[cr];
-
-                    bool any_active_atom = false;
-                    for (int p = ch_r.sh_begin; p < ch_r.sh_end; ++p) {
-                        const int ap = aux_basis.shell_atom(p);
-                        if (ap < 0) continue;
-                        const auto c_lo = static_cast<std::size_t>(3 * ap);
-                        if (c_lo + 3u > c_beg && c_lo < c_end) {
-                            any_active_atom = true;
-                            break;
-                        }
-                    }
-                    if (!any_active_atom) continue;
-
-                    double* d_bt_R_r = single_full_chunk
-                        ? d_full_bt_R
-                        : cr_scope.alloc<double>(ch_r.nbf_chunk * ld_row);
-                    double* d_bt_L_r = single_full_chunk
-                        ? d_full_bt_L
-                        : (sym_metric ? d_bt_R_r
-                                      : cr_scope.alloc<double>(ch_r.nbf_chunk * ld_row));
-                    if (!(single_full_chunk && full_btilde_cached)) {
-                        build_b_tilde_chunk(
-                            ch_r, aux_chunks, c_sh_l1, d_C_sub, sub_nmo, d_bt_R_r, d_bt_L_r);
-                        if (single_full_chunk) full_btilde_cached = true;
-                    }
-
-                    const std::size_t u_plane = ch_r.nbf_chunk * ld_row;
-                    double* d_U_R = cr_scope.zero<double>(3u * u_plane);
-                    double* d_U_L = sym_metric ? d_U_R : cr_scope.zero<double>(3u * u_plane);
-
-                    const std::size_t max_naux_s_sub = std::max<std::size_t>(
-                        max_aux_sh_dim,
-                        detail::kMaxRik2cBlockDoubles /
-                            std::max<std::size_t>(1u, 3u * ch_r.nbf_chunk));
-
-                    for (std::size_t cs = 0; cs < aux_chunks.size(); ++cs) {
-                        detail::GpuScratchScope cs_scope(ws_impl.scratch_arena, stream);
-                        const auto& ch_s = aux_chunks[cs];
-                        double* d_bt_R_s = nullptr;
-                        double* d_bt_L_s = nullptr;
-                        if (cs == cr) {
-                            d_bt_R_s = d_bt_R_r;
-                            d_bt_L_s = d_bt_L_r;
-                        } else {
-                            d_bt_R_s = cs_scope.alloc<double>(ch_s.nbf_chunk * ld_row);
-                            d_bt_L_s = sym_metric
-                                ? d_bt_R_s
-                                : cs_scope.alloc<double>(ch_s.nbf_chunk * ld_row);
-                            build_b_tilde_chunk(
-                                ch_s, aux_chunks, c_sh_l1, d_C_sub, sub_nmo, d_bt_R_s, d_bt_L_s);
-                        }
-
-                        const auto s_sub_chunks = detail::partition_aux_chunks(
-                            aux_basis, ch_s.sh_begin, ch_s.sh_end, 1u, max_naux_s_sub);
-                        for (const auto& sc : s_sub_chunks) {
-                            detail::GpuScratchScope s_scope(ws_impl.scratch_arena, stream);
-                            const std::size_t s_rel_in_chunk = sc.bf_begin - ch_s.bf_begin;
-                            const bool diag_sub =
-                                (ch_r.sh_begin == sc.sh_begin && ch_r.sh_end == sc.sh_end);
-
-                            double* d_G_2c = s_scope.zero<double>(
-                                3u * ch_r.nbf_chunk * sc.nbf_chunk);
-
-                            waves_2c.clear();
-                            for (int p = ch_r.sh_begin; p < ch_r.sh_end; ++p) {
-                                const int ap = aux_basis.shell_atom(p);
-                                bool p_active = false;
-                                if (ap >= 0) {
-                                    const auto c_lo = static_cast<std::size_t>(3 * ap);
-                                    p_active = (c_lo + 3u > c_beg && c_lo < c_end);
-                                }
-                                if (!diag_sub && !p_active) continue;
-                                const auto& sp =
-                                    aux2_cache.host_shells[static_cast<std::size_t>(p)];
-                                if (sp.nprim_pairs <= 0) continue;
-                                const int row_off = static_cast<int>(
-                                    aux_sh2bf[static_cast<std::size_t>(p)] - ch_r.bf_begin);
-
-                                const int q_end = diag_sub ? p : sc.sh_end;
-                                for (int q = sc.sh_begin; q < q_end; ++q) {
-                                    const int aq = aux_basis.shell_atom(q);
-                                    if (ap == aq) continue;
-                                    bool q_active = false;
-                                    if (diag_sub && aq >= 0) {
-                                        const auto cq_lo = static_cast<std::size_t>(3 * aq);
-                                        q_active = (cq_lo + 3u > c_beg && cq_lo < c_end);
-                                    }
-                                    if (!p_active && !q_active) continue;
-                                    const auto& sq =
-                                        aux2_cache.host_shells[static_cast<std::size_t>(q)];
-                                    if (sq.nprim_pairs <= 0) continue;
-                                    if (use_sb2) {
-                                        const double bnd = sb2->max_aux_pair_bound_d1(p, q);
-                                        if (bnd * sb2_scale * abs_ps2 < cut_2) continue;
-                                    }
-                                    const int col_off = static_cast<int>(
-                                        aux_sh2bf[static_cast<std::size_t>(q)] - sc.bf_begin);
-                                    detail::Df2cTask tk{};
-                                    tk.p = p;
-                                    tk.q = q;
-                                    tk.row_off = row_off;
-                                    tk.col_off = col_off;
-                                    tk.mirror_row_off = diag_sub ? col_off : -1;
-                                    tk.mirror_col_off = diag_sub ? row_off : -1;
-                                    if (sp.l + sq.l <= 3) {
-                                        waves_2c.push_tier1(tk);
-                                    } else {
-                                        waves_2c.push_tier2(tk);
-                                    }
-                                }
-                            }
-
-                            if (waves_2c.size() > 0) {
-                                waves_2c.flush(
-                                    ws_impl.scratch_arena, stream,
-                                    [&](const detail::Df2cTask* d_t1, std::size_t n_t1,
-                                        detail::GpuScratchScope&) {
-                                        const unsigned int grid = static_cast<unsigned int>(
-                                            (n_t1 +
-                                             static_cast<std::size_t>(detail::kDfRikDeriv1Threads) - 1u) /
-                                            static_cast<std::size_t>(detail::kDfRikDeriv1Threads));
-                                        detail::df_2c_deriv1_slot0_tier1_kernel<<<
-                                            grid, detail::kDfRikDeriv1Threads, 0, stream>>>(
-                                            d_t1, static_cast<int>(n_t1),
-                                            aux2_cache.d_shells.data(),
-                                            aux2_cache.d_prim_pairs.data(),
-                                            ch_r.nbf_chunk, sc.nbf_chunk,
-                                            rsh_2, prescale_2, tables_view, d_G_2c);
-                                        LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                                    },
-                                    [&](const detail::Df2cTask* d_t2, std::size_t n_t2, int,
-                                        detail::GpuScratchScope&) {
-                                        const unsigned int grid = std::min(
-                                            static_cast<unsigned int>(n_t2), max_sm_blocks);
-                                        detail::df_2c_deriv1_slot0_tier2_kernel<<<
-                                            grid, detail::kDfRikDeriv1Threads, 0, stream>>>(
-                                            d_t2, static_cast<int>(n_t2),
-                                            aux2_cache.d_shells.data(),
-                                            aux2_cache.d_prim_pairs.data(),
-                                            ch_r.nbf_chunk, sc.nbf_chunk,
-                                            rsh_2, prescale_2, tables_view, d_G_2c);
-                                        LIBAOINT_CUDA_CHECK(cudaGetLastError());
-                                    });
-
-                                const std::size_t g_plane = ch_r.nbf_chunk * sc.nbf_chunk;
-                                for (std::size_t ax = 0; ax < 3u; ++ax) {
-                                    const double* d_G_ax = d_G_2c + ax * g_plane;
-                                    detail::launch_gpu_dgemm(
-                                        /*trans_a=*/false,
-                                        /*trans_b=*/false,
-                                        ch_r.nbf_chunk, ld_row, sc.nbf_chunk,
-                                        1.0,
-                                        d_G_ax, sc.nbf_chunk,
-                                        d_bt_R_s + s_rel_in_chunk * ld_row, ld_row,
-                                        1.0,
-                                        d_U_R + ax * u_plane, ld_row,
-                                        stream);
-                                    if (!sym_metric) {
-                                        detail::launch_gpu_dgemm(
-                                            /*trans_a=*/false,
-                                            /*trans_b=*/false,
-                                            ch_r.nbf_chunk, ld_row, sc.nbf_chunk,
-                                            1.0,
-                                            d_G_ax, sc.nbf_chunk,
-                                            d_bt_L_s + s_rel_in_chunk * ld_row, ld_row,
-                                            1.0,
-                                            d_U_L + ax * u_plane, ld_row,
-                                            stream);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    int run_sh0 = ch_r.sh_begin;
-                    while (run_sh0 < ch_r.sh_end) {
-                        const int ap = aux_basis.shell_atom(run_sh0);
-                        int run_sh1 = run_sh0 + 1;
-                        while (run_sh1 < ch_r.sh_end &&
-                               aux_basis.shell_atom(run_sh1) == ap) {
-                            ++run_sh1;
-                        }
-                        if (ap >= 0) {
-                            const std::size_t p_rel0 =
-                                aux_sh2bf[static_cast<std::size_t>(run_sh0)] - ch_r.bf_begin;
-                            const std::size_t p_cnt =
-                                aux_basis.shell_range_nbf(run_sh0, run_sh1);
-                            for (std::size_t ax = 0; ax < 3u; ++ax) {
-                                const auto x =
-                                    static_cast<std::size_t>(3 * ap) + ax;
-                                if (x < c_beg || x >= c_end) continue;
-                                double* d_Kx = d_K_win_base + (x - c_beg) * nbf2;
-                                const double* d_ur_slice =
-                                    d_U_R + ax * u_plane + p_rel0 * ld_row;
-                                const double* d_ul_slice =
-                                    d_U_L + ax * u_plane + p_rel0 * ld_row;
-                                detail::launch_gpu_rik_outer_accum(
-                                    1u, p_cnt, nbf,
-                                    sub_nmo, 0u, sub_nmo, 0u, sub_nmo,
-                                    -1.0,
-                                    /*broadcast_a=*/false, /*broadcast_b=*/false,
-                                    d_bt_L_r + p_rel0 * ld_row,
-                                    d_ur_slice,
-                                    d_Kx, stream);
-                                detail::launch_gpu_rik_outer_accum(
-                                    1u, p_cnt, nbf,
-                                    sub_nmo, 0u, sub_nmo, 0u, sub_nmo,
-                                    -1.0,
-                                    /*broadcast_a=*/false, /*broadcast_b=*/false,
-                                    d_ul_slice,
-                                    d_bt_R_r + p_rel0 * ld_row,
-                                    d_Kx, stream);
-                            }
-                        }
-                        run_sh0 = run_sh1;
-                    }
-                }
-            }
+            if (need_3c_d1) detail::add_rik_deriv1_3c_term(ctx, win, mo);
+            if (need_2c_d1) detail::add_rik_deriv1_2c_term(ctx, win, mo);
         }
 
         win_scope.copy_d2h(
-            K_deriv_out + (c_beg - coord_begin) * nbf2, d_K_win_base, win_nc * nbf2);
+            K_deriv_out + (c0 - coord_begin) * nbf2, win.d_K, win.size() * nbf2);
         LIBAOINT_CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 }
