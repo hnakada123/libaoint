@@ -5261,6 +5261,49 @@ void test_fock_ctop_chunked_etilde_and_wigner_so3_gpu()
         gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
     }
 
+    // 2b. Chunked mode with a shell pair whose E_tilde coefficients alone exceed the window
+    //     (13 x 13 primitive pairs of a Cartesian g shell): its quartets run on the Tier-2 kernel
+    //     in between MD launches whose E_tilde windows are still in use.
+    {
+        std::vector<double> alpha, coeff;
+        for (int p = 0; p < 13; ++p) {
+            alpha.push_back(3.0 * std::pow(0.85, p));
+            coeff.push_back(0.3 / (1.0 + 0.2 * p));
+        }
+        const std::vector<Shell> shells{
+            Shell{{4.2, 1.1}, {{0, true, {0.4, 0.7}}}, {0.0, 0.0, 0.0}},
+            Shell{{2.3, 0.6}, {{1, true, {0.5, 0.6}}}, {1.1, -0.4, 0.3}},
+            Shell{{1.7}, {{1, true, {1.0}}}, {-0.8, 0.9, -0.5}},
+            Shell{{alpha.begin(), alpha.end()},
+                  {{4, false, {coeff.begin(), coeff.end()}}},
+                  {0.6, -1.1, -0.7}},
+            Shell{{0.4}, {{4, false, {1.0}}}, {-0.5, 0.4, 0.9}},
+        };
+        const BasisContext ctx(shells, std::vector<int>{0, 1, 2, 3, 4});
+        const std::size_t nbf = ctx.nbf();
+        const std::size_t n2 = nbf * nbf;
+        const std::size_t nsp = 7;  // only s and p blocks of D, so that no (gg|gg) is needed
+        std::vector<double> D(n2, 0.0);
+        for (std::size_t i = 0; i < nsp; ++i) {
+            for (std::size_t j = 0; j < nsp; ++j) {
+                D[i * nbf + j] =
+                    0.05 * std::cos(0.17 * static_cast<double>(i + j)) + (i == j ? 0.3 : 0.0);
+            }
+        }
+
+        const SchwarzBounds sb(ctx, Operator::coulomb);
+        Evaluator ev(ctx, Operator::coulomb, 0, 0.0);
+        ev.set_schwarz_bounds(&sb);
+        std::vector<double> J_cpu(n2), J_gpu(n2);
+        contract_fock(ev, D.data(), J_cpu.data(), nullptr, cws, 1e-14);
+        gws.set_e_tilde_cache_limit_bytes(0u);
+        gpu::contract_fock(ev, D.data(), J_gpu.data(), nullptr, gws, 1e-14);
+        gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
+        for (std::size_t idx = 0; idx < n2; ++idx) {
+            st.check(J_gpu[idx], J_cpu[idx], 1e-12, 1e-11, "Fock chunked E_tilde, oversized pair");
+        }
+    }
+
     // 3. High-L PH-CYL Direct Rys with Pinchon-Hoggan SO(3) Wigner-D rotation:
     //    all-pure g/h/i (l = 4, 5, 6) + low-L s/p mixing, BOTH Standard and Gaussian/MOLDEN
     //    SHG orderings, non-coplanar 3D + concentric centers, in both `contract_fock` and

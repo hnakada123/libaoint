@@ -724,36 +724,14 @@ void launch_fock_md_window(
         dens.d_J, dens.d_K, ws_impl.stream);
 }
 
-// Scratch of `fock_tier2_block_rys_kernel`, allocated at the first Tier-2 launch of a chunk.
-struct FockTier2Scratch {
-    GpuScratchScope& scope;
-    std::size_t cart_stride = 0;
-    double* d_cart = nullptr;
-    double* d_xform = nullptr;
-    double* d_vrr = nullptr;
-
-    void ensure(int max_l, unsigned int blocks)
-    {
-        if (d_cart != nullptr) return;
-        const int max_nc = gpu_ncart(max_l);
-        cart_stride = static_cast<std::size_t>(max_nc) * max_nc * max_nc * max_nc;
-        d_cart = scope.alloc<double>(blocks * cart_stride);
-        d_xform = scope.alloc<double>(blocks * cart_stride);
-        const int max_l1 = max_l + 1;
-        if (max_l1 * max_l1 * max_l1 * max_l1 > kPhCylSharedVrrMaxAxis) {
-            d_vrr = scope.alloc<double>(blocks * 3u * 2401u);
-        }
-    }
-};
-
 // Launches the direct Rys kernel for the quartets in `ctx.d_tasks`: Tier-1 for `L_total <= 4`,
-// otherwise Tier-2.
+// otherwise Tier-2, whose scratch comes from `scope`, the innermost scope of the window.
 void launch_fock_rys_window(
     const FockBatchContext& ctx,
     const FockDensityChunk& dens,
     const FockBucketPair& bp,
     unsigned int max_tasks,
-    FockTier2Scratch& tier2)
+    GpuScratchScope& scope)
 {
     auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
     const auto& bcache = ws_impl.basis_cache;
@@ -778,7 +756,14 @@ void launch_fock_rys_window(
 
     const auto max_blocks =
         static_cast<unsigned int>(std::max(1, 2 * ws_impl.multi_processor_count));
-    tier2.ensure(bcache.max_l, max_blocks);
+    const int max_nc = gpu_ncart(bcache.max_l);
+    const std::size_t cart_stride = static_cast<std::size_t>(max_nc) * max_nc * max_nc * max_nc;
+    double* d_cart = scope.alloc<double>(max_blocks * cart_stride);
+    double* d_xform = scope.alloc<double>(max_blocks * cart_stride);
+    const int max_l1 = bcache.max_l + 1;
+    double* d_vrr = (max_l1 * max_l1 * max_l1 * max_l1 > kPhCylSharedVrrMaxAxis)
+        ? scope.alloc<double>(max_blocks * 3u * 2401u)
+        : nullptr;
     fock_tier2_block_rys_kernel<<<
         std::min(max_tasks, max_blocks), kTier2FockThreads, 0, stream>>>(
         bp.la, bp.lb, bp.lc, bp.ld,
@@ -790,7 +775,7 @@ void launch_fock_rys_window(
         ctx.nbf, dens.ndens, dens.d_D,
         dens.d_sym_flags, dens.single_d_sym,
         dens.d_J, dens.d_K,
-        tier2.cart_stride, tier2.d_cart, tier2.d_xform, tier2.d_vrr);
+        cart_stride, d_cart, d_xform, d_vrr);
     LIBAOINT_CUDA_CHECK(cudaGetLastError());
 }
 
@@ -799,8 +784,7 @@ void launch_fock_rys_window(
 void contract_fock_bucket_pair(
     const FockBatchContext& ctx,
     const FockDensityChunk& dens,
-    const FockBucketPair& bp,
-    FockTier2Scratch& tier2)
+    const FockBucketPair& bp)
 {
     auto& ws_impl = GpuInternalAccess::impl(ctx.ws);
     const auto& bcache = ws_impl.basis_cache;
@@ -876,7 +860,7 @@ void contract_fock_bucket_pair(
                 }
                 launch_fock_md_window(ctx, dens, bp, choice, max_tasks, bra_e, ket_e);
             } else {
-                launch_fock_rys_window(ctx, dens, bp, max_tasks, tier2);
+                launch_fock_rys_window(ctx, dens, bp, max_tasks, bra_scope);
             }
             b_win += bra.count;
         }
@@ -885,16 +869,12 @@ void contract_fock_bucket_pair(
 }
 
 // Accumulates the folded `J` and `K` of a chunk over all quartets of the bra pair range.
-void contract_fock_density_chunk(
-    const FockBatchContext& ctx,
-    const FockDensityChunk& dens,
-    GpuScratchScope& chunk_scope)
+void contract_fock_density_chunk(const FockBatchContext& ctx, const FockDensityChunk& dens)
 {
     const auto& bcache = GpuInternalAccess::impl(ctx.ws).basis_cache;
     const AmBucketStats& bkt = ctx.bkt;
     const double abs_ps = std::abs(ctx.prescale);
     const double max_global_dfac = 4.0 * dens.host_global_l1;
-    FockTier2Scratch tier2{chunk_scope};
 
     for (int b_bra = 0; b_bra < kNumAmBuckets; ++b_bra) {
         FockBucketPair bp;
@@ -921,7 +901,7 @@ void contract_fock_density_chunk(
                 bp.max_prod_abs_ps * max_global_dfac < ctx.eff_cutoff) {
                 continue;
             }
-            contract_fock_bucket_pair(ctx, dens, bp, tier2);
+            contract_fock_bucket_pair(ctx, dens, bp);
         }
     }
 }
@@ -1007,7 +987,7 @@ void rys_or_general_contract_fock_batch_range_gpu(
             ? load_device_fock_densities(ctx, io, begin, chunk_ndens, chunk_scope, dens)
             : load_host_fock_densities(ctx, io, begin, chunk_ndens, chunk_scope, dens);
         if (!nonzero) continue;
-        contract_fock_density_chunk(ctx, dens, chunk_scope);
+        contract_fock_density_chunk(ctx, dens);
         finish_fock_density_chunk(ctx, io, begin, dens, chunk_scope);
     }
 }
