@@ -1027,7 +1027,7 @@ void contract_3c_ri_exchange_deriv1_coord_range(
             obs_basis, ev_ref.precision(),
             ev_ref.cartesian_shell_normalization(),
             ev_ref.solid_harmonics_ordering(),
-            ev_ref.schwarz_bounds(), /*want_auto_schwarz=*/false,
+            ev_ref.schwarz_bounds(), /*auto_schwarz=*/nullptr,
             rf, re, rw, stream, req_sb_deriv);
     };
 

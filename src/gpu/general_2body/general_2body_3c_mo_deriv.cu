@@ -396,7 +396,7 @@ static void run_general_3c_mo_deriv_aux_range(
     ocache.prepare(
         obs_basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     GpuScratchScope scratch(ws_impl.scratch_arena, stream);
     const double* d_cb = scratch.upload(C_bra_mo, cb_elems);
@@ -613,7 +613,7 @@ void general_contract_3c_half_transform_deriv1_coord_range_gpu(
     ocache.prepare(
         obs_basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     GpuScratchScope scratch(ws_impl.scratch_arena, stream);
     const double* d_C_mo = scratch.upload(C_mo, c_elems);
@@ -780,7 +780,7 @@ void general_contract_3c_mo_transform_deriv1_coord_range_gpu(
     ocache.prepare(
         obs_basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     GpuScratchScope scratch(ws_impl.scratch_arena, stream);
     const double* d_cb = scratch.upload(C_bra_mo, cb_elems);
@@ -1107,7 +1107,8 @@ void general_contract_3c_ri_exchange_deriv1_coord_range_gpu(
                     obs_basis, 0.0,
                     ev_3c_d1.cartesian_shell_normalization(),
                     ev_3c_d1.solid_harmonics_ordering(),
-                    nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev_3c_d1);
+                    /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr,
+                    0.0, 0.0, 0.0, stream, 0, &ev_3c_d1);
 
                 const int max_nc_p = gpu_ncart(std::max(0, acache1.max_l));
                 const int max_nc_o = gpu_ncart(std::max(0, ocache1.max_l));

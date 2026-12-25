@@ -31,6 +31,38 @@ struct GpuETildePrimTask {
     int prim_offset = 0;
 };
 
+// Automatic 4-centre pair bounds that `DeviceBasisCache::prepare` needs on a cache miss.
+struct AutoPairSchwarzRequest {
+    const BasisContext* basis = nullptr;
+    const std::vector<GpuShellData>* shells = nullptr;  // `basis` in device layout
+    CartesianShellNormalization cart_norm = CartesianShellNormalization::standard;
+    SHGShellOrdering shg_order = SHGShellOrdering_Standard;
+    int max_deriv_order = 0;
+
+    // Kernel: `general_ev` with its terms, or `rsh` when `general_ev == nullptr`.
+    const Evaluator* general_ev = nullptr;
+    const ::libaoint::detail::GpuKernelTerm* general_terms = nullptr;
+    std::size_t general_nterms = 0;
+    GpuRshParams rsh;
+
+    int device_id = 0;
+    int multi_processor_count = 1;
+    const GpuMathTablesView* tables = nullptr;
+    cudaStream_t stream = nullptr;
+};
+
+// Either d0 norms by triangular pair index, or host bounds whose pair norms are to be
+// multiplied by `pair_scale`.
+struct AutoPairSchwarz {
+    std::vector<double> tri_d0_norms;  // [nshells*(nshells+1)/2] or empty
+    std::unique_ptr<SchwarzBounds> host_bounds;
+    double pair_scale = 1.0;
+};
+
+// Evaluating the bounds takes two-electron kernels, which `core` must not depend on:
+// 4-centre drivers pass `eval_auto_pair_schwarz` (`general_2body/schwarz_drivers.hpp`).
+using AutoPairSchwarzFn = AutoPairSchwarz (*)(const AutoPairSchwarzRequest&);
+
 struct DeviceBasisCache {
     static constexpr std::size_t kMaxCachedETildeDoubles =
         Workspace::default_e_tilde_cache_limit_bytes / sizeof(double);  // 256 MiB default cap
@@ -165,13 +197,15 @@ struct DeviceBasisCache {
         const GpuMathTablesView& tables_view,
         cudaStream_t stream);
 
+    // `auto_schwarz` evaluates the bounds that `ext_sb` does not supply; without it
+    // (nullptr) those norms are infinite and nothing is screened by them.
     void prepare(
         const BasisContext& basis,
         double precision,
         CartesianShellNormalization cart_norm,
         SHGShellOrdering shg_order,
         const SchwarzBounds* ext_sb,
-        bool want_auto_schwarz,
+        AutoPairSchwarzFn auto_schwarz,
         double rsh_full,
         double rsh_erf,
         double rsh_omega,
@@ -293,17 +327,6 @@ struct GpuInternalAccess {
 };
 
 using GpuWorkspaceImpl = GpuInternalAccess::Impl;
-
-void compute_auto_d0_pair_schwarz_norms_gpu(
-    int device_id,
-    int sm_count,
-    cudaStream_t stream,
-    const GpuMathTablesView* tables_opt,
-    const BasisContext& basis,
-    const std::vector<GpuShellData>& h_shells,
-    const ::libaoint::detail::GpuKernelTerm* terms,
-    std::size_t nterms,
-    std::vector<double>& out_tri_norms);
 
 }  // namespace libaoint::gpu::detail
 

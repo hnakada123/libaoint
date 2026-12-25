@@ -547,7 +547,7 @@ void general_contract_3c_to_aux_batch_gpu(
     ocache.prepare(
         obs_basis, ev.precision(),
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const double raw_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
     const double eff_cutoff = (dn_ptr != nullptr) ? raw_cutoff : 0.0;
@@ -680,7 +680,7 @@ void general_contract_3c_from_aux_batch_gpu(
     ocache.prepare(
         obs_basis, ev.precision(),
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const double eff_cutoff =
         io_is_device ? 0.0 : ((cutoff >= 0.0) ? cutoff : ev.precision());
@@ -820,7 +820,7 @@ static void run_general_3c_deriv_gpu(
     ocache.prepare(
         obs_basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const auto tasks = build_3c_canonical_tasks(
         ev, aux_basis, obs_basis, 0, aux_basis.nshells(), /*relative_aux_idx=*/false,

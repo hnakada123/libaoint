@@ -14,6 +14,7 @@
 #include "eri4c/eri4c_mo_kernels.cuh"
 #include "eri4c/eri4c_rys_core.cuh"
 #include "general_2body/general_2body_drivers.hpp"
+#include "general_2body/schwarz_drivers.hpp"
 #include "core/linalg.cuh"
 #include "eri4c/eri4c_drivers.hpp"
 #include "core/workspace_gpu.hpp"
@@ -590,7 +591,7 @@ void rys_or_general_contract_4c_half_transform_bra_shell_range_gpu(
         ev.cartesian_shell_normalization(),
         ev.solid_harmonics_ordering(),
         ev.schwarz_bounds(),
-        want_auto_sb,
+        want_auto_sb ? &eval_auto_pair_schwarz : nullptr,
         rsh_full, rsh_erf, rsh_omega,
         stream, /*required_schwarz_deriv_order=*/0);
 
@@ -984,7 +985,7 @@ void rys_or_general_contract_4c_mo_transform_bra_mo_range_gpu(
         ev.cartesian_shell_normalization(),
         ev.solid_harmonics_ordering(),
         ev.schwarz_bounds(),
-        want_auto_sb,
+        want_auto_sb ? &eval_auto_pair_schwarz : nullptr,
         rsh_full, rsh_erf, rsh_omega,
         stream, /*required_schwarz_deriv_order=*/0);
 

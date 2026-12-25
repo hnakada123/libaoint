@@ -228,7 +228,7 @@ void general_compute3c_block_gpu(
     ocache.prepare(
         obs_basis, (d_ord == 0) ? ev.precision() : 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
     const double abs_ps = std::abs(ev.prescaled_by());

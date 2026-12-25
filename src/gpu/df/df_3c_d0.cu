@@ -541,7 +541,7 @@ void rys_or_general_compute3c_block_gpu(
         obs_basis, ev.precision(),
         ev.cartesian_shell_normalization(),
         ev.solid_harmonics_ordering(),
-        sb, /*want_auto_schwarz=*/false,
+        sb, /*auto_schwarz=*/nullptr,
         rsh_full, rsh_erf, rsh_omega,
         stream,
         /*required_schwarz_deriv_order=*/(

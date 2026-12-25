@@ -200,7 +200,7 @@ void general_contract_3c_half_transform_aux_range_gpu(
     ocache.prepare(
         obs_basis, ev.precision(),
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const double eff_cutoff =
         io_is_device ? 0.0 : ((cutoff >= 0.0) ? cutoff : ev.precision());

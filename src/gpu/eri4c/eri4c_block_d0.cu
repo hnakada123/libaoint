@@ -949,7 +949,7 @@ void rys_or_general_compute4c_block_gpu(
         ev.cartesian_shell_normalization(),
         ev.solid_harmonics_ordering(),
         same_ctx ? sb : nullptr,
-        /*want_auto_schwarz=*/false,
+        /*auto_schwarz=*/nullptr,
         rsh_full, rsh_erf, rsh_omega,
         stream, deriv);
 
@@ -960,7 +960,7 @@ void rys_or_general_compute4c_block_gpu(
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
             nullptr,
-            /*want_auto_schwarz=*/false,
+            /*auto_schwarz=*/nullptr,
             rsh_full, rsh_erf, rsh_omega,
             stream, deriv);
     }

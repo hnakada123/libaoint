@@ -217,7 +217,7 @@ struct Df3cRshContext {
             obs_basis, ev.precision(),
             ev.cartesian_shell_normalization(),
             ev.solid_harmonics_ordering(),
-            ext_sb, /*want_auto_schwarz=*/false,
+            ext_sb, /*auto_schwarz=*/nullptr,
             rsh_full, rsh_erf, rsh_omega,
             ws_impl.stream, /*required_schwarz_deriv_order=*/0);
     }

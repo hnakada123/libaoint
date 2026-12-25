@@ -9,9 +9,9 @@
 #include "core/driver_common.hpp"
 #include "df/df_drivers.hpp"
 #include "eri4c/eri4c_drivers.hpp"
+#include "general_2body/schwarz_drivers.hpp"
 #include "grid/grid_drivers.hpp"
 #include "one_body/one_body_drivers.hpp"
-#include "eri4c/schwarz_drivers.hpp"
 
 #include <algorithm>
 #include <cstddef>

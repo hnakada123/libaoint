@@ -442,7 +442,6 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/eri4c/eri4c_mo_transform.cu
     src/gpu/eri4c/fock.cu
     src/gpu/eri4c/fock_hermite.cu
-    src/gpu/eri4c/schwarz_gpu.cu
     src/gpu/general_2body/general_2body_2c.cu
     src/gpu/general_2body/general_2body_3c_block.cu
     src/gpu/general_2body/general_2body_3c_cphf.cu
@@ -453,6 +452,7 @@ if(LIBAOINT_ENABLE_CUDA)
     src/gpu/general_2body/general_2body_4c_cphf.cu
     src/gpu/general_2body/general_2body_4c_fock_deriv.cu
     src/gpu/general_2body/general_2body_4c_mo.cu
+    src/gpu/general_2body/schwarz_gpu.cu
     src/gpu/grid/grid_potential.cu
     src/gpu/grid/grid_potential_d0_contract.cu
     src/gpu/grid/grid_potential_deriv_contract.cu

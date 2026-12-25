@@ -232,7 +232,7 @@ static void run_general_3c_deriv1_to_from_aux_coord_range(
     ocache.prepare(
         obs_basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        nullptr, false, 0.0, 0.0, 0.0, stream, 0, &ev);
+        /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr, 0.0, 0.0, 0.0, stream, 0, &ev);
 
     const auto tasks = build_3c_canonical_tasks(
         ev, aux_basis, obs_basis, 0, aux_basis.nshells(), /*relative_aux_idx=*/false,

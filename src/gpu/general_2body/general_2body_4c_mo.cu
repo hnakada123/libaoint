@@ -5,6 +5,7 @@
 // two-body operators.
 
 #include "general_2body/general_2body_kernels.cuh"
+#include "general_2body/schwarz_drivers.hpp"
 
 #include "core/ao_transform.cuh"
 #include "core/driver_common.hpp"
@@ -465,11 +466,12 @@ void general_contract_4c_half_transform_bra_shell_range_gpu(
     if (ev.is_zero_operator() || nterms == 0) return;
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    const bool want_auto_schwarz = !io_is_device && (eff_cutoff > 0.0) && definite_sign;
     auto& bcache = ws_impl.basis_cache;
     bcache.prepare(
         basis, ev.precision(),
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        ev.schwarz_bounds(), !io_is_device && (eff_cutoff > 0.0) && definite_sign,
+        ev.schwarz_bounds(), want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         0.0, 0.0, 0.0, stream, 0, &ev);
 
     const bool use_schwarz = !io_is_device && bcache.cached_has_schwarz && (eff_cutoff > 0.0);
@@ -762,11 +764,12 @@ void general_contract_4c_mo_transform_bra_mo_range_gpu(
     if (ev.is_zero_operator() || nterms == 0 || nbf == 0) return;
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    const bool want_auto_schwarz = !io_is_device && (eff_cutoff > 0.0) && definite_sign;
     auto& bcache = ws_impl.basis_cache;
     bcache.prepare(
         basis, ev.precision(),
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        ev.schwarz_bounds(), !io_is_device && (eff_cutoff > 0.0) && definite_sign,
+        ev.schwarz_bounds(), want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         0.0, 0.0, 0.0, stream, 0, &ev);
     if (bcache.host_shell_pairs.empty()) return;
 

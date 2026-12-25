@@ -3,7 +3,7 @@
 // GPU-accelerated diagonal Cauchy-Schwarz self-bound construction:
 //   - `compute_pair_schwarz_norms` (host) & `detail::run_pair_schwarz_norms_gpu`
 //   - `compute_aux_schwarz_norms`  (host) & `detail::run_aux_schwarz_norms_gpu`
-//   - `detail::compute_auto_d0_pair_schwarz_norms_gpu` (used by `DeviceBasisCache`)
+//   - `detail::eval_auto_pair_schwarz` (automatic bounds of `DeviceBasisCache::prepare`)
 
 #include "libaoint/gpu/schwarz.h"
 
@@ -11,8 +11,8 @@
 #include "core/driver_common.hpp"
 #include "libaoint/config.h"
 #include "general_2body/general_2body_kernels.cuh"
-#include "eri4c/schwarz_drivers.hpp"
-#include "eri4c/schwarz_gpu_kernels.cuh"
+#include "general_2body/schwarz_drivers.hpp"
+#include "general_2body/schwarz_gpu_kernels.cuh"
 #include "core/workspace_gpu.hpp"
 
 #include <algorithm>
@@ -29,6 +29,24 @@ namespace libaoint::gpu::detail {
 namespace {
 
 inline constexpr int kSchwarzBlockThreads = 128;
+
+int rsh_kernel_terms(
+    const GpuRshParams& rsh,
+    ::libaoint::detail::GpuKernelTerm terms_out[2]) noexcept
+{
+    int nt = 0;
+    if (rsh.has_full) {
+        terms_out[nt++] = {
+            ::libaoint::detail::GpuKernelKind::coulomb, rsh.full_scale, 0.0};
+    }
+    if (rsh.has_lr) {
+        terms_out[nt++] = {
+            ::libaoint::detail::GpuKernelKind::erf_coulomb,
+            rsh.erf_scale,
+            std::sqrt(rsh.omega2)};
+    }
+    return nt;
+}
 
 int extract_unprescaled_schwarz_kernel_terms(
     const Evaluator& ev,
@@ -63,17 +81,7 @@ int extract_unprescaled_schwarz_kernel_terms(
                 std::string(caller) +
                 ": operator / parameters do not define a definite Cauchy-Schwarz kernel");
         }
-        int nt = 0;
-        if (rsh.has_full) {
-            rsh_storage[nt++] = {
-                ::libaoint::detail::GpuKernelKind::coulomb, rsh.full_scale, 0.0};
-        }
-        if (rsh.has_lr) {
-            rsh_storage[nt++] = {
-                ::libaoint::detail::GpuKernelKind::erf_coulomb,
-                rsh.erf_scale,
-                std::sqrt(rsh.omega2)};
-        }
+        const int nt = rsh_kernel_terms(rsh, rsh_storage);
         terms_out = (nt > 0) ? rsh_storage : nullptr;
         return nt;
     }
@@ -689,6 +697,7 @@ void run_aux_schwarz_norms_gpu(
     }
 }
 
+namespace {
 
 void compute_auto_d0_pair_schwarz_norms_gpu(
     int device_id,
@@ -788,6 +797,33 @@ void compute_auto_d0_pair_schwarz_norms_gpu(
                 "libaoint::gpu::DeviceBasisCache: diagonal self-bound overflowed");
         }
     }
+}
+
+}  // namespace
+
+AutoPairSchwarz eval_auto_pair_schwarz(const AutoPairSchwarzRequest& req)
+{
+    const BasisContext& basis = *req.basis;
+    AutoPairSchwarz out;
+    if (req.max_deriv_order == 0 && (basis.empty() || basis.max_l() <= max_am(0))) {
+        ::libaoint::detail::GpuKernelTerm rsh_terms[2]{};
+        const ::libaoint::detail::GpuKernelTerm* terms = req.general_terms;
+        std::size_t nterms = req.general_nterms;
+        if (req.general_ev == nullptr) {
+            nterms = static_cast<std::size_t>(rsh_kernel_terms(req.rsh, rsh_terms));
+            terms = (nterms > 0) ? rsh_terms : nullptr;
+        }
+        compute_auto_d0_pair_schwarz_norms_gpu(
+            req.device_id, req.multi_processor_count, req.stream, req.tables,
+            basis, *req.shells, terms, nterms, out.tri_d0_norms);
+    } else if (req.general_ev != nullptr) {
+        out.host_bounds = ::libaoint::detail::try_make_evaluator_schwarz_bounds(
+            *req.general_ev, basis, BasisContext(), req.max_deriv_order);
+    } else {
+        out.host_bounds = build_auto_4c_rsh_schwarz_bounds(
+            basis, req.rsh, req.max_deriv_order, req.cart_norm, req.shg_order, out.pair_scale);
+    }
+    return out;
 }
 
 }  // namespace libaoint::gpu::detail

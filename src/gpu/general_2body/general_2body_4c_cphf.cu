@@ -5,6 +5,7 @@
 // isotropic two-body operators.
 
 #include "general_2body/general_2body_kernels.cuh"
+#include "general_2body/schwarz_drivers.hpp"
 #include "core/quartet_deriv_plan.cuh"
 #include "core/quartet_screening.hpp"
 #include "core/scatter_4c_fock.cuh"
@@ -627,11 +628,12 @@ void general_contract_fock_deriv1_batch_coord_range_gpu(
     if (ev.is_zero_operator() || nterms == 0) return;
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    const bool want_auto_schwarz = (eff_cutoff > 0.0) && definite_sign;
     auto& bcache = ws_impl.basis_cache;
     bcache.prepare(
         basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        ev.schwarz_bounds(), (eff_cutoff > 0.0) && definite_sign,
+        ev.schwarz_bounds(), want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         0.0, 0.0, 0.0, stream, (eff_cutoff > 0.0) ? 1 : 0, &ev);
 
     GpuScratchScope scope(ws_impl.scratch_arena, stream);
@@ -889,11 +891,12 @@ void general_contract_fock_deriv1_vjp_batch_gpu(
     if (env_ptr != nullptr && !(env_ptr->global_l1_max > 0.0)) return;
 
     const double eff_cutoff = (cutoff >= 0.0) ? cutoff : ev.precision();
+    const bool want_auto_schwarz = (eff_cutoff > 0.0) && definite_sign;
     auto& bcache = ws_impl.basis_cache;
     bcache.prepare(
         basis, 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-        ev.schwarz_bounds(), (eff_cutoff > 0.0) && definite_sign,
+        ev.schwarz_bounds(), want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         0.0, 0.0, 0.0, stream, (eff_cutoff > 0.0) ? 1 : 0, &ev);
     if (bcache.nshells == 0) return;
 

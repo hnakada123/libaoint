@@ -18,6 +18,7 @@
 #include "eri4c/eri4c_rys_core.cuh"
 #include "core/driver_common.hpp"
 #include "general_2body/general_2body_drivers.hpp"
+#include "general_2body/schwarz_drivers.hpp"
 #include "eri4c/eri4c_drivers.hpp"
 #include "core/quartet_screening.hpp"
 #include "core/workspace_gpu.hpp"
@@ -538,7 +539,7 @@ void rys_or_general_contract_2body_deriv1_uhf_range_gpu(
         basis, ev.precision(),
         ev.cartesian_shell_normalization(),
         ev.solid_harmonics_ordering(),
-        ext_sb, want_auto_schwarz,
+        ext_sb, want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         rsh_full, rsh_erf, rsh_omega,
         stream,
         /*required_schwarz_deriv_order=*/((eff_cutoff > 0.0) ? 1 : 0));

@@ -4,6 +4,7 @@
 // evaluation kernels & driver for general isotropic two-body operators.
 
 #include "general_2body/general_2body_kernels.cuh"
+#include "general_2body/schwarz_drivers.hpp"
 
 #include "core/ao_transform.cuh"
 #include "core/driver_common.hpp"
@@ -644,12 +645,13 @@ void general_compute4c_block_gpu(
     const double abs_ps = std::abs(ev.prescaled_by());
     const SchwarzBounds* ext_sb = ev.schwarz_bounds();
 
+    const bool want_auto_schwarz = same_bk && (eff_cutoff > 0.0) && definite_sign;
     auto& bcache = ws_impl.basis_cache;
     bcache.prepare(
         bra_basis, (d_ord == 0) ? ev.precision() : 0.0,
         ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
         same_bk ? ext_sb : nullptr,
-        same_bk && (eff_cutoff > 0.0) && definite_sign,
+        want_auto_schwarz ? &eval_auto_pair_schwarz : nullptr,
         0.0, 0.0, 0.0, stream, d_ord, &ev);
 
     auto& kcache = same_bk ? ws_impl.basis_cache : ws_impl.basis_cache_b;
@@ -657,7 +659,7 @@ void general_compute4c_block_gpu(
         kcache.prepare(
             ket_basis, (d_ord == 0) ? ev.precision() : 0.0,
             ev.cartesian_shell_normalization(), ev.solid_harmonics_ordering(),
-            nullptr, /*want_auto_schwarz=*/false,
+            /*ext_sb=*/nullptr, /*auto_schwarz=*/nullptr,
             0.0, 0.0, 0.0, stream, d_ord, &ev);
     }
 
