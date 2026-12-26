@@ -1765,7 +1765,7 @@ def build(res):
             f"Contraction drivers accumulate contributions from concurrent thread blocks with 64-bit floating-point <code>atomicAdd</code>. "
             f"Because floating-point addition is not associative, repeated runs on the same input can differ in the last few ULPs (at most {sci(atomic_max)} in Table 9-2). Single-tuple block evaluations have deterministic reduction order.",
             "<strong>Device-pointer (<code>*_device</code>), unified options (<code>*_ex</code>), and C ABI (<code>libaoint_gpu_*</code>) wrappers.</strong> "
-            "These entry points forward directly to the same internal CUDA drivers (<code>rys_or_general_*_gpu</code>) measured here, omitting only host-device memory copies; their interface parity is covered by <code>tests/test_gpu.cpp</code>, <code>tests/test_gpu_c_api.c</code>, and <code>tools/verify_gpu_host.py</code>.",
+            "These entry points forward directly to the same internal CUDA drivers (<code>rys_or_general_*_gpu</code>) measured here, omitting only host-device memory copies; their interface parity is covered by <code>tests/test_gpu.cpp</code>, <code>tests/test_gpu_c_api.c</code>, and <code>tests/test_gpu_device.cpp</code>.",
             "<strong>Shared basis normalization and solid-harmonic conventions.</strong> "
             "Both <code>libaoint::gpu</code> and the <code>__float128</code> references read libaoint's normalized contraction coefficients and Cartesian-to-spherical transformation coefficients (diagonal unit-matrix normalization verified in Table 3-1).",
         )}
@@ -1782,7 +1782,7 @@ def build(res):
             f"<strong>並列縮約における末尾ビットの非決定性。</strong>"
             f"直接縮約ドライバは複数スレッドブロックからの寄与を倍精度の <code>atomicAdd</code> で集約します。浮動小数点加算は結合法則を満たさないため、同じ入力でも実行のたびに末尾数 ULP（表 9-2 で最大 {sci(atomic_max)}）の揺らぎが生じます。単一組のブロック評価では加算順序は決定的です。",
             "<strong>デバイス配列版（<code>*_device</code>）・統合オプション API（<code>*_ex</code>）・C ABI（<code>libaoint_gpu_*</code>）。</strong>"
-            "これらはホスト↔デバイス転送を省くか引数を詰め替える薄いラッパーで、内部では本測定と同じ CUDA ドライバ群（<code>rys_or_general_*_gpu</code>）を呼び出します。インターフェースの整合は <code>tests/test_gpu.cpp</code>、<code>tests/test_gpu_c_api.c</code>、<code>tools/verify_gpu_host.py</code> で検査しています。",
+            "これらはホスト↔デバイス転送を省くか引数を詰め替える薄いラッパーで、内部では本測定と同じ CUDA ドライバ群（<code>rys_or_general_*_gpu</code>）を呼び出します。インターフェースの整合は <code>tests/test_gpu.cpp</code>、<code>tests/test_gpu_c_api.c</code>、<code>tests/test_gpu_device.cpp</code> で検査しています。",
             "<strong>共有している規格化・球面調和変換係数。</strong>"
             "規格化済みの縮約係数と実球面調和関数への変換係数は、CPU 版報告書と同じく libaoint の値を 4 倍精度参照側でも共有しています（対角重なりが単位行列になることは表 3-1 で 4 倍精度検証済み）。",
         )}

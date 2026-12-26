@@ -245,7 +245,7 @@ cmake --build build-cuda -j
 
 - **全 22 演算子のネイティブ GPU 加速（微分次数 0〜2）**：全 11 種の一電子 `Operator`（`overlap`、`kinetic`、`nuclear`、`erf_nuclear`、`erfc_nuclear`、`erfx_nuclear`、`emultipole1`〜`emultipole3`、`sphemultipole`、`opVop`）、`GridPotentialEngine`、`ThreeCenterOverlapEngine`、および全 11 種の二電子 `Operator`（`coulomb`、`erf_coulomb`、`erfc_coulomb`、`erfx_coulomb`、F12・ジェミナル系 `cgtg`、`cgtg_x_coulomb`、`delcgtg2`、`stg`、湯川ポテンシャル `stg_x_coulomb` / `yukawa`、`delta`、`r12`）の 2 中心（`xs_xs`）・3 中心（`xs_xx`、`xx_xs`）・4 中心（`xx_xx`）積分すべてをネイティブ CUDA カーネルで評価します。
 - **行列・ブロック評価、直接縮約、省 VRAM AO→MO 変換**：全行列および 1e/2c/3c/4c シェルスライスブロック評価（`compute_matrix*`、`compute1e_block`、`compute1e_compact_block`、`compute2c_block`、`compute3c_block`、`compute4c_block`）、単一・複数密度 4 中心 Fock・RHF/UHF 核勾配・ヘシアン・CPHF/CPKS 骨格微分行列構築（`contract_fock*`、`contract_2body_deriv{1,2}*`、`contract_fock_deriv1*`）、2c/3c 密度フィッティング RI-J・RI-K・MO 空間微分縮約（`contract_2c_*`、`contract_3c_*`）、有界 VRAM $O(N^5)$ 4 中心 2 添字・4 添字 AO→MO 変換（`contract_4c_half_transform*`、`contract_4c_mo_transform*`）、および GPU Cauchy–Schwarz 上界構築（`compute_pair_schwarz_norms`、`compute_aux_schwarz_norms`）を提供します。
-- **ゼロコピー Device ポインタ API と Pure ISO C99 ABI**：`<libaoint/gpu/device_api.h>`（`<libaoint/gpu.hpp>` から自動インクルード）は、`ws.cuda_stream()` 上の呼び出し側デバイスメモリをホスト往復なしで直接入出力する `*_device` 関数群（cuBLAS・cuSOLVER・Thrust・CuPy・PyTorch 連携用）を提供します。`<libaoint/gpu/c_api.h>` は全 `*_device` ルーチンを含む全 121 関数を純粋な ISO C99 ABI として公開します。
+- **ゼロコピー Device ポインタ API と Pure ISO C99 ABI**：`<libaoint/gpu/device_api.h>`（`<libaoint/gpu.hpp>` から自動インクルード）は、`ws.cuda_stream()` 上の呼び出し側デバイスメモリをホスト往復なしで直接入出力する `*_device` 関数群（cuBLAS・cuSOLVER・Thrust・CuPy・PyTorch 連携用）を提供します。`<libaoint/gpu/c_api.h>` は全 `*_device` ルーチンを含む全 135 関数を純粋な ISO C99 ABI として公開します。
 
 ```cpp
 #include <libaoint.hpp>
