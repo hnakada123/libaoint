@@ -16,6 +16,15 @@
 //      and general non-RSH `stg_x_coulomb` / `cgtg`, symmetric & non-symmetric
 //      `d_D_batch`, with both `dnorms == nullptr` (pure device-resident norm &
 //      symmetry detection) and precomputed `ShellBlockNorms`.
+//   4. `compute_matrix_device` and `compute1e_block_device` (`d0..d2`, partial
+//      shell ranges, single and dual basis).
+//   5. `compute{2c,3c,4c}_block_device`, `contract_fock[_batch]_device`,
+//      `contract_2body_deriv{1,2}_device`, `contract_4c_{half,mo}_transform_device`,
+//      the eight `contract_3c_*_device` functions, and
+//      `compute_{pair,aux}_schwarz_norms_device` across `coulomb`, `erfx_coulomb`,
+//      `stg_x_coulomb`, and an indefinite `cgtg`, including the use of `cutoff`
+//      and `dnorms`.
+//   6. All functions of 4. and 5. through the C99 ABI.
 
 #include "test_common.hpp"
 
@@ -29,8 +38,16 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -650,6 +667,697 @@ void test_fock_deriv1_vjp_device_zero_copy(cudaStream_t stream)
     if (st.failed > 0) ++g_failed;
 }
 
+// ---------------------------------------------------------------------------
+// Block evaluation, two-body contractions, and density fitting.  Every function
+// has the parameter list of the host-array function without the suffix `_device`,
+// so one call expression serves both.
+// ---------------------------------------------------------------------------
+
+constexpr std::size_t kNdens = 3;  // densities, auxiliary vectors, and right-hand MO sets
+// Columns of the four MO matrices.  The 3-centre half transform computes the norms of
+// device-resident MO coefficients itself only for 8 or more columns (or `nbf >= 48`).
+constexpr std::array<std::size_t, 4> kNmo{{9, 2, 4, 1}};
+
+// Orbital shells `s..f`; the distant `s` shell gives the screening pairs to skip.
+const std::vector<libaoint_test::ShellSpec> kObsShells{
+    {0, false, {2.5, 0.65}, {0.55, 0.60}, {{0.0, 0.0, 0.0}}},
+    {1, false, {1.3, 0.40}, {0.50, 0.65}, {{0.85, -0.35, 0.45}}},
+    {2, true, {1.0}, {1.0}, {{-0.65, 0.80, -0.30}}},
+    {3, true, {0.90}, {1.0}, {{0.35, -0.95, 0.70}}},
+    {0, false, {1.1}, {1.0}, {{7.5, 0.4, -0.3}}},
+};
+const std::vector<int> kObsAtoms{0, 1, 2, 1, 3};
+
+const std::vector<libaoint_test::ShellSpec> kAuxShells{
+    {0, true, {1.7}, {1.0}, {{0.0, 0.0, 0.0}}},
+    {1, true, {0.9}, {1.0}, {{0.85, -0.35, 0.45}}},
+    {2, true, {1.2}, {1.0}, {{-0.65, 0.80, -0.30}}},
+    {3, true, {0.8}, {1.0}, {{0.0, 0.0, 0.0}}},
+    {1, false, {0.6, 0.25}, {0.7, 0.4}, {{-0.65, 0.80, -0.30}}},
+    {0, true, {0.5}, {1.0}, {{7.5, 0.4, -0.3}}},
+};
+const std::vector<int> kAuxAtoms{0, 1, 2, 0, 2, 3};
+
+// `s1_begin, s1_end, ..., s4_end` of the 4-centre blocks.  Any two of the eight arguments
+// differ in at least one of the sets, so that exchanged arguments change the result.
+constexpr std::array<std::array<int, 8>, 2> kRanges4c{{
+    {{1, 4, 0, 2, 3, 5, 2, 3}},
+    {{2, 4, 1, 5, 0, 2, 2, 5}},
+}};
+
+libaoint::BasisContext make_basis(
+    const std::vector<libaoint_test::ShellSpec>& specs,
+    const std::vector<int>& atoms)
+{
+    std::vector<libaoint::Shell> shells;
+    for (const auto& s : specs) shells.push_back(libaoint_test::make_libaoint_shell(s));
+    return libaoint::BasisContext(shells, atoms);
+}
+
+// Arguments that differ between the calls of one comparison.  `Norms` is the
+// `dnorms` type of the tested API (C++ or C99).
+template <typename Norms>
+struct CallArgs {
+    const double* D = nullptr;         // [kNdens, nbf, nbf], not symmetric
+    std::array<const double*, 4> C{};  // [nbf, kNmo[i]]
+    const double* C_right = nullptr;   // [kNdens, nbf, kNmo[0]]
+    const double* c_aux = nullptr;     // [kNdens, naux]
+    const double* metric = nullptr;    // [naux, naux], not symmetric
+    double cutoff = 0.0;
+    const Norms* dnorms = nullptr;
+};
+
+// Arguments that must make the function skip all integrals (output 0) in `DeviceCheck::compare`.
+enum class Screening {
+    none,              // not checked
+    cutoff,            // a `cutoff` above all bounds
+    cutoff_and_norms,  // the same, and the `dnorms` of a zero density with a small `cutoff`
+};
+
+// Compares `*_device` functions with host-array functions of the same parameter list.
+template <typename Norms>
+class DeviceCheck {
+public:
+    // `zero_norms` are the norms of a zero density matrix.
+    DeviceCheck(
+        std::size_t nbf, std::size_t naux, const Norms* zero_norms, cudaStream_t stream)
+        : stream_(stream),
+          zero_norms_(zero_norms),
+          host_in_(input_size(nbf, naux)),
+          device_in_(host_in_.size(), stream)
+    {
+        std::mt19937 rng(20261226u);
+        std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+        for (double& v : host_in_) v = uniform(rng);
+        device_in_.upload(host_in_);
+        host_args_ = slice_inputs(host_in_.data(), nbf, naux);
+        device_args_ = slice_inputs(device_in_.data(), nbf, naux);
+    }
+
+    // `call(fn, args, out)` calls `fn`, which is `host_fn` with host arrays for the
+    // unscreened reference and `device_fn` with device arrays for the tested results.
+    template <typename Fn, typename Call>
+    void compare(
+        const std::string& label,
+        std::size_t n_out,
+        Fn* host_fn,
+        Fn* device_fn,
+        Screening screening,
+        const Call& call)
+    {
+        std::vector<double> ref(n_out, 0.0);
+        run(label, host_fn, host_args_, ref.data(), call);
+        const bool nonzero =
+            std::any_of(ref.begin(), ref.end(), [](double v) { return std::abs(v) > 1e-6; });
+        st_.check(nonzero ? 1.0 : 0.0, 1.0, 0.0, 0.0, label + ": reference is not zero");
+
+        CallArgs<Norms> args = device_args_;
+        for (double cutoff : {0.0, 1e-12}) {
+            args.cutoff = cutoff;
+            check_device_call(label, device_fn, args, ref, call);
+        }
+        if (screening == Screening::none) return;
+
+        const std::vector<double> zero(n_out, 0.0);
+        args.cutoff = 1e12;
+        check_device_call(label + " (cutoff above all bounds)", device_fn, args, zero, call);
+        if (screening == Screening::cutoff_and_norms) {
+            args.cutoff = 1e-12;
+            args.dnorms = zero_norms_;
+            check_device_call(label + " (norms of a zero density)", device_fn, args, zero, call);
+        }
+    }
+
+    void report(const char* name)
+    {
+        const std::vector<double> inputs = device_in_.download();
+        st_.check(inputs == host_in_ ? 1.0 : 0.0, 1.0, 0.0, 0.0, "device inputs are unchanged");
+        st_.report(name);
+        if (st_.failed > 0) ++g_failed;
+    }
+
+private:
+    static std::size_t input_size(std::size_t nbf, std::size_t naux)
+    {
+        std::size_t nmo_total = 0;
+        for (std::size_t n : kNmo) nmo_total += n;
+        return kNdens * nbf * nbf + nmo_total * nbf + kNdens * nbf * kNmo[0] + kNdens * naux +
+               naux * naux;
+    }
+
+    static CallArgs<Norms> slice_inputs(const double* p, std::size_t nbf, std::size_t naux)
+    {
+        CallArgs<Norms> args;
+        args.D = p;
+        p += kNdens * nbf * nbf;
+        for (std::size_t i = 0; i < kNmo.size(); ++i) {
+            args.C[i] = p;
+            p += nbf * kNmo[i];
+        }
+        args.C_right = p;
+        p += kNdens * nbf * kNmo[0];
+        args.c_aux = p;
+        p += kNdens * naux;
+        args.metric = p;
+        return args;
+    }
+
+    // C99 functions return a status, C++ functions throw.
+    template <typename Fn, typename Call>
+    void run(
+        const std::string& label,
+        Fn* fn,
+        const CallArgs<Norms>& args,
+        double* out,
+        const Call& call)
+    {
+        if constexpr (std::is_void_v<decltype(call(fn, args, out))>) {
+            call(fn, args, out);
+        } else {
+            const int rc = call(fn, args, out);
+            st_.check(static_cast<double>(rc), static_cast<double>(LIBAOINT_OK), 0.0, 0.0,
+                      label + ": returns LIBAOINT_OK");
+        }
+    }
+
+    template <typename Fn, typename Call>
+    void check_device_call(
+        const std::string& label,
+        Fn* device_fn,
+        const CallArgs<Norms>& args,
+        const std::vector<double>& expected,
+        const Call& call)
+    {
+        DevBuf<double> d_out(expected.size(), stream_, -777.0);
+        run(label, device_fn, args, d_out.data(), call);
+        const std::vector<double> got = d_out.download();
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            st_.check(got[i], expected[i], 1e-11, 1e-10, label);
+        }
+    }
+
+    cudaStream_t stream_ = nullptr;
+    const Norms* zero_norms_ = nullptr;
+    std::vector<double> host_in_;
+    DevBuf<double> device_in_;
+    CallArgs<Norms> host_args_;
+    CallArgs<Norms> device_args_;
+    libaoint_test::Stats st_;
+};
+
+void test_one_body_blocks_device_zero_copy(cudaStream_t stream)
+{
+    using namespace libaoint;
+
+    gpu::Workspace gws = gpu::Workspace::from_cuda_stream(0, stream, gpu::FallbackPolicy::error);
+    const BasisContext obs = make_basis(kObsShells, kObsAtoms);
+    const BasisContext aux = make_basis(kAuxShells, kAuxAtoms);
+    DeviceCheck<ShellBlockNorms> chk(obs.nbf(), aux.nbf(), nullptr, stream);
+
+    const GaussianCharges charges{
+        {6.0, {{0.0, 0.0, 0.0}}, 0.0},
+        {4.0, {{0.8, -0.35, 0.4}}, 2.2},
+        {-0.75, {{2.1, 1.3, -1.0}}, 1.5},
+    };
+    const std::array<double, 3> erfx_p{{0.50, 0.85, 0.25}};
+    const std::array<double, 3> origin{{0.15, -0.25, 0.35}};
+
+    const std::pair<Operator, const char*> ops[] = {
+        {Operator::overlap, "overlap"},
+        {Operator::kinetic, "kinetic"},
+        {Operator::emultipole2, "emultipole2"},
+        {Operator::erfx_nuclear, "erfx_nuclear"},
+        {Operator::opVop, "opVop"},
+    };
+    for (const auto& [op, op_name] : ops) {
+        for (int deriv = 0; deriv <= 2; ++deriv) {
+            for (const BasisContext* ket : {&obs, &aux}) {
+                Evaluator ev(obs, *ket, op, deriv, 0.0);
+                if (op == Operator::erfx_nuclear) ev.set_params(std::make_tuple(erfx_p, charges));
+                if (op == Operator::opVop) ev.set_params(charges);
+                if (op == Operator::emultipole2) ev.set_params(origin);
+                ev.prescale_by(1.15);
+                const std::string tag = std::string(op_name) + " d" + std::to_string(deriv) +
+                                        (ket == &obs ? "" : " dual") + " ";
+                const std::size_t nsets = ev.nshellsets();
+
+                chk.compare(
+                    tag + "compute1e_block_device",
+                    nsets * obs.shell_range_nbf(1, 4) * ket->shell_range_nbf(0, 3),
+                    gpu::compute1e_block, gpu::compute1e_block_device, Screening::none,
+                    [&](auto fn, const auto&, double* out) { fn(ev, 1, 4, 0, 3, out, gws); });
+                if (deriv == 0) {
+                    chk.compare(
+                        tag + "compute_matrix_device", nsets * obs.nbf() * ket->nbf(),
+                        gpu::compute_matrix, gpu::compute_matrix_device, Screening::none,
+                        [&](auto fn, const auto&, double* out) { fn(ev, out, gws); });
+                }
+            }
+        }
+    }
+
+    chk.report("Zero-Copy Device API: 1-Body Matrices & Blocks (d0..d2)");
+}
+
+template <typename Params>
+void check_two_body_operator(
+    DeviceCheck<libaoint::ShellBlockNorms>& chk,
+    const libaoint::BasisContext& obs,
+    const libaoint::BasisContext& aux,
+    libaoint::Operator op,
+    const Params& params,
+    const std::string& op_name,
+    libaoint::gpu::Workspace& gws)
+{
+    using namespace libaoint;
+
+    const std::size_t nbf = obs.nbf(), naux = aux.nbf();
+    const std::size_t mat = nbf * nbf;
+    const std::size_t nc = 3u * static_cast<std::size_t>(obs.natoms());
+
+    const bool definite = SchwarzBounds::supports_operator(op, params);
+    // Several functions do not screen the operators outside the Coulomb family
+    const bool coulomb_family = (op == Operator::coulomb || op == Operator::erfx_coulomb);
+    const Screening screening = coulomb_family ? Screening::cutoff : Screening::none;
+    const Screening density_screening =
+        coulomb_family ? Screening::cutoff_and_norms : Screening::none;
+
+    for (int deriv = 0; deriv <= 2; ++deriv) {
+        Evaluator ev4(obs, op, deriv, 0.0, params);
+        Evaluator ev2(aux, op, deriv, 0.0, params, BraKet::xs_xs);
+        Evaluator ev_aux_bra(aux, obs, op, deriv, 0.0, params, BraKet::xs_xx);
+        Evaluator ev_aux_ket(obs, aux, op, deriv, 0.0, params, BraKet::xx_xs);
+        std::optional<SchwarzBounds> bounds;
+        if (definite) bounds.emplace(obs, aux, op, deriv, params);
+        for (Evaluator* ev : {&ev4, &ev2, &ev_aux_bra, &ev_aux_ket}) {
+            ev->prescale_by(1.15);
+            if (definite) ev->set_schwarz_bounds(&*bounds);
+        }
+        const std::string tag = op_name + " d" + std::to_string(deriv) + " ";
+
+        chk.compare(
+            tag + "compute2c_block_device",
+            ev2.nshellsets() * aux.shell_range_nbf(1, 4) * aux.shell_range_nbf(0, 5),
+            gpu::compute2c_block, gpu::compute2c_block_device, screening,
+            [&](auto fn, const auto& a, double* out) { fn(ev2, 1, 4, 0, 5, out, gws, a.cutoff); });
+        const std::size_t size_3c = ev_aux_bra.nshellsets() * aux.shell_range_nbf(2, 5) *
+                                    obs.shell_range_nbf(0, 3) * obs.shell_range_nbf(1, 4);
+        chk.compare(
+            tag + "compute3c_block_device xs_xx", size_3c,
+            gpu::compute3c_block, gpu::compute3c_block_device, screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev_aux_bra, 2, 5, 0, 3, 1, 4, out, gws, a.cutoff);
+            });
+        chk.compare(
+            tag + "compute3c_block_device xx_xs", size_3c,
+            gpu::compute3c_block, gpu::compute3c_block_device, screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev_aux_ket, 0, 3, 1, 4, 2, 5, out, gws, a.cutoff);
+            });
+        for (const auto& r : kRanges4c) {
+            chk.compare(
+                tag + "compute4c_block_device",
+                ev4.nshellsets() * obs.shell_range_nbf(r[0], r[1]) *
+                    obs.shell_range_nbf(r[2], r[3]) * obs.shell_range_nbf(r[4], r[5]) *
+                    obs.shell_range_nbf(r[6], r[7]),
+                gpu::compute4c_block, gpu::compute4c_block_device, screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(ev4, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], out, gws, a.cutoff);
+                });
+        }
+
+        if (deriv == 1) {
+            chk.compare(
+                tag + "contract_2body_deriv1_device", nc,
+                gpu::contract_2body_deriv1, gpu::contract_2body_deriv1_device, density_screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(ev4, a.D, out, gws, 0.9, -0.4, a.cutoff, a.dnorms);
+                });
+        }
+        if (deriv == 2) {
+            chk.compare(
+                tag + "contract_2body_deriv2_device", nc * nc,
+                gpu::contract_2body_deriv2, gpu::contract_2body_deriv2_device, density_screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(ev4, a.D, out, gws, 0.9, -0.4, a.cutoff, a.dnorms);
+                });
+        }
+        if (deriv != 0) continue;
+
+        const Evaluator ev2_dual(obs, aux, op, 0, 0.0, params, BraKet::xs_xs);
+        chk.compare(
+            tag + "compute_matrix_device xs_xs", nbf * naux,
+            gpu::compute_matrix, gpu::compute_matrix_device, Screening::none,
+            [&](auto fn, const auto&, double* out) { fn(ev2_dual, out, gws); });
+        if (definite) {
+            const std::size_t nsh = static_cast<std::size_t>(obs.nshells());
+            chk.compare(
+                tag + "compute_pair_schwarz_norms_device", nsh * (nsh + 1u) / 2u,
+                gpu::compute_pair_schwarz_norms, gpu::compute_pair_schwarz_norms_device,
+                Screening::none, [&](auto fn, const auto&, double* out) { fn(ev4, out, gws); });
+            for (const Evaluator* ev : {&ev2, &ev_aux_bra, &ev_aux_ket}) {
+                chk.compare(
+                    tag + "compute_aux_schwarz_norms_device",
+                    static_cast<std::size_t>(aux.nshells()),
+                    gpu::compute_aux_schwarz_norms, gpu::compute_aux_schwarz_norms_device,
+                    Screening::none, [&](auto fn, const auto&, double* out) { fn(*ev, out, gws); });
+            }
+        }
+
+        // 4-centre contractions
+        chk.compare(
+            tag + "contract_fock_device J + K", 2u * mat,
+            gpu::contract_fock, gpu::contract_fock_device, density_screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev4, a.D, out, out + mat, gws, a.cutoff, a.dnorms);
+            });
+        chk.compare(
+            tag + "contract_fock_device J", mat,
+            gpu::contract_fock, gpu::contract_fock_device, density_screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev4, a.D, out, nullptr, gws, a.cutoff, a.dnorms);
+            });
+        chk.compare(
+            tag + "contract_fock_device K", mat,
+            gpu::contract_fock, gpu::contract_fock_device, density_screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev4, a.D, nullptr, out, gws, a.cutoff, a.dnorms);
+            });
+        chk.compare(
+            tag + "contract_fock_batch_device", 2u * kNdens * mat,
+            gpu::contract_fock_batch, gpu::contract_fock_batch_device, density_screening,
+            [&](auto fn, const auto& a, double* out) {
+                fn(ev4, kNdens, a.D, out, out + kNdens * mat, gws, a.cutoff, a.dnorms);
+            });
+        chk.compare(
+            tag + "contract_4c_half_transform_device", mat * kNmo[0] * kNmo[1],
+            gpu::contract_4c_half_transform, gpu::contract_4c_half_transform_device,
+            Screening::none, [&](auto fn, const auto& a, double* out) {
+                fn(ev4, a.C[0], kNmo[0], a.C[1], kNmo[1], out, gws, a.cutoff);
+            });
+        chk.compare(
+            tag + "contract_4c_mo_transform_device", kNmo[0] * kNmo[1] * kNmo[2] * kNmo[3],
+            gpu::contract_4c_mo_transform, gpu::contract_4c_mo_transform_device,
+            Screening::none, [&](auto fn, const auto& a, double* out) {
+                fn(ev4, a.C[0], kNmo[0], a.C[1], kNmo[1], a.C[2], kNmo[2], a.C[3], kNmo[3], out,
+                   gws, a.cutoff);
+            });
+
+        // 3-centre contractions
+        for (const Evaluator* ev3 : {&ev_aux_bra, &ev_aux_ket}) {
+            const std::string tag3 = tag + (ev3 == &ev_aux_bra ? "xs_xx " : "xx_xs ");
+            chk.compare(
+                tag3 + "contract_3c_to_aux_device", naux,
+                gpu::contract_3c_to_aux, gpu::contract_3c_to_aux_device, density_screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.D, out, gws, a.cutoff, a.dnorms);
+                });
+            chk.compare(
+                tag3 + "contract_3c_to_aux_batch_device", kNdens * naux,
+                gpu::contract_3c_to_aux_batch, gpu::contract_3c_to_aux_batch_device,
+                density_screening, [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, kNdens, a.D, out, gws, a.cutoff, a.dnorms);
+                });
+            chk.compare(
+                tag3 + "contract_3c_from_aux_device", mat,
+                gpu::contract_3c_from_aux, gpu::contract_3c_from_aux_device, screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.c_aux, out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_from_aux_batch_device", kNdens * mat,
+                gpu::contract_3c_from_aux_batch, gpu::contract_3c_from_aux_batch_device, screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, kNdens, a.c_aux, out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_half_transform_device", naux * nbf * kNmo[0],
+                gpu::contract_3c_half_transform, gpu::contract_3c_half_transform_device, screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.C[0], kNmo[0], out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_half_transform_device (2 MOs)", naux * nbf * kNmo[1],
+                gpu::contract_3c_half_transform, gpu::contract_3c_half_transform_device,
+                Screening::none, [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.C[1], kNmo[1], out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_mo_transform_device", naux * kNmo[0] * kNmo[1],
+                gpu::contract_3c_mo_transform, gpu::contract_3c_mo_transform_device,
+                Screening::none, [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.C[0], kNmo[0], a.C[1], kNmo[1], out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_ri_exchange_device", mat,
+                gpu::contract_3c_ri_exchange, gpu::contract_3c_ri_exchange_device, screening,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.metric, a.C[0], kNmo[0], out, gws, a.cutoff);
+                });
+            chk.compare(
+                tag3 + "contract_3c_ri_exchange_asymmetric_batch_device", kNdens * mat,
+                gpu::contract_3c_ri_exchange_asymmetric_batch,
+                gpu::contract_3c_ri_exchange_asymmetric_batch_device, Screening::none,
+                [&](auto fn, const auto& a, double* out) {
+                    fn(*ev3, a.metric, a.C[0], kNmo[0], kNdens, a.C_right, out, gws, a.cutoff);
+                });
+        }
+    }
+}
+
+void test_two_body_device_zero_copy(cudaStream_t stream)
+{
+    using namespace libaoint;
+
+    gpu::Workspace gws = gpu::Workspace::from_cuda_stream(0, stream, gpu::FallbackPolicy::error);
+    const BasisContext obs = make_basis(kObsShells, kObsAtoms);
+    const BasisContext aux = make_basis(kAuxShells, kAuxAtoms);
+    const std::vector<double> zero(obs.nbf() * obs.nbf(), 0.0);
+    const ShellBlockNorms zero_norms = compute_shell_block_norms(obs, zero.data());
+    DeviceCheck<ShellBlockNorms> chk(obs.nbf(), aux.nbf(), &zero_norms, stream);
+
+    const std::array<double, 3> erfx_p{{0.45, 0.80, 0.25}};
+    const ContractedGaussianGeminal gem{{1.15, 0.50}, {0.45, -0.20}};
+    check_two_body_operator(
+        chk, obs, aux, Operator::coulomb, default_parameters{}, "coulomb", gws);
+    check_two_body_operator(chk, obs, aux, Operator::erfx_coulomb, erfx_p, "erfx_coulomb", gws);
+    check_two_body_operator(chk, obs, aux, Operator::stg_x_coulomb, 0.65, "stg_x_coulomb", gws);
+    check_two_body_operator(chk, obs, aux, Operator::cgtg, gem, "cgtg", gws);
+
+    chk.report("Zero-Copy Device API: 2-Body Blocks, Fock, Density Fitting & MO Transforms");
+}
+
+// Owning handle of the C99 API.
+template <typename T, void (*Destroy)(T*)>
+struct CHandleDeleter {
+    void operator()(T* p) const noexcept { Destroy(p); }
+};
+template <typename T, void (*Destroy)(T*)>
+using CHandle = std::unique_ptr<T, CHandleDeleter<T, Destroy>>;
+
+using CShell = CHandle<libaoint_shell_t, libaoint_shell_destroy>;
+using CBasis = CHandle<libaoint_basis_t, libaoint_basis_destroy>;
+using CSchwarz = CHandle<libaoint_schwarz_t, libaoint_schwarz_destroy>;
+using CEvaluator = CHandle<libaoint_evaluator_t, libaoint_evaluator_destroy>;
+using CNorms = CHandle<libaoint_shell_block_norms_t, libaoint_gpu_shell_block_norms_destroy>;
+using CWorkspace = CHandle<libaoint_gpu_workspace_t, libaoint_gpu_workspace_destroy>;
+
+CBasis make_c_basis(
+    const std::vector<libaoint_test::ShellSpec>& specs,
+    const std::vector<int>& atoms)
+{
+    std::vector<CShell> shells;
+    std::vector<const libaoint_shell_t*> handles;
+    for (const auto& s : specs) {
+        shells.emplace_back(libaoint_shell_create(
+            s.l, s.pure ? 1 : 0, s.alpha.size(), s.alpha.data(), s.coeff.data(), s.O.data(), 1));
+        handles.push_back(shells.back().get());
+    }
+    return CBasis(libaoint_basis_create_from_shells(handles.size(), handles.data(), atoms.data()));
+}
+
+void test_blocks_and_two_body_c_api_device_zero_copy(cudaStream_t stream)
+{
+    const CWorkspace c_ws(
+        libaoint_gpu_workspace_create_with_stream(0, stream, LIBAOINT_GPU_FALLBACK_ERROR));
+    libaoint_gpu_workspace_t* ws = c_ws.get();
+    const CBasis obs = make_c_basis(kObsShells, kObsAtoms);
+    const CBasis aux = make_c_basis(kAuxShells, kAuxAtoms);
+    const std::size_t nbf = libaoint_basis_nbf(obs.get()), naux = libaoint_basis_nbf(aux.get());
+    const std::size_t mat = nbf * nbf;
+    const std::size_t nc = 3u * static_cast<std::size_t>(libaoint_basis_natoms(obs.get()));
+    const std::size_t nsh = static_cast<std::size_t>(libaoint_basis_nshells(obs.get()));
+    const std::size_t naux_sh = static_cast<std::size_t>(libaoint_basis_nshells(aux.get()));
+    const auto range_nbf = [](const CBasis& basis, int begin, int end) {
+        std::size_t n = 0;
+        libaoint_basis_shell_range_nbf(basis.get(), begin, end, &n);
+        return n;
+    };
+
+    const std::vector<double> zero(mat, 0.0);
+    const CNorms zero_norms(libaoint_gpu_shell_block_norms_create(obs.get(), zero.data()));
+    DeviceCheck<libaoint_shell_block_norms_t> chk(nbf, naux, zero_norms.get(), stream);
+
+    const CSchwarz bounds(libaoint_schwarz_create_erfx(
+        obs.get(), aux.get(), 2, 0.45, 0.80, 0.25, LIBAOINT_CART_NORM_STANDARD));
+    const auto make_ev = [&](const CBasis& bra, const CBasis& ket, int braket, int deriv) {
+        CEvaluator ev(libaoint_evaluator_create(
+            bra.get(), ket.get(), LIBAOINT_OP_ERFX_COULOMB, braket, deriv, 0.0));
+        libaoint_evaluator_set_erfx(ev.get(), 0.45, 0.80, 0.25);
+        libaoint_evaluator_set_schwarz_bounds(ev.get(), bounds.get());
+        return ev;
+    };
+    const CEvaluator ev1(libaoint_evaluator_create(
+        obs.get(), aux.get(), LIBAOINT_OP_EMULTIPOLE1, LIBAOINT_BRAKET_X_X, 0, 0.0));
+    const CEvaluator ev2 = make_ev(aux, aux, LIBAOINT_BRAKET_XS_XS, 0);
+    const CEvaluator ev3 = make_ev(aux, obs, LIBAOINT_BRAKET_XS_XX, 0);
+    const CEvaluator ev4 = make_ev(obs, obs, LIBAOINT_BRAKET_XX_XX, 0);
+    const CEvaluator ev4_d1 = make_ev(obs, obs, LIBAOINT_BRAKET_XX_XX, 1);
+    const CEvaluator ev4_d2 = make_ev(obs, obs, LIBAOINT_BRAKET_XX_XX, 2);
+
+    // 1. Matrices, blocks, and Schwarz norms
+    chk.compare(
+        "C99 compute_matrix_device", 4u * nbf * naux,
+        libaoint_gpu_evaluator_compute_matrix, libaoint_gpu_evaluator_compute_matrix_device,
+        Screening::none,
+        [&](auto fn, const auto&, double* out) { return fn(ev1.get(), out, ws); });
+    chk.compare(
+        "C99 compute1e_block_device", 4u * range_nbf(obs, 1, 4) * range_nbf(aux, 0, 5),
+        libaoint_gpu_evaluator_compute1e_block, libaoint_gpu_evaluator_compute1e_block_device,
+        Screening::none,
+        [&](auto fn, const auto&, double* out) { return fn(ev1.get(), 1, 4, 0, 5, out, ws); });
+    chk.compare(
+        "C99 compute2c_block_device", range_nbf(aux, 1, 4) * range_nbf(aux, 0, 5),
+        libaoint_gpu_evaluator_compute2c_block, libaoint_gpu_evaluator_compute2c_block_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev2.get(), 1, 4, 0, 5, out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 compute3c_block_device",
+        range_nbf(aux, 2, 5) * range_nbf(obs, 0, 3) * range_nbf(obs, 1, 4),
+        libaoint_gpu_evaluator_compute3c_block, libaoint_gpu_evaluator_compute3c_block_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), 2, 5, 0, 3, 1, 4, out, ws, a.cutoff);
+        });
+    for (const auto& r : kRanges4c) {
+        chk.compare(
+            "C99 compute4c_block_device",
+            range_nbf(obs, r[0], r[1]) * range_nbf(obs, r[2], r[3]) *
+                range_nbf(obs, r[4], r[5]) * range_nbf(obs, r[6], r[7]),
+            libaoint_gpu_evaluator_compute4c_block, libaoint_gpu_evaluator_compute4c_block_device,
+            Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+                return fn(
+                    ev4.get(), r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7],
+                    out, ws, a.cutoff);
+            });
+    }
+    chk.compare(
+        "C99 compute_pair_schwarz_norms_device", nsh * (nsh + 1u) / 2u,
+        libaoint_gpu_compute_pair_schwarz_norms, libaoint_gpu_compute_pair_schwarz_norms_device,
+        Screening::none,
+        [&](auto fn, const auto&, double* out) { return fn(ev4.get(), out, ws); });
+    chk.compare(
+        "C99 compute_aux_schwarz_norms_device", naux_sh,
+        libaoint_gpu_compute_aux_schwarz_norms, libaoint_gpu_compute_aux_schwarz_norms_device,
+        Screening::none,
+        [&](auto fn, const auto&, double* out) { return fn(ev3.get(), out, ws); });
+
+    // 2. 4-centre contractions
+    chk.compare(
+        "C99 contract_fock_device", 2u * mat,
+        libaoint_gpu_contract_fock, libaoint_gpu_contract_fock_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(ev4.get(), a.D, out, out + mat, ws, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_fock_batch_device", 2u * kNdens * mat,
+        libaoint_gpu_contract_fock_batch, libaoint_gpu_contract_fock_batch_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(
+                ev4.get(), kNdens, a.D, out, out + kNdens * mat, ws, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_2body_deriv1_device", nc,
+        libaoint_gpu_contract_2body_deriv1, libaoint_gpu_contract_2body_deriv1_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(ev4_d1.get(), a.D, out, ws, 0.9, -0.4, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_2body_deriv2_device", nc * nc,
+        libaoint_gpu_contract_2body_deriv2, libaoint_gpu_contract_2body_deriv2_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(ev4_d2.get(), a.D, out, ws, 0.9, -0.4, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_4c_half_transform_device", mat * kNmo[0] * kNmo[1],
+        libaoint_gpu_contract_4c_half_transform, libaoint_gpu_contract_4c_half_transform_device,
+        Screening::none, [&](auto fn, const auto& a, double* out) {
+            return fn(ev4.get(), a.C[0], kNmo[0], a.C[1], kNmo[1], out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_4c_mo_transform_device", kNmo[0] * kNmo[1] * kNmo[2] * kNmo[3],
+        libaoint_gpu_contract_4c_mo_transform, libaoint_gpu_contract_4c_mo_transform_device,
+        Screening::none, [&](auto fn, const auto& a, double* out) {
+            return fn(
+                ev4.get(), a.C[0], kNmo[0], a.C[1], kNmo[1], a.C[2], kNmo[2], a.C[3], kNmo[3],
+                out, ws, a.cutoff);
+        });
+
+    // 3. 3-centre contractions
+    chk.compare(
+        "C99 contract_3c_to_aux_device", naux,
+        libaoint_gpu_contract_3c_to_aux, libaoint_gpu_contract_3c_to_aux_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), a.D, out, ws, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_3c_to_aux_batch_device", kNdens * naux,
+        libaoint_gpu_contract_3c_to_aux_batch, libaoint_gpu_contract_3c_to_aux_batch_device,
+        Screening::cutoff_and_norms, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), kNdens, a.D, out, ws, a.cutoff, a.dnorms);
+        });
+    chk.compare(
+        "C99 contract_3c_from_aux_device", mat,
+        libaoint_gpu_contract_3c_from_aux, libaoint_gpu_contract_3c_from_aux_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), a.c_aux, out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_3c_from_aux_batch_device", kNdens * mat,
+        libaoint_gpu_contract_3c_from_aux_batch, libaoint_gpu_contract_3c_from_aux_batch_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), kNdens, a.c_aux, out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_3c_half_transform_device", naux * nbf * kNmo[0],
+        libaoint_gpu_contract_3c_half_transform, libaoint_gpu_contract_3c_half_transform_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), a.C[0], kNmo[0], out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_3c_mo_transform_device", naux * kNmo[0] * kNmo[1],
+        libaoint_gpu_contract_3c_mo_transform, libaoint_gpu_contract_3c_mo_transform_device,
+        Screening::none, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), a.C[0], kNmo[0], a.C[1], kNmo[1], out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_3c_ri_exchange_device", mat,
+        libaoint_gpu_contract_3c_ri_exchange, libaoint_gpu_contract_3c_ri_exchange_device,
+        Screening::cutoff, [&](auto fn, const auto& a, double* out) {
+            return fn(ev3.get(), a.metric, a.C[0], kNmo[0], out, ws, a.cutoff);
+        });
+    chk.compare(
+        "C99 contract_3c_ri_exchange_asymmetric_batch_device", kNdens * mat,
+        libaoint_gpu_contract_3c_ri_exchange_asymmetric_batch,
+        libaoint_gpu_contract_3c_ri_exchange_asymmetric_batch_device, Screening::none,
+        [&](auto fn, const auto& a, double* out) {
+            return fn(
+                ev3.get(), a.metric, a.C[0], kNmo[0], kNdens, a.C_right, out, ws, a.cutoff);
+        });
+
+    chk.report("Zero-Copy Device API: Matrices, Blocks & 2-Body Functions (C99)");
+}
+
 void test_security_nan_propagation_device(cudaStream_t stream)
 {
     using namespace libaoint;
@@ -727,8 +1435,12 @@ int main()
         test_grid_potential_device_zero_copy(stream);
         test_one_body_deriv_device_zero_copy(stream);
         test_fock_deriv1_vjp_device_zero_copy(stream);
+        test_one_body_blocks_device_zero_copy(stream);
+        test_two_body_device_zero_copy(stream);
+        test_blocks_and_two_body_c_api_device_zero_copy(stream);
         test_security_nan_propagation_device(stream);
-    } catch (...) {
+    } catch (const std::exception& e) {
+        std::printf("test_gpu_device: FAILED with an exception: %s\n", e.what());
         cudaStreamDestroy(stream);
         libaoint::finalize();
         return 1;
