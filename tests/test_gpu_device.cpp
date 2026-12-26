@@ -1411,6 +1411,39 @@ void test_security_nan_propagation_device(cudaStream_t stream)
                  "[H-5] contract_3c_to_aux_device propagates NaN under screening");
     }
 
+    // [H-5] The gradient and Hessian kernels must not skip the quartets with a NaN weight.
+    // Shells s, p, and d with and without the `E_tilde` cache reach all of these kernels.
+    for (std::size_t limit : {gpu::Workspace::default_e_tilde_cache_limit_bytes, std::size_t{0}}) {
+        gws.set_e_tilde_cache_limit_bytes(limit);
+        for (int l : {0, 1, 2}) {
+            const BasisContext ctx_l(
+                std::vector<Shell>{
+                    Shell{{1.5}, {{l, l > 1, {1.0}}}, {0.0, 0.0, 0.0}},
+                    Shell{{0.9}, {{l, l > 1, {1.0}}}, {0.7, -0.3, 0.4}},
+                },
+                std::vector<int>{0, 1});
+            std::vector<double> D_l(ctx_l.nbf() * ctx_l.nbf(), 0.1);
+            D_l[0] = std::numeric_limits<double>::quiet_NaN();
+            DevBuf<double> d_D_l(D_l.size(), stream);
+            d_D_l.upload(D_l);
+            for (int deriv : {1, 2}) {
+                Evaluator ev(ctx_l, Operator::coulomb, deriv, 0.0);
+                DevBuf<double> d_out(deriv == 1 ? 6u : 36u, stream, 0.0);
+                const auto contract = (deriv == 1) ? gpu::contract_2body_deriv1_device
+                                                   : gpu::contract_2body_deriv2_device;
+                contract(ev, d_D_l.data(), d_out.data(), gws, 1.0, 0.5, 1e-10, nullptr);
+                const auto got = d_out.download();
+                const bool all_nan =
+                    std::all_of(got.begin(), got.end(), [](double v) { return std::isnan(v); });
+                st.check(all_nan ? 1.0 : 0.0, 1.0, 0.0, 0.0,
+                         "[H-5] contract_2body_deriv" + std::to_string(deriv) +
+                             "_device propagates NaN, l = " + std::to_string(l) +
+                             (limit == 0 ? " without E_tilde" : ""));
+            }
+        }
+    }
+    gws.set_e_tilde_cache_limit_bytes(gpu::Workspace::default_e_tilde_cache_limit_bytes);
+
     st.report("Zero-Copy Device API: Security NaN-Propagation Regressions ([H-5])");
     if (st.failed > 0) ++g_failed;
 }

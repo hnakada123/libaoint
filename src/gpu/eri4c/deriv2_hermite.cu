@@ -512,7 +512,7 @@ __global__ __launch_bounds__(64, 2) void deriv2_hermite_2warp_w_kernel(
             my_w_l1 += std::abs(wv);
         }
         my_w_l1 = warp_reduce_sum_f64(my_w_l1);
-        if (!(__shfl_sync(kFullMask, my_w_l1, 0) > 0.0)) continue;
+        if (__shfl_sync(kFullMask, my_w_l1, 0) == 0.0) continue;
 
         for (int idx = lane; idx < kDeriv2SharedHElems; idx += 32) s_H[idx] = 0.0;
         __syncwarp(kFullMask);

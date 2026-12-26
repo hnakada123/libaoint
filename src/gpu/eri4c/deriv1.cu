@@ -320,7 +320,7 @@ __global__ void deriv1_tier2_block_rys_kernel(
         if (threadIdx.x == 0) {
             const double w_l1 =
                 s_warp_red[0][0] + s_warp_red[1][0] + s_warp_red[2][0] + s_warp_red[3][0];
-            s_skip_quartet = !(w_l1 > 0.0) ? 1 : 0;
+            s_skip_quartet = (w_l1 == 0.0) ? 1 : 0;
         }
         __syncthreads();
         if (s_skip_quartet != 0) continue;

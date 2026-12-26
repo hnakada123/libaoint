@@ -432,7 +432,7 @@ __global__ __launch_bounds__(32 * NWarps, MinBlocksPerSm) void deriv1_hermite_mw
             my_w_l1 += std::abs(wv);
         }
         my_w_l1 = warp_reduce_sum_f64(my_w_l1);
-        if (!(__shfl_sync(kFullMask, my_w_l1, 0) > 0.0)) continue;
+        if (__shfl_sync(kFullMask, my_w_l1, 0) == 0.0) continue;
 
         const std::int64_t bra_e_base = pair_e_offsets[qt.bra_pair_idx];
         const std::int64_t ket_e_base = pair_e_offsets[qt.ket_pair_idx];

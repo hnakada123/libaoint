@@ -173,7 +173,7 @@ LIBAOINT_GPU_HOST_DEVICE inline void evaluate_and_contract_deriv1_tier1_static_d
         static_cast<std::size_t>(sk.bf_offset),
         static_cast<std::size_t>(sl.bf_offset),
         mult, D_alpha, da_is_sym, D_beta, db_is_sym, j_scale, k_scale, w_buf0);
-    if (!(w_l1 > 0.0)) return;
+    if (w_l1 == 0.0) return;
 
     const double* w_xform = transform_quartet_4axis_transpose_serial_device(
         La, Lb, Lc, Ld,
