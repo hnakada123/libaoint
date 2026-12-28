@@ -28,8 +28,9 @@
 //   * each shell set is a row-major array over the functions of
 //     (bra1, bra2, ket1, ket2) or, for one-body operators, (bra, ket); a
 //     unit shell contributes a dimension of 1;
-//   * deriv_order = 1 yields 3*N shell sets (N = number of non-unit centres:
-//     4, 3 or 2), ordered (centre, axis) with centres in argument order;
+//   * deriv_order = 1 yields 3*N shell sets (N = number of non-unit centres
+//     of the braket: 4, 3 or 2), ordered (centre, axis) with centres in
+//     argument order;
 //   * deriv_order = 2 yields 3N(3N+1)/2 shell sets: the upper triangle
 //     (row-major, including the diagonal) of the Hessian with respect to the
 //     same 3N coordinates;
@@ -202,6 +203,14 @@ public:
     /// (bra1, bra2, ket), xx_xx (bra1, bra2, ket1, ket2).  Four shells (with
     /// Shell::unit() in the unit positions) are accepted for every two-body
     /// braket.
+    ///
+    /// As in libint2, Shell::unit() may also take the place of any other
+    /// shell, in one- and two-body integrals: (a | V | unit), or (a b | c unit)
+    /// with the braket xx_xx.  It counts as a centre there, whose derivatives
+    /// are zero.  At most one shell of each pair, (bra, ket) or (bra1, bra2)
+    /// and (ket1, ket2), can be the unit shell: the integral over a pair of
+    /// them diverges, and compute() throws std::invalid_argument (libint2
+    /// 2.13.1 returns NaN or null targets).
     template <typename... ShellPack>
     const target_ptr_vec& compute(const Shell& first_shell,
                                   const ShellPack&... rest_of_shells)
@@ -213,7 +222,8 @@ public:
         return compute_n(nargs, shells);
     }
 
-    /// One-body integrals of the shell pair.  With deriv_order = 2 and an
+    /// One-body integrals of the shell pair, one of which may be
+    /// Shell::unit() (see compute()).  With deriv_order = 2 and an
     /// operator with point charges the shell sets that mix the positions of
     /// two different charges vanish identically; their pointers all refer
     /// to one shared block of zeros.

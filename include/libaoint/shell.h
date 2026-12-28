@@ -116,7 +116,8 @@ struct Shell {
 
     /// The "unit" shell: an s function with zero exponent and unit
     /// coefficient (the constant function 1).  Used in place of a missing
-    /// centre for 3- and 2-centre integrals.
+    /// centre for 3- and 2-centre integrals, and accepted by
+    /// Engine::compute() in place of one shell of each pair.
     static const Shell& unit();
 
     /// Coefficient of contraction c with respect to the *normalized*

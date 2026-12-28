@@ -1013,6 +1013,7 @@ int main(int argc, char** argv)
     check_solidharmonics();
     check_library();
     check_two_body_kernels();
+    check_unit_shell();
     check_utilities();
     check_known_gaps();
     check_verbose(dir);

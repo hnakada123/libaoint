@@ -247,9 +247,11 @@ void test_nan_inf_and_extreme_floats()
     e1.set_params(Engine::point_charges_type{{1.0, {{0.0, 0.0, 1.0}}}});
     expect(throws<std::invalid_argument>([&] { e1.compute(mut_inf_exp, valid); }) &&
                throws<std::invalid_argument>([&] { e1.compute(mut_nan_exp, valid); }) &&
+               throws<std::invalid_argument>([&] { e1.compute(mut_zero_exp, valid); }) &&
+               throws<std::invalid_argument>([&] { e1.compute(valid, mut_zero_exp); }) &&
                throws<std::invalid_argument>([&] { e1.compute(mut_nan_o, valid); }) &&
                throws<std::invalid_argument>([&] { e1.compute(mut_inf_c, valid); }),
-           "Engine::compute1 rejects mutated Inf/NaN exponents, centers, and coefficients");
+           "Engine::compute1 rejects mutated zero/Inf/NaN exponents, centers, and coefficients");
 
     Engine e1_badq(Operator::nuclear, 1, 2);
     e1_badq.set_params(Engine::point_charges_type{{nan, {{0.0, 0.0, 1.0}}}});
@@ -266,6 +268,27 @@ void test_nan_inf_and_extreme_floats()
                throws<std::invalid_argument>([&] { e2.compute(mut_nan_o, valid, valid, valid); }) &&
                throws<std::invalid_argument>([&] { e2.compute(mut_inf_c, valid, valid, valid); }),
            "Engine::compute2 rejects mutated zero/Inf/NaN exponents, centers, and coefficients");
+
+    // Exponent 0 is for the unit shell only: s type, one primitive, coefficient 1.
+    {
+        std::vector<Shell> bad(6, Shell::unit());
+        bad[0].alpha[0] = -1.0;
+        bad[1].alpha[0] = nan;
+        bad[2].contr[0].coeff[0] = 2.0;
+        bad[3].contr[0].l = 1;
+        bad[4].O[1] = nan;
+        bad[5].alpha.push_back(0.0);
+        bad[5].contr[0].coeff.push_back(1.0);
+        bool rejected = true;
+        for (const Shell& s : bad) {
+            rejected = rejected &&
+                       throws<std::invalid_argument>([&] { e1.compute(valid, s); }) &&
+                       throws<std::invalid_argument>([&] { e1.compute(s, valid); }) &&
+                       throws<std::invalid_argument>([&] { e2.compute(valid, s, valid, valid); }) &&
+                       throws<std::invalid_argument>([&] { e2.compute(valid, valid, s, valid); });
+        }
+        expect(rejected, "Engine rejects shells that differ from the unit shell in one property");
+    }
 
     Engine e2_nan_w(Operator::erf_coulomb, 1, 0, 0, 1e-12, nan);
     Engine e2_inf_z(Operator::stg_x_coulomb, 1, 0, 0, 1e-12, inf);

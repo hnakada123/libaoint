@@ -914,4 +914,224 @@ void check_two_body_kernels()
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Shell::unit(), the constant function 1, in the place of an ordinary shell.
+// One of the two functions of a shell pair can be the unit shell: a client gets
+// the potential of a single charge distribution from the one-body integrals
+// (a | V | unit), and three-centre integrals from the four-shell call
+// (a b | c unit) of an engine for BraKet::xx_xx.
+namespace {
+
+// Copies of the shell sets of a call that gives `n` values per set.
+std::vector<std::vector<double>> sets_of(const libint2::Engine::target_ptr_vec& r, std::size_t n)
+{
+    std::vector<std::vector<double>> out;
+    for (const double* p : r) {
+        out.push_back(p != nullptr ? std::vector<double>(p, p + n) : std::vector<double>{});
+    }
+    return out;
+}
+
+bool all_close(const std::vector<double>& a, const std::vector<double>& b, double tol = 1e-12)
+{
+    bool ok = !a.empty() && a.size() == b.size();
+    for (std::size_t i = 0; ok && i < a.size(); ++i) ok = close(a[i], b[i], tol);
+    return ok;
+}
+
+bool all_zero(const std::vector<double>& a)
+{
+    return all_close(a, std::vector<double>(a.size(), 0.0));
+}
+
+}  // namespace
+
+void check_unit_shell()
+{
+    section("Shell::unit() in the place of an ordinary shell");
+    using libint2::BraKet;
+    using libint2::Engine;
+    using libint2::Operator;
+    using libint2::Shell;
+    using Charges = std::vector<std::pair<double, std::array<double, 3>>>;
+
+    const double a = 0.8;
+    const std::array<double, 3> A{{0.1, 0.3, 0.7}};
+    const std::array<double, 3> C{{0.4, -0.2, 0.1}};
+    const double N = s_norm(a);
+    const double R2 = 0.3 * 0.3 + 0.5 * 0.5 + 0.6 * 0.6;
+    const Shell& unit = Shell::unit();
+    const Shell sA = s_shell(a, A);
+    const double volume = N * std::pow(kPi / a, 1.5);  // int s_A(r) dr
+
+    // --- one-body operators -------------------------------------------------
+    {
+        Engine S(Operator::overlap, 1, 0);
+        expect(close(S.compute(sA, unit)[0][0], volume) && close(S.compute(unit, sA)[0][0], volume),
+               "overlap (s|unit) = (unit|s) = integral of the function");
+        Engine T(Operator::kinetic, 1, 0);
+        expect(close(T.compute(sA, unit)[0][0], 0.0) && close(T.compute(unit, sA)[0][0], 0.0),
+               "kinetic (s|T|unit) = 0");
+        const Charges charges{{1.5, C}};
+        const double potential = -1.5 * 2.0 * kPi / a * N * boys0(a * R2);
+        Engine V(Operator::nuclear, 1, 0);
+        V.set_params(charges);
+        expect(close(V.compute(sA, unit)[0][0], potential) &&
+                   close(V.compute(unit, sA)[0][0], potential),
+               "nuclear (s|V|unit) = (unit|V|s) = potential of the function at the charge");
+        Engine M(Operator::emultipole1, 1, 0);
+        const auto& m = M.compute(sA, unit);
+        expect(close(m[0][0], volume) && close(m[1][0], volume * A[0]) &&
+                   close(m[2][0], volume * A[1]) && close(m[3][0], volume * A[2]),
+               "emultipole1 (s|r|unit): the function's moments");
+        // the unit shell is the same constant function wherever its centre is
+        Shell moved = unit;
+        moved.O = {{0.5, -1.0, 2.0}};
+        expect(close(S.compute(sA, moved)[0][0], volume) &&
+                   close(V.compute(moved, sA)[0][0], potential),
+               "the centre of the unit shell does not matter");
+
+        const Shell d{{1.1, 0.4}, {{2, true, {0.6, 0.5}}}, A};
+        Engine V2(Operator::nuclear, 2, 2);
+        V2.set_params(charges);
+        const std::size_t nd = d.size();
+        expect(all_close(sets_of(V2.compute(d, unit), nd)[0], sets_of(V2.compute(unit, d), nd)[0]),
+               "nuclear (d|V|unit) = (unit|V|d)");
+#if LIBINT2_DERIV_ONEBODY_ORDER >= 1
+        const Shell p{{a}, {{1, false, {1.0}}}, A};
+        // d/dA_i exp(-a r_A^2) = 2 a (r - A)_i exp(-a r_A^2)
+        const double ratio = 2.0 * std::sqrt(a);  // N_p / N_s
+        const auto vp = sets_of(V2.compute(p, unit), 3)[0];
+        Engine V1(Operator::nuclear, 1, 0, 1);
+        V1.set_params(charges);
+        const auto bra = sets_of(V1.compute(sA, unit), 1);
+        const auto ket = sets_of(V1.compute(unit, sA), 1);
+        bool ok = bra.size() == 9 && ket.size() == 9;
+        for (std::size_t x = 0; ok && x < 3; ++x) {
+            const double g = 2.0 * a / ratio * vp[x];
+            ok = close(bra[x][0], g) && close(bra[3 + x][0], 0.0) && close(bra[6 + x][0], -g) &&
+                 close(ket[x][0], 0.0) && close(ket[3 + x][0], g) && close(ket[6 + x][0], -g);
+        }
+        expect(ok, "nuclear, 1st derivatives: 9 sets, those of the unit shell are zero");
+#endif
+#if LIBINT2_DERIV_ONEBODY_ORDER >= 2
+        Engine W2(Operator::nuclear, 1, 1, 2);
+        W2.set_params(charges);
+        const auto h = sets_of(W2.compute(p, unit), 3);
+        // coordinates 0..2: p shell, 3..5: unit shell, 6..8: charge
+        const auto idx = [](std::size_t P, std::size_t Q) { return P * (17 - P) / 2 + Q; };
+        bool ok2 = h.size() == 45;
+        for (std::size_t P = 0; ok2 && P < 9; ++P) {
+            for (std::size_t Q = P; ok2 && Q < 9; ++Q) {
+                const bool of_unit = (P >= 3 && P < 6) || (Q >= 3 && Q < 6);
+                if (of_unit) ok2 = all_zero(h[idx(P, Q)]);
+            }
+            // moving the shell and the charge together changes nothing
+            for (std::size_t x = 0; ok2 && P < 3 && x < 3; ++x) {
+                const auto& ss = h[idx(std::min(P, x), std::max(P, x))];
+                const auto& sc = h[idx(P, 6 + x)];
+                for (std::size_t i = 0; i < 3; ++i) ok2 = ok2 && close(ss[i] + sc[i], 0.0);
+            }
+        }
+        expect(ok2 && !all_zero(h[0]),
+               "nuclear, 2nd derivatives: 45 sets, those of the unit shell are zero");
+#endif
+    }
+
+    // --- four-shell calls with BraKet::xx_xx ----------------------------------
+    {
+        // the overlap of three s functions, and their repulsion integral
+        const double b = 1.3;
+        const Shell sC = s_shell(b, C);
+        const double Nb = s_norm(b);
+        Engine D(Operator::delta, 1, 0);
+        const double abc = 2.0 * a + b;
+        const double ref3 = N * N * Nb * std::pow(kPi / abc, 1.5) * std::exp(-2.0 * a * b / abc * R2);
+        expect(close(D.compute(sA, sA, sC, unit)[0][0], ref3) &&
+                   close(D.compute(sA, unit, sA, sC)[0][0], ref3) &&
+                   close(D.compute(unit, sC, sA, sA)[0][0], ref3) &&
+                   close(D.compute(sC, sA, unit, sA)[0][0], ref3),
+               "delta (ss|s unit): the overlap of three functions, unit shell in every place");
+        Engine J(Operator::coulomb, 1, 0);
+        const double p2 = 2.0 * a;
+        const double coul = ssss_same_centre(p2, b) * N * N * Nb * boys0(p2 * b / (p2 + b) * R2);
+        expect(close(J.compute(sA, sA, sC, unit)[0][0], coul) &&
+                   close(J.compute(sC, unit, sA, sA)[0][0], coul) &&
+                   close(J.compute(unit, sC, sA, sA)[0][0], coul) &&
+                   close(J.compute(sA, sA, unit, sC)[0][0], coul),
+               "coulomb (ss|s unit), unit shell in every place");
+        const double two = ssss_same_centre(a, b) * N * Nb * boys0(a * b / (a + b) * R2);
+        expect(close(J.compute(sA, unit, sC, unit)[0][0], two) &&
+                   close(J.compute(unit, sA, unit, sC)[0][0], two) &&
+                   close(J.compute(unit, sA, sC, unit)[0][0], two),
+               "coulomb (s unit|s unit)");
+    }
+    {
+        // the same integrals from an engine for three centres
+        const Shell x{{1.1, 0.4}, {{2, true, {0.6, 0.5}}}, {{0.1, 0.3, 0.7}}};
+        const Shell y{{2.1, 0.7}, {{1, false, {0.5, 0.6}}}, {{-0.6, 0.2, -0.4}}};
+        const Shell z{{0.9}, {{1, false, {1.0}}}, {{0.4, -0.2, 0.1}}};
+        const std::size_t n = x.size() * y.size() * z.size();
+        const auto params = libint2::default_params(Operator::coulomb);
+        const auto four = [&](int deriv) { return Engine(Operator::coulomb, 2, 2, deriv); };
+        const auto three = [&](int deriv) {
+            return Engine(Operator::coulomb, 2, 2, deriv, kEps, params, BraKet::xs_xx);
+        };
+        Engine e4 = four(0);
+        Engine e3 = three(0);
+        const auto ref = sets_of(e3.compute(x, y, z), n)[0];
+        expect(all_close(sets_of(e4.compute(x, unit, y, z), n)[0], ref) &&
+                   all_close(sets_of(e4.compute(unit, x, y, z), n)[0], ref),
+               "coulomb (d unit|pp) = (unit d|pp) = (d|pp) with BraKet::xs_xx");
+        const auto right = sets_of(e4.compute(y, z, x, unit), n)[0];
+        bool transposed = right.size() == n;
+        for (std::size_t i = 0; transposed && i < x.size(); ++i) {
+            for (std::size_t jk = 0; jk < y.size() * z.size(); ++jk) {
+                transposed = transposed &&
+                             close(right[jk * x.size() + i], ref[i * y.size() * z.size() + jk]);
+            }
+        }
+        expect(transposed, "coulomb (pp|d unit): the transpose of (d|pp)");
+#if LIBINT2_DERIV_ERI_ORDER >= 1 && LIBINT2_DERIV_ERI3_ORDER >= 1
+        {
+            Engine f4 = four(1);
+            Engine f3 = three(1);
+            const auto r3 = sets_of(f3.compute(x, y, z), n);
+            const auto r4 = sets_of(f4.compute(x, unit, y, z), n);
+            const auto l4 = sets_of(f4.compute(unit, x, y, z), n);
+            bool ok = r3.size() == 9 && r4.size() == 12 && l4.size() == 12;
+            for (std::size_t c = 0; ok && c < 3; ++c) {
+                ok = all_close(r4[c], r3[c]) && all_zero(r4[3 + c]) &&
+                     all_close(r4[6 + c], r3[3 + c]) && all_close(r4[9 + c], r3[6 + c]) &&
+                     all_zero(l4[c]) && all_close(l4[3 + c], r3[c]) &&
+                     all_close(l4[6 + c], r3[3 + c]) && all_close(l4[9 + c], r3[6 + c]);
+            }
+            expect(ok, "coulomb, 1st derivatives: 12 sets, those of the unit shell are zero");
+        }
+#endif
+#if LIBINT2_DERIV_ERI_ORDER >= 2 && LIBINT2_DERIV_ERI3_ORDER >= 2
+        {
+            Engine f4 = four(2);
+            Engine f3 = three(2);
+            const auto r3 = sets_of(f3.compute(x, y, z), n);
+            const auto r4 = sets_of(f4.compute(x, unit, y, z), n);
+            bool ok = r3.size() == 45 && r4.size() == 78;
+            std::size_t t = 0;
+            for (std::size_t P = 0; ok && P < 12; ++P) {
+                for (std::size_t Q = P; ok && Q < 12; ++Q, ++t) {
+                    if ((P >= 3 && P < 6) || (Q >= 3 && Q < 6)) {
+                        ok = all_zero(r4[t]);
+                        continue;
+                    }
+                    const std::size_t p = P < 3 ? P : P - 3;
+                    const std::size_t q = Q < 3 ? Q : Q - 3;
+                    ok = all_close(r4[t], r3[p * (17 - p) / 2 + q], 1e-11);
+                }
+            }
+            expect(ok, "coulomb, 2nd derivatives: 78 sets, those of the unit shell are zero");
+        }
+#endif
+    }
+}
+
 }  // namespace libint2_api_test

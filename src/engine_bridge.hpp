@@ -27,6 +27,9 @@ struct OneBodyParams;
 
 namespace libaoint::detail {
 
+// Whether `s` is the constant function 1: `Shell::unit()`, at any centre.
+bool is_unit_shell(const Shell& s) noexcept;
+
 // Validate a public `Shell` (single contraction, finite coordinates/primitives,
 // non-negative `l`, and optionally non-empty / strictly positive exponents).
 void validate_public_shell(

@@ -24,6 +24,25 @@ namespace libaoint {
 
 namespace km = engine::md_eri;
 
+namespace {
+
+// Throws unless `s` is an ordinary shell or the unit shell; true for the latter.
+bool validate_shell_or_unit(const Shell& s)
+{
+    const bool unit = detail::is_unit_shell(s);
+    detail::validate_public_shell(
+        s, /*require_positive_exponents=*/!unit, /*require_nonempty=*/true, "libaoint::Engine");
+    return unit;
+}
+
+[[noreturn]] void throw_two_unit_shells()
+{
+    throw std::invalid_argument(
+        "libaoint::Engine: only one of the two functions of a shell pair can be the unit shell");
+}
+
+}  // namespace
+
 Engine::Engine() = default;
 Engine::~Engine() = default;
 
@@ -364,13 +383,18 @@ const Engine::target_ptr_vec& Engine::compute1(const Shell& s1, const Shell& s2)
     std::array<const km::Shell*, 2> kshells{};
     std::array<engine::ShellAxisMode, 2> axis_modes{};
     std::size_t out_size = 1;
+    std::array<bool, 2> unit{false, false};
     for (std::size_t p = 0; p < 2; ++p) {
         const Shell& s = *in[p];
         const std::uint32_t suid = cache.get_or_assign_uid(s);
         if (suid == 0) [[unlikely]] {
-            detail::validate_public_shell(
-                s, /*require_positive_exponents=*/true, /*require_nonempty=*/true,
-                "libaoint::Engine");
+            unit[p] = validate_shell_or_unit(s);
+            if (unit[p]) {
+                if (unit[0] && unit[1]) throw_two_unit_shells();
+                kshells[p] = &cache.get_unit_shell(in[1 - p]->O, p);
+                axis_modes[p] = engine::ShellAxisMode::uniform_cartesian;
+                continue;
+            }
         }
         const int l = s.contr[0].l;
         if (l > max_l_) {
@@ -477,8 +501,8 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     }
     baked_->ensure_ready();
 
-    const std::array<const Shell*, 4> in{&bra1, &bra2, &ket1, &ket2};
-    const auto unit = detail::unit_positions(braket_);
+    std::array<const Shell*, 4> in{&bra1, &bra2, &ket1, &ket2};
+    auto unit = detail::unit_positions(braket_);
     const unsigned nsets = nshellsets();
 
     if ((spbra != nullptr && spbra->primpairs.empty()) ||
@@ -500,14 +524,22 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         return in_uid[p];
     };
 
+    // The centres of the derivatives follow from the braket: a unit shell given
+    // in the place of an ordinary one counts, and its derivatives are zero.
+    std::array<int, 4> center_of_pos{-1, -1, -1, -1};
+    int ncenter = 0;
+    bool unit_argument = false;
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
         if (unit[p]) continue;
+        center_of_pos[p] = ncenter++;
         const Shell& s = *in[p];
         if (get_uid(p) == 0) [[unlikely]] {
-            detail::validate_public_shell(
-                s, /*require_positive_exponents=*/true, /*require_nonempty=*/true,
-                "libaoint::Engine");
+            if (validate_shell_or_unit(s)) {
+                unit[p] = true;
+                unit_argument = true;
+                continue;
+            }
         }
         const int l = s.contr[0].l;
         const int limit = detail::is_fitting_position(braket_, pos)
@@ -517,6 +549,20 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
             detail::throw_lmax_exceeded(oper_, braket_, deriv_order_,
                                         static_cast<std::size_t>(limit),
                                         static_cast<std::size_t>(l));
+        }
+    }
+
+    if (unit_argument) [[unlikely]] {
+        // The kernels take the unit shell as the second function of a pair.
+        // It has one component, so the order of the results does not change.
+        for (const std::size_t p : {std::size_t{0}, std::size_t{2}}) {
+            if (!unit[p]) continue;
+            if (unit[p + 1]) throw_two_unit_shells();
+            std::swap(in[p], in[p + 1]);
+            std::swap(in_uid[p], in_uid[p + 1]);
+            std::swap(uid_ready[p], uid_ready[p + 1]);
+            std::swap(unit[p], unit[p + 1]);
+            std::swap(center_of_pos[p], center_of_pos[p + 1]);
         }
     }
 
@@ -567,9 +613,7 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         engine::ShellAxisMode::uniform_cartesian,
         engine::ShellAxisMode::uniform_cartesian,
     };
-    std::array<int, 4> center_of_pos{-1, -1, -1, -1};
     unsigned center_mask = 0;
-    int ncenter = 0;
     std::size_t out_size = 1;
     for (int pos = 0; pos < 4; ++pos) {
         const auto p = static_cast<std::size_t>(pos);
@@ -582,7 +626,6 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
         const int l = s.contr[0].l;
         kshells[p] = &cache.get_engine_shell(s, in_uid[p], deriv_order_, p);
         axis_modes[p] = detail::to_shell_axis_mode(l, s.contr[0].pure, convention);
-        center_of_pos[p] = ncenter++;
         center_mask |= 1u << pos;
         out_size *= static_cast<std::size_t>(engine::axis_output_dim(l, axis_modes[p]));
     }
@@ -597,6 +640,10 @@ const Engine::target_ptr_vec& Engine::compute2_impl(const Shell& bra1, const She
     if (targets_.size() != nsets) targets_.resize(nsets);
     for (unsigned t = 0; t < nsets; ++t) {
         targets_[t] = storage_.data() + static_cast<std::size_t>(t) * out_size;
+    }
+    if (unit_argument && deriv_order_ > 0) [[unlikely]] {
+        // The kernels leave the shell sets of the unit shell's centre untouched.
+        std::fill_n(storage_.data(), needed, 0.0);
     }
 
     detail::evaluate_two_body_full(

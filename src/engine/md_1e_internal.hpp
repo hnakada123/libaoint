@@ -62,8 +62,11 @@ inline void validate_shell(const Shell& shell)
         !std::isfinite(shell.center[2])) {
         throw std::invalid_argument("md_1e: shell center coordinates must be finite");
     }
+    // The unit shell is the one shell with exponent 0; the caller must not
+    // pair it with itself (the integrals diverge).
+    const bool unit = is_unit_shell(shell);
     for (const auto& p : shell.primitives) {
-        if (!(p.exponent > 0.0) || !std::isfinite(p.exponent)) {
+        if (!(p.exponent > 0.0 || unit) || !std::isfinite(p.exponent)) {
             throw std::invalid_argument("md_1e: primitive exponents must be positive and finite");
         }
         if (!std::isfinite(p.coefficient)) {

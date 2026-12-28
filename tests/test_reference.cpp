@@ -56,21 +56,27 @@ using ref::nfunc;
 
 // Two-electron shell sets: verify the largest element and nsample random
 // elements of every shell set against the independent __float128 reference.
+// `unit_argument` marks the places of ordinary shells that get Shell::unit():
+// centres like the others for the numbering of the derivatives.
 void run(std::mt19937& rng, libaoint::BraKet bk, int deriv, int lmax, int nsample,
-         int nprim_max, Tol tol, Result& res, bool only_top_l = false)
+         int nprim_max, Tol tol, Result& res, bool only_top_l = false,
+         std::array<bool, 4> unit_argument = {false, false, false, false})
 {
     std::array<bool, 4> unit{false, false, false, false};
     if (bk == libaoint::BraKet::xs_xx) unit = {false, true, false, false};
     if (bk == libaoint::BraKet::xs_xs) unit = {false, true, false, true};
     std::vector<int> centre_pos;
     for (int p = 0; p < 4; ++p) {
-        if (!unit[static_cast<std::size_t>(p)]) centre_pos.push_back(p);
+        const auto ps = static_cast<std::size_t>(p);
+        if (!unit[ps]) centre_pos.push_back(p);
+        unit[ps] = unit[ps] || unit_argument[ps];
     }
     libaoint::Engine eng(libaoint::Operator::coulomb, 3, lmax, deriv, 1e-30,
                        libaoint::default_params(libaoint::Operator::coulomb), bk);
     std::bernoulli_distribution coin(0.5);
     std::array<int, 4> l{};
-    const std::array<int, 4> lim{lmax, unit[1] ? 0 : lmax, lmax, unit[3] ? 0 : lmax};
+    const std::array<int, 4> lim{unit[0] ? 0 : lmax, unit[1] ? 0 : lmax, unit[2] ? 0 : lmax,
+                                 unit[3] ? 0 : lmax};
     for (l[0] = 0; l[0] <= lim[0]; ++l[0])
     for (l[1] = 0; l[1] <= lim[1]; ++l[1])
     for (l[2] = 0; l[2] <= lim[2]; ++l[2])
@@ -149,15 +155,18 @@ std::vector<ref::Charge> to_ref_charges(const libaoint::Engine::point_charges_ty
 
 // Compares every shell set of one compute call with the reference: the
 // largest element and `nsample` random ones.  The derivative centres are
-// (bra, ket, charge 0, charge 1, ...).
+// (bra, ket, charge 0, charge 1, ...).  The unit shell is the one with
+// exponent 0.
 void check_pair(libaoint::Engine& eng, const std::array<ShellSpec, 2>& q,
                 const libaoint::Engine::point_charges_type& charges, int deriv, int nsample,
                 std::mt19937& rng, Tol tol, Result& res)
 {
     const libaoint::Operator op = eng.oper();
     const bool nuclear = op == libaoint::Operator::nuclear;
-    const std::array<libaoint::Shell, 2> ms{libaoint_test::make_libaoint_shell(q[0]),
-                                          libaoint_test::make_libaoint_shell(q[1])};
+    const auto make = [](const ShellSpec& s) {
+        return s.alpha[0] == 0.0 ? libaoint::Shell::unit() : libaoint_test::make_libaoint_shell(s);
+    };
+    const std::array<libaoint::Shell, 2> ms{make(q[0]), make(q[1])};
     if (nuclear) eng.set_params(charges);
     const auto& out = eng.compute(ms[0], ms[1]);
     ref::OneBodyEngine re(to_ref_operator(op), ref::from_libaoint(ms[0]), ref::from_libaoint(ms[1]),
@@ -245,6 +254,29 @@ void run_1e(std::mt19937& rng, libaoint::Operator op, int deriv, int lmax, int n
             }
             check_pair(eng, q, charges, deriv, nsample, rng, tol, res);
         }
+    }
+}
+
+// Every shell with l <= lmax against Shell::unit(), on either side.
+void run_1e_unit(std::mt19937& rng, libaoint::Operator op, int deriv, int lmax, int nsample,
+                 int nprim_max, int ncharge, Tol tol, Result& res)
+{
+    libaoint::Engine eng(op, 3, lmax, deriv);
+    std::uniform_real_distribution<double> upos(-2.5, 2.5);
+    std::uniform_real_distribution<double> ucharge(-2.0, 8.0);
+    const ShellSpec unit{0, false, {0.0}, {1.0}, {0.0, 0.0, 0.0}};
+    for (int l = 0; l <= lmax; ++l)
+    for (const bool pure : {false, true}) {
+        const ShellSpec s = libaoint_test::random_shell(rng, l, pure && l >= 1, nprim_max);
+        libaoint::Engine::point_charges_type charges;
+        if (op == libaoint::Operator::nuclear) {
+            for (int c = 0; c < ncharge; ++c) {
+                charges.push_back({ucharge(rng), {upos(rng), upos(rng), upos(rng)}});
+            }
+            if (pure) charges.back().second = s.O;
+        }
+        check_pair(eng, {s, unit}, charges, deriv, nsample, rng, tol, res);
+        check_pair(eng, {unit, s}, charges, deriv, nsample, rng, tol, res);
     }
 }
 
@@ -477,6 +509,37 @@ int main(int argc, char** argv)
     add("3c xs_xx deriv2 l<=3", [&](Result& r) { run(rng, BraKet::xs_xx, 2, 3, ns, 2, tight, r); });
     add("2c xs_xs deriv2 l<=4", [&](Result& r) { run(rng, BraKet::xs_xs, 2, 4, ns, 2, tight, r); });
     add("2c xs_xs deriv0 l<=6", [&](Result& r) { run(rng, BraKet::xs_xs, 0, 6, ns, 2, tight, r); });
+    // Shell::unit() in the place of one shell of a pair, or of both pairs
+    std::mt19937 unit_rng(20261228);
+    const std::array<std::array<bool, 4>, 4> one_unit{{{true, false, false, false},
+                                                       {false, true, false, false},
+                                                       {false, false, true, false},
+                                                       {false, false, false, true}}};
+    const std::array<std::array<bool, 4>, 4> two_units{{{true, false, true, false},
+                                                        {true, false, false, true},
+                                                        {false, true, true, false},
+                                                        {false, true, false, true}}};
+    for (int deriv = 0; deriv <= 2; ++deriv) {
+        const int lmax = 4 - deriv;
+        add("4c with a unit shell deriv" + std::to_string(deriv) + " l<=" + std::to_string(lmax),
+            [&](Result& r) {
+                for (const auto& u : one_unit) {
+                    run(unit_rng, BraKet::xx_xx, deriv, lmax, ns, 2, tight, r, false, u);
+                }
+            });
+        add("4c with two unit shells deriv" + std::to_string(deriv) + " l<=" + std::to_string(lmax),
+            [&](Result& r) {
+                for (const auto& u : two_units) {
+                    run(unit_rng, BraKet::xx_xx, deriv, lmax, ns, 2, tight, r, false, u);
+                }
+            });
+    }
+    add("3c xs_xx with a unit shell deriv<=2 l<=3", [&](Result& r) {
+        for (int deriv = 0; deriv <= 2; ++deriv) {
+            run(unit_rng, BraKet::xs_xx, deriv, 3, ns, 2, tight, r, false, one_unit[2]);
+            run(unit_rng, BraKet::xs_xx, deriv, 3, ns, 2, tight, r, false, one_unit[3]);
+        }
+    });
     add("4c deriv2 high-AM HRR regression", [&](Result& r) { run_high_am_deriv2_regression(tight, r); });
     add("4c near-collinear PH rotation regression", [&](Result& r) { run_near_collinear_ph_regression(r); });
     if (!quick) {
@@ -508,6 +571,16 @@ int main(int argc, char** argv)
     add("1e nuclear deriv0 l<=4", [&](Result& r) { run_1e(rng, Operator::nuclear, 0, 4, ns1, 3, 5, one_body, r); });
     add("1e nuclear deriv1 l<=3", [&](Result& r) { run_1e(rng, Operator::nuclear, 1, 3, ns1, 2, 3, one_body, r); });
     add("1e nuclear deriv2 l<=2", [&](Result& r) { run_1e(rng, Operator::nuclear, 2, 2, ns1, 2, 2, one_body, r); });
+    for (int deriv = 0; deriv <= 2; ++deriv) {
+        add("1e with the unit shell deriv" + std::to_string(deriv) + " l<=" +
+                std::to_string(libaoint::max_am(deriv)),
+            [&](Result& r) {
+                const int l = libaoint::max_am(deriv);
+                run_1e_unit(unit_rng, Operator::overlap, deriv, l, ns1, 3, 0, one_body, r);
+                run_1e_unit(unit_rng, Operator::kinetic, deriv, l, ns1, 3, 0, one_body, r);
+                run_1e_unit(unit_rng, Operator::nuclear, deriv, l, ns1, 3, 2, one_body, r);
+            });
+    }
     add("1e nuclear Boys switch l=6", [&](Result& r) { run_1e_boys_switch(6, 0, boys_switch, r); });
     if (!quick) {
         add("1e nuclear deriv0 with l=5,6 shells", [&](Result& r) {

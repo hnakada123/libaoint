@@ -177,6 +177,7 @@ void check_engine_params();
 void check_more_operators();
 void check_shell_conventions();
 void check_two_body_kernels();
+void check_unit_shell();
 
 // Solid harmonics and lightweight utilities (test_libint2_api_utilities.cpp)
 void check_solidharmonics();

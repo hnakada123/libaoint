@@ -340,8 +340,6 @@ int main()
                        (void)e.compute2<Operator::kinetic, libaoint::BraKet::x_x, 0>(d, f, d, f);
                    }),
                    "compute2 rejected for a one-body operator");
-            expect(throws<std::invalid_argument>([&] { (void)e.compute(d, libaoint::Shell::unit()); }),
-                   "unit shell rejected for a one-body operator");
             expect(throws<libaoint::Engine::lmax_exceeded>(
                        [&] { (void)e.compute(d, shell(4, true, {0, 0, 0})); }),
                    "one-body shell above the engine's max_l throws lmax_exceeded");
@@ -395,6 +393,186 @@ int main()
             expect(two_body && sw.braket() == libaoint::BraKet::x_x && sw.nshellsets() == 12 &&
                        sw.compute(d, f).size() == 12,
                    "set(Operator) switches between one- and two-body operators");
+        }
+    }
+
+    // --- Shell::unit() in the place of an ordinary shell ------------------------------
+    {
+        using libaoint::BraKet;
+        using libaoint::Engine;
+        using libaoint::Operator;
+        const libaoint::Shell& unit = libaoint::Shell::unit();
+        const auto x = shell(2, true, {0.1, 0.2, 0.3});
+        const auto y = shell(1, false, {0.5, -0.3, 0.8});
+        const auto z = shell(1, false, {-0.4, 0.1, 0.6});
+        const std::size_t nyz = y.size() * z.size();
+        const std::size_t n = x.size() * nyz;
+        const auto close_sets = [](const std::vector<double>& a, const std::vector<double>& b) {
+            double largest = 0.0, diff = 0.0;
+            for (std::size_t i = 0; i < b.size(); ++i) {
+                largest = std::max(largest, std::abs(b[i]));
+                diff = std::max(diff, std::abs(a[i] - b[i]));
+            }
+            return a.size() == b.size() && diff <= 1e-12 * std::max(1.0, largest);
+        };
+        const std::vector<double> zeros(n, 0.0);
+
+        // Every two-body operator: the four-shell call of a 4-centre engine
+        // gives the sets of the 3-centre engine, and zeros for the unit shell.
+        const libaoint::ContractedGaussianGeminal geminal{{0.3, 0.7}, {1.4, -0.2}};
+        const std::vector<std::pair<Operator, libaoint::any>> kernels{
+            {Operator::coulomb, libaoint::default_params(Operator::coulomb)},
+            {Operator::erf_coulomb, 0.4},
+            {Operator::erfc_coulomb, 0.4},
+            {Operator::erfx_coulomb, std::array<double, 3>{0.4, 0.3, 0.7}},
+            {Operator::cgtg, geminal},
+            {Operator::cgtg_x_coulomb, geminal},
+            {Operator::delcgtg2, geminal},
+            {Operator::delta, libaoint::default_params(Operator::delta)},
+            {Operator::r12, libaoint::default_params(Operator::r12)},
+            {Operator::stg, 0.9},
+            {Operator::stg_x_coulomb, 0.9},
+        };
+        for (int deriv = 0; deriv <= 2; ++deriv) {
+            bool ok = true;
+            for (const auto& [oper, params] : kernels) {
+                Engine e4(oper, 2, 2, deriv, 1e-15, params, BraKet::xx_xx);
+                Engine e3(oper, 2, 2, deriv, 1e-15, params, BraKet::xs_xx);
+                const auto ref = libaoint_test::copy_sets(e3.compute(x, y, z), n);
+                for (const std::size_t unit_centre : {std::size_t{1}, std::size_t{0}}) {
+                    const auto out = libaoint_test::copy_sets(
+                        unit_centre == 1 ? e4.compute(x, unit, y, z) : e4.compute(unit, x, y, z), n);
+                    // coordinate of the 4-centre engine -> of the 3-centre one
+                    const auto coord = [&](std::size_t P) {
+                        const std::size_t c = P / 3;
+                        return 3 * (c - (c > unit_centre ? 1 : 0)) + P % 3;
+                    };
+                    const auto is_unit = [&](std::size_t P) { return P / 3 == unit_centre; };
+                    if (deriv == 0) {
+                        ok = ok && out.size() == 1 && close_sets(out[0], ref[0]);
+                    } else if (deriv == 1) {
+                        ok = ok && out.size() == 12;
+                        for (std::size_t P = 0; ok && P < 12; ++P) {
+                            ok = is_unit(P) ? out[P] == zeros : close_sets(out[P], ref[coord(P)]);
+                        }
+                    } else {
+                        ok = ok && out.size() == 78;
+                        std::size_t t = 0;
+                        for (std::size_t P = 0; P < 12; ++P) {
+                            for (std::size_t Q = P; ok && Q < 12; ++Q, ++t) {
+                                const std::size_t p = coord(P), q = coord(Q);
+                                ok = is_unit(P) || is_unit(Q)
+                                         ? out[t] == zeros
+                                         : close_sets(out[t], ref[p * (17 - p) / 2 + q]);
+                            }
+                        }
+                    }
+                }
+            }
+            expect(ok, "unit shell in xx_xx, all two-body operators, deriv " + std::to_string(deriv));
+        }
+
+        // screening treats the pair with the unit shell as in the 3-centre integrals
+        {
+            bool ok = true;
+            for (const auto method :
+                 {libaoint::ScreeningMethod::Original, libaoint::ScreeningMethod::Conservative,
+                  libaoint::ScreeningMethod::Schwarz, libaoint::ScreeningMethod::SchwarzInf}) {
+                Engine e4(Operator::coulomb, 2, 2, 0, 1e-10);
+                Engine e3(Operator::coulomb, 2, 2, 0, 1e-10,
+                          libaoint::default_params(Operator::coulomb), BraKet::xs_xx);
+                e4.set(method);
+                e3.set(method);
+                auto far = y;
+                far.O = {{30.0, 0.0, 0.0}};
+                const auto ref = libaoint_test::copy_sets(e3.compute(x, y, z), n);
+                ok = ok && close_sets(libaoint_test::copy_sets(e4.compute(unit, x, y, z), n)[0], ref[0]) &&
+                     e3.compute(x, far, z)[0] == nullptr && e4.compute(x, unit, far, z)[0] == nullptr &&
+                     e4.compute(unit, x, far, z)[0] == nullptr;
+            }
+            expect(ok, "unit shell in xx_xx: every screening method");
+        }
+
+        // one-body operators: (d|O|unit) = (unit|O|d), and so for the derivatives
+        // with the two centres exchanged; those of the unit shell are zero, and
+        // so are all integrals of the operators that differentiate it
+        {
+            const Engine::point_charges_type charges{{1.5, {{0.4, -0.2, 0.1}}},
+                                                     {-0.5, {{-0.7, 0.3, 1.1}}}};
+            const std::array<double, 3> origin{{0.1, 0.2, 0.3}};
+            const std::vector<std::pair<Operator, libaoint::any>> one_body{
+                {Operator::overlap, libaoint::default_params(Operator::overlap)},
+                {Operator::kinetic, libaoint::default_params(Operator::kinetic)},
+                {Operator::nuclear, charges},
+                {Operator::erf_nuclear, std::make_tuple(0.4, charges)},
+                {Operator::erfc_nuclear, std::make_tuple(0.4, charges)},
+                {Operator::emultipole1, origin},
+                {Operator::emultipole3, origin},
+                {Operator::sphemultipole, origin},
+                {Operator::opVop, charges},
+            };
+            const auto dc = shell(2, false, {0.1, 0.2, 0.3});  // its integral is not zero
+            const std::size_t nd = dc.size();
+            const std::vector<double> none(nd, 0.0);
+            const auto exchange = [](std::size_t P) { return P < 3 ? P + 3 : P < 6 ? P - 3 : P; };
+            for (int deriv = 0; deriv <= 2; ++deriv) {
+                bool ok = true;
+                for (const auto& [oper, params] : one_body) {
+                    Engine e(oper, 2, 2, deriv, 1e-15, params);
+                    const auto left = libaoint_test::copy_sets(e.compute(dc, unit), nd);
+                    const auto right = libaoint_test::copy_sets(e.compute(unit, dc), nd);
+                    const bool with_charges = e.num_parameter_sets() == 2;
+                    const std::size_t ncoord = with_charges ? 12 : 6;
+                    const std::size_t nderiv =
+                        deriv == 0 ? 1 : deriv == 1 ? ncoord : ncoord * (ncoord + 1) / 2;
+                    const std::size_t ncomp = left.size() / nderiv;
+                    ok = ok && left.size() == ncomp * nderiv && right.size() == left.size();
+                    const auto compare = [&](std::size_t dl, std::size_t dr, bool zero) {
+                        for (std::size_t m = 0; ok && m < ncomp; ++m) {
+                            const auto& l = left[dl * ncomp + m];
+                            ok = close_sets(l, zero ? none : right[dr * ncomp + m]);
+                        }
+                    };
+                    const bool vanishes = oper == Operator::kinetic || oper == Operator::opVop;
+                    if (deriv == 0) {
+                        compare(0, 0, vanishes);
+                        ok = ok && close_sets(left[0], none) == vanishes;
+                    } else if (deriv == 1) {
+                        for (std::size_t P = 0; P < ncoord; ++P) {
+                            compare(P, exchange(P), vanishes || (P >= 3 && P < 6));
+                        }
+                    } else {
+                        const auto tri = [ncoord](std::size_t P, std::size_t Q) {
+                            if (P > Q) std::swap(P, Q);
+                            return P * (2 * ncoord - 1 - P) / 2 + Q;
+                        };
+                        for (std::size_t P = 0; P < ncoord; ++P) {
+                            for (std::size_t Q = P; Q < ncoord; ++Q) {
+                                const bool of_unit = (P >= 3 && P < 6) || (Q >= 3 && Q < 6);
+                                compare(tri(P, Q), tri(exchange(P), exchange(Q)), vanishes || of_unit);
+                            }
+                        }
+                    }
+                }
+                expect(ok, "unit shell with one-body operators, deriv " + std::to_string(deriv));
+            }
+        }
+
+        // the integral over a pair of unit shells does not exist
+        {
+            Engine s1(Operator::overlap, 2, 2);
+            Engine e4(Operator::coulomb, 2, 2);
+            Engine e3(Operator::coulomb, 2, 2, 0, 1e-15, libaoint::default_params(Operator::coulomb),
+                      BraKet::xs_xx);
+            expect(throws<std::invalid_argument>([&] { (void)s1.compute(unit, unit); }) &&
+                       throws<std::invalid_argument>([&] { (void)e4.compute(unit, unit, x, y); }) &&
+                       throws<std::invalid_argument>([&] { (void)e4.compute(x, y, unit, unit); }) &&
+                       throws<std::invalid_argument>([&] { (void)e3.compute(unit, x, y); }) &&
+                       throws<std::invalid_argument>([&] { (void)e3.compute(x, unit, unit); }),
+                   "two unit shells in one pair are rejected");
+            // the engines work on after the exception
+            expect(s1.compute(x, unit)[0] != nullptr && e4.compute(x, unit, y, z)[0] != nullptr,
+                   "unit shell accepted after a rejected call");
         }
     }
 

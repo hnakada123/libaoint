@@ -81,6 +81,12 @@ namespace {
 
 }  // namespace
 
+bool is_unit_shell(const Shell& s) noexcept
+{
+    return s.alpha.size() == 1 && s.alpha[0] == 0.0 && s.contr.size() == 1 &&
+           s.contr[0].l == 0 && s.contr[0].coeff.size() == 1 && s.contr[0].coeff[0] == 1.0;
+}
+
 void validate_public_shell(
     const Shell& s,
     bool require_positive_exponents,
